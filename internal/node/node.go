@@ -155,6 +155,10 @@ func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
 	if err != nil {
 		return state.Result{}, err
 	}
+	if n.next <= e.Seq {
+		// The chain took the entry, but the node we read from does not show it yet.
+		return state.Result{}, fmt.Errorf("entry %d is on the chain but cannot be read back yet", e.Seq)
+	}
 	return res, applyErr
 }
 

@@ -1,0 +1,249 @@
+// Package sqldb is the SQL service: a SQLite database whose whole file is
+// part of an app's state. A write opens the file image, runs the statements
+// and returns the new image, so the same writes give the same file on every
+// node.
+//
+// SQL that would differ between nodes is refused: random(), the date and time
+// functions (they read the node's clock), PRAGMA, ATTACH and transaction
+// statements. now() gives the block time instead.
+package sqldb
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/ncruces/go-sqlite3"
+	"github.com/ncruces/go-sqlite3/ext/serdes"
+)
+
+const (
+	MaxImage  = 64 << 20 // bytes of one database
+	MaxAnswer = 4 << 20  // bytes of one query answer
+)
+
+// denied are the SQL functions whose result depends on the node, not the log.
+var denied = map[string]bool{
+	"random": true, "randomblob": true, "load_extension": true,
+	"date": true, "time": true, "datetime": true, "julianday": true, "unixepoch": true,
+	"strftime": true, "timediff": true,
+	"current_date": true, "current_time": true, "current_timestamp": true,
+}
+
+// Engine is a state.SQLEngine. The zero value is ready and safe for
+// concurrent use.
+type Engine struct{}
+
+// Exec runs the statements in sql against the database image and returns the
+// new image and a JSON answer {"changes":n,"last_insert_rowid":id}. args is a
+// JSON array bound to the parameters; with args, sql must be one statement.
+// On an error nothing is changed.
+func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage, answer []byte, err error) {
+	db, unlock, err := open(image, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	values, err := decodeArgs(args)
+	if err != nil {
+		return nil, nil, err
+	}
+	unlock(true)
+	err = db.Exec("BEGIN")
+	unlock(false)
+	if err != nil {
+		return nil, nil, err
+	}
+	statements := 0
+	for rest := sql; strings.TrimSpace(rest) != ""; {
+		stmt, tail, err := db.Prepare(rest)
+		if err != nil {
+			return nil, nil, err
+		}
+		rest = tail
+		if stmt == nil { // only a comment or white space
+			continue
+		}
+		if statements++; statements > 1 && len(values) > 0 {
+			return nil, nil, errors.Join(errors.New("with arguments, give one statement"), stmt.Close())
+		}
+		err = bind(stmt, values)
+		for err == nil && stmt.Step() {
+		}
+		if err = errors.Join(err, stmt.Err(), stmt.Close()); err != nil {
+			return nil, nil, err
+		}
+	}
+	answer, err = json.Marshal(map[string]int64{"changes": db.Changes(), "last_insert_rowid": db.LastInsertRowID()})
+	if err != nil {
+		return nil, nil, err
+	}
+	unlock(true)
+	err = db.Exec("COMMIT")
+	unlock(false)
+	if err != nil {
+		return nil, nil, err
+	}
+	newImage, err = serdes.Serialize(db, "main")
+	if err != nil {
+		return nil, nil, fmt.Errorf("saving the database: %w", err)
+	}
+	if len(newImage) > MaxImage {
+		return nil, nil, fmt.Errorf("database of %d bytes is above the limit of %d", len(newImage), MaxImage)
+	}
+	return newImage, answer, nil
+}
+
+// Query runs one statement that only reads and returns
+// {"columns":[...],"rows":[[...],...]} as JSON. A blob is base64 text.
+func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer []byte, err error) {
+	db, _, err := open(image, now)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	values, err := decodeArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	stmt, tail, err := db.Prepare(sql)
+	if err != nil {
+		return nil, err
+	}
+	if stmt == nil {
+		return nil, errors.New("no statement")
+	}
+	defer func() { err = errors.Join(err, stmt.Close()) }()
+	if strings.TrimSpace(tail) != "" {
+		return nil, errors.New("a query is one statement")
+	}
+	if !stmt.ReadOnly() {
+		return nil, errors.New("a query must only read; send a statement that writes as a write")
+	}
+	if err := bind(stmt, values); err != nil {
+		return nil, err
+	}
+	columns := make([]string, stmt.ColumnCount())
+	for i := range columns {
+		columns[i] = stmt.ColumnName(i)
+	}
+	rows := [][]any{}
+	size := 0
+	for stmt.Step() {
+		row := make([]any, len(columns))
+		for i := range row {
+			switch stmt.ColumnType(i) {
+			case sqlite3.INTEGER:
+				row[i] = stmt.ColumnInt64(i)
+				size += 8
+			case sqlite3.FLOAT:
+				row[i] = stmt.ColumnFloat(i)
+				size += 8
+			case sqlite3.TEXT:
+				s := stmt.ColumnText(i)
+				row[i] = s
+				size += len(s)
+			case sqlite3.BLOB:
+				b := stmt.ColumnBlob(i, nil)
+				row[i] = b
+				size += len(b)
+			}
+		}
+		if size > MaxAnswer {
+			return nil, fmt.Errorf("answer is above the limit of %d bytes; ask for less", MaxAnswer)
+		}
+		rows = append(rows, row)
+	}
+	if err := stmt.Err(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"columns": columns, "rows": rows})
+}
+
+// open returns a connection to a copy of image with the rules of this
+// package in force. unlock(true) lets the package's own BEGIN and COMMIT pass.
+func open(image []byte, now uint64) (db *sqlite3.Conn, unlock func(bool), err error) {
+	if db, err = sqlite3.Open(":memory:"); err != nil {
+		return nil, nil, err
+	}
+	fail := func(err error) (*sqlite3.Conn, func(bool), error) {
+		return nil, nil, errors.Join(err, db.Close())
+	}
+	if len(image) > 0 {
+		if err := serdes.Deserialize(db, "main", image); err != nil {
+			return fail(fmt.Errorf("opening the database: %w", err))
+		}
+	}
+	err = db.CreateFunction("now", 0, sqlite3.INNOCUOUS, func(ctx sqlite3.Context, _ ...sqlite3.Value) {
+		ctx.ResultInt64(int64(now))
+	})
+	if err != nil {
+		return fail(err)
+	}
+	own := false
+	err = db.SetAuthorizer(func(action sqlite3.AuthorizerActionCode, _, name, _, _ string) sqlite3.AuthorizerReturnCode {
+		switch action {
+		case sqlite3.AUTH_ATTACH, sqlite3.AUTH_DETACH, sqlite3.AUTH_PRAGMA:
+			return sqlite3.AUTH_DENY
+		case sqlite3.AUTH_TRANSACTION, sqlite3.AUTH_SAVEPOINT:
+			if !own {
+				return sqlite3.AUTH_DENY
+			}
+		case sqlite3.AUTH_FUNCTION:
+			if denied[strings.ToLower(name)] {
+				return sqlite3.AUTH_DENY
+			}
+		}
+		return sqlite3.AUTH_OK
+	})
+	if err != nil {
+		return fail(err)
+	}
+	return db, func(on bool) { own = on }, nil
+}
+
+func decodeArgs(raw []byte) ([]any, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // keep integers exact
+	var values []any
+	if err := dec.Decode(&values); err != nil {
+		return nil, fmt.Errorf("arguments must be a JSON array: %w", err)
+	}
+	return values, nil
+}
+
+func bind(stmt *sqlite3.Stmt, values []any) error {
+	if n := stmt.BindCount(); n != len(values) {
+		return fmt.Errorf("statement has %d parameters, %d arguments given", n, len(values))
+	}
+	for i, v := range values {
+		var err error
+		switch v := v.(type) {
+		case nil:
+			err = stmt.BindNull(i + 1)
+		case bool:
+			err = stmt.BindBool(i+1, v)
+		case string:
+			err = stmt.BindText(i+1, v)
+		case json.Number:
+			if n, intErr := v.Int64(); intErr == nil {
+				err = stmt.BindInt64(i+1, n)
+			} else if f, floatErr := v.Float64(); floatErr == nil {
+				err = stmt.BindFloat(i+1, f)
+			} else {
+				err = fmt.Errorf("argument %d is not a number SQLite can hold", i+1)
+			}
+		default:
+			err = fmt.Errorf("argument %d must be text, a number, true, false or null", i+1)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

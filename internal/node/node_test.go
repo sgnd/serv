@@ -189,7 +189,41 @@ func TestHTTP(t *testing.T) {
 		}
 	}
 
-	if code, got := do("GET", "/_serv/status", ""); code != 200 || !strings.Contains(got, `"applied":7`) {
-		t.Fatalf("GET /status = %d %s; want 7 applied entries", code, got)
+	// Requests another web page could send from the operator's browser.
+	hostile := func(method, host string, header ...string) int {
+		t.Helper()
+		req, err := http.NewRequestWithContext(context.Background(), method, srv.URL+"/_serv/kv/user", strings.NewReader("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if host != "" {
+			req.Host = host
+		}
+		for i := 0; i+1 < len(header); i += 2 {
+			req.Header.Set(header[i], header[i+1])
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	own := strings.TrimPrefix(srv.URL, "http://")
+	for name, got := range map[string]int{
+		"write with a foreign Origin":     hostile("PUT", "", "Origin", "https://evil.example"),
+		"write marked cross-site":         hostile("PUT", "", "Sec-Fetch-Site", "cross-site"),
+		"read through a rebound DNS name": hostile("GET", "evil.example:80"),
+	} {
+		if got != http.StatusForbidden {
+			t.Errorf("%s = %d, want 403", name, got)
+		}
+	}
+	if got := hostile("PUT", "", "Origin", "http://"+own, "Sec-Fetch-Site", "same-origin"); got != http.StatusOK {
+		t.Errorf("write from the node's own page = %d, want 200", got)
+	}
+
+	if code, got := do("GET", "/_serv/status", ""); code != 200 || !strings.Contains(got, `"applied":8`) {
+		t.Fatalf("GET /status = %d %s; want 8 applied entries", code, got)
 	}
 }

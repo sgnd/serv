@@ -41,7 +41,7 @@ Checked on a local EVM chain (anvil), with and without a base fee:
 | An app in WebAssembly, deployed through the log | works (example: `examples/guestbook`, written in Go) |
 | Static site: files as blobs in the log, served by any node | works |
 | Dynamic site: the app answers HTTP at `/`; a GET is a question, any other method goes to the log | works. The app sees method, path, query and body, not headers |
-| One file and one command (`serv.json`, `serv up`); a second run writes only what changed | works |
+| One file and one command (`serv.yaml`, `serv up`), several apps in one file; a second run writes only what changed | works |
 | Two nodes with different accounts on one chain agree | works |
 | An account that is not a writer is refused by the chain | works |
 
@@ -53,7 +53,7 @@ Not checked: a public test network or main network, more than two nodes, load.
 |---|---|---|
 | Static site | The files go into the log as blobs; a node serves them over HTTP | done |
 | Dynamic site | An app answers HTTP requests | done, without headers and cookies |
-| Deploy like a compose file | One file names the app, its code and its site; `serv up` writes it to the chain | done for one app, as JSON. YAML and several apps in one file are planned |
+| Deploy like a compose file | One file names the app, its code and its site; `serv up` writes it to the chain | done: `serv.yaml` with several apps. Services of other kinds (SQL, containers) cannot be named in it yet |
 | Database (SQL) | SQLite inside the state machine | planned |
 | Any container, any Linux software | A deterministic Linux virtual machine (RISC-V) as a second runtime beside WebAssembly, so an unchanged image runs the same on every node. Slower than a normal server | planned, large, the hardest part |
 | A cluster nobody owns | Node operators register and are paid on the chain; a client finds nodes through the chain and checks their answers against state roots | planned, large |

@@ -1,0 +1,97 @@
+package sqldb
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func exec(t *testing.T, image []byte, now uint64, sql, args string) ([]byte, string) {
+	t.Helper()
+	out, answer, err := Engine{}.Exec(image, now, sql, []byte(args))
+	if err != nil {
+		t.Fatalf("Exec %q: %v", sql, err)
+	}
+	return out, string(answer)
+}
+
+func script(t *testing.T) []byte {
+	t.Helper()
+	img, _ := exec(t, nil, 100, `CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, at INTEGER); CREATE INDEX notes_at ON notes(at);`, "")
+	for i, body := range []string{"one", "two", "three"} {
+		var answer string
+		img, answer = exec(t, img, uint64(200+i), `INSERT INTO notes (body, at) VALUES (?, now())`, `["`+body+`"]`)
+		if !strings.Contains(answer, `"changes":1`) {
+			t.Fatalf("insert answered %s", answer)
+		}
+	}
+	img, _ = exec(t, img, 300, `UPDATE notes SET body = upper(body) WHERE id = ?; `, `[2]`)
+	img, _ = exec(t, img, 301, `DELETE FROM notes WHERE id = 1`, "")
+	return img
+}
+
+// The same writes must give the same file, byte for byte: nodes compare
+// state roots, and the file is part of the state.
+func TestSameWritesGiveTheSameFile(t *testing.T) {
+	a, b := script(t), script(t)
+	if !bytes.Equal(a, b) {
+		t.Fatalf("two runs of the same writes gave different files (%d and %d bytes)", len(a), len(b))
+	}
+	got, err := Engine{}.Query(a, 999, `SELECT id, body, at FROM notes ORDER BY id`, nil)
+	want := `{"columns":["id","body","at"],"rows":[[2,"TWO",201],[3,"three",202]]}`
+	if err != nil || string(got) != want {
+		t.Fatalf("Query = %s, %v\nwant %s", got, err, want)
+	}
+}
+
+func TestWhatDiffersBetweenNodesIsRefused(t *testing.T) {
+	img, _ := exec(t, nil, 1, `CREATE TABLE t (x)`, "")
+	for _, sql := range []string{
+		`INSERT INTO t VALUES (random())`,
+		`INSERT INTO t VALUES (randomblob(4))`,
+		`INSERT INTO t VALUES (datetime('now'))`,
+		`INSERT INTO t VALUES (CURRENT_TIMESTAMP)`,
+		`INSERT INTO t VALUES (unixepoch())`,
+		`PRAGMA journal_mode = WAL`,
+		`ATTACH DATABASE 'other.db' AS other`,
+		`BEGIN`,
+		`COMMIT; INSERT INTO t VALUES (1)`,
+		`SAVEPOINT s`,
+	} {
+		if _, _, err := (Engine{}).Exec(img, 1, sql, nil); err == nil {
+			t.Errorf("%s was accepted", sql)
+		}
+	}
+}
+
+func TestAFailedWriteChangesNothing(t *testing.T) {
+	img, _ := exec(t, nil, 1, `CREATE TABLE t (x INTEGER NOT NULL)`, "")
+	if _, _, err := (Engine{}).Exec(img, 1, `INSERT INTO t VALUES (1); INSERT INTO t VALUES (NULL)`, nil); err == nil {
+		t.Fatal("a statement that breaks NOT NULL was accepted")
+	}
+	got, err := Engine{}.Query(img, 1, `SELECT count(*) FROM t`, nil)
+	if err != nil || string(got) != `{"columns":["count(*)"],"rows":[[0]]}` {
+		t.Fatalf("count after the failed write = %s, %v", got, err)
+	}
+}
+
+func TestQueryRules(t *testing.T) {
+	img, _ := exec(t, nil, 1, `CREATE TABLE t (x); INSERT INTO t VALUES (1)`, "")
+	cases := map[string]struct{ sql, args string }{
+		"a write":           {`DELETE FROM t`, ""},
+		"two statements":    {`SELECT 1; SELECT 2`, ""},
+		"nothing":           {`  `, ""},
+		"missing argument":  {`SELECT ?`, ""},
+		"argument not JSON": {`SELECT ?`, `oops`},
+		"argument a list":   {`SELECT ?`, `[[1]]`},
+	}
+	for name, c := range cases {
+		if _, err := (Engine{}).Query(img, 1, c.sql, []byte(c.args)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	got, err := Engine{}.Query(img, 7, `SELECT ?, ?, ?, ?, now()`, []byte(`["a", 9007199254740993, 1.5, null]`))
+	if err != nil || !strings.Contains(string(got), `"rows":[["a",9007199254740993,1.5,null,7]]`) {
+		t.Fatalf("Query = %s, %v", got, err)
+	}
+}

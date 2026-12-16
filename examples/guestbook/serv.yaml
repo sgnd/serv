@@ -1,0 +1,16 @@
+# Everything the guestbook needs, the way a compose file names services.
+# Run it with: serv up
+#
+# Without "chain" the apps run on a chain held in memory. For an EVM chain add:
+#
+#   chain:
+#     rpc: http://127.0.0.1:8545
+#     contract: ""        # empty: serv puts a new log contract on the chain
+
+apps:
+  guestbook:
+    listen: 127.0.0.1:7378
+    build: [go, build, -trimpath, -buildmode=c-shared, -o, guestbook.wasm, .]
+    build_env: [GOOS=wasip1, GOARCH=wasm]
+    code: guestbook.wasm
+    site: site

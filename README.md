@@ -21,25 +21,37 @@ go run ../../cmd/serv up
 
 Open http://127.0.0.1:7378. The page comes from the static site, the list and the form from the app's code, and all of it was read from the log.
 
-[`serv.json`](examples/guestbook/serv.json):
+[`serv.yaml`](examples/guestbook/serv.yaml):
+
+```yaml
+apps:
+  guestbook:
+    listen: 127.0.0.1:7378
+    build: [go, build, -trimpath, -buildmode=c-shared, -o, guestbook.wasm, .]
+    build_env: [GOOS=wasip1, GOARCH=wasm]
+    code: guestbook.wasm
+    site: site
+```
 
 | Key | What |
 |---|---|
-| `app` | Name of the app |
-| `listen` | Address the node listens on; `127.0.0.1:7378` when absent |
-| `chain` | `rpc` and `contract` of an EVM chain. Absent: a chain held in memory, lost on exit |
+| `apps` | One entry per app; the key is the app's name. Each app gets its own node and its own log |
+| `listen` | Address the app's node listens on |
 | `build`, `build_env` | Command that builds the code, and extra environment for it |
 | `code` | The WebAssembly file of the app |
 | `site` | Folder of the static site |
+| `chain` | `rpc` and `contract` of an EVM chain. Absent: a chain held in memory, lost on exit |
 
 Run `serv up` again after a change: only files and code that changed are written.
 
 ### On an EVM chain
 
-Start a local chain (`anvil`, from Foundry) and add it to `serv.json`:
+Start a local chain (`anvil`, from Foundry) and add it to `serv.yaml`:
 
-```json
-"chain": { "rpc": "http://127.0.0.1:8545", "contract": "" }
+```yaml
+chain:
+  rpc: http://127.0.0.1:8545
+  contract: ""
 ```
 
 The private key of the account that pays for writes is read from `SERV_KEY`:
@@ -87,7 +99,7 @@ An app is a WebAssembly module. In Go it uses [the SDK](sdk/go/serv/serv.go): a 
 | `internal/wasm` | The runtime for apps |
 | `internal/node` | A node: follows the log, serves reads, sends writes |
 | `sdk/go/serv` | What an app written in Go imports |
-| `examples/guestbook` | A small app: static page, dynamic site, `serv.json` |
+| `examples/guestbook` | A small app: static page, dynamic site, `serv.yaml` |
 | `contracts/` | The log contract and its tests |
 | `docs/design.md` | The design |
 

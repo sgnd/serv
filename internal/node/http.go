@@ -7,7 +7,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -105,14 +107,45 @@ func (n *Node) Handler() http.Handler {
 		sum, err := n.Deploy(r.Context(), code)
 		if err != nil {
 			slog.Error("deploy failed", "err", err)
-			http.Error(w, "deploy failed: "+err.Error(), http.StatusBadGateway)
+			http.Error(w, "deploy failed; the node's log has the reason", http.StatusBadGateway) // the error may hold the RPC address
 			return
 		}
 		_, _ = io.WriteString(w, hex.EncodeToString(sum[:]))
 	})
 	mux.HandleFunc("/_serv/", http.NotFound)
 	mux.HandleFunc("/", n.serveApp)
-	return mux
+	return guard(mux)
+}
+
+// guard keeps other web pages away from the node. A page in the operator's
+// browser can send requests to a local address; without this it could deploy
+// code and spend gas with the node's account.
+//
+//   - A node on a loopback address answers only to a loopback host name, so a
+//     foreign name pointed at 127.0.0.1 (DNS rebinding) is refused.
+//   - A request that changes something must come from the node's own pages:
+//     an Origin that is not this host, or a browser saying "cross-site", is refused.
+func guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(r.Host); err == nil {
+			host = h
+		}
+		if local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok && local.IP.IsLoopback() {
+			if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+				http.Error(w, "this node listens on a local address and answers only to localhost", http.StatusForbidden)
+				return
+			}
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			origin := r.Header.Get("Origin")
+			if u, err := url.Parse(origin); origin != "" && (err != nil || u.Host != r.Host) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+				http.Error(w, "writes from another site are refused", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // serveApp answers a request for the app: from the site, or from its code.
