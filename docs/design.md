@@ -70,18 +70,32 @@ the random source fixed by the machine. That probe used an existing
 emulator; it is not part of serv.
 
 serv's own machine has started in `internal/rv`: a RISC-V computer (RV64IM)
-written from scratch. It has no clock, no random source and no devices, only
-an input and an output. Its whole state (registers, a Merkle tree over 4 GiB
-of memory, input left, output written) has one hash, and a program that
-breaks the rules halts with the same fault everywhere. The tests show the
-property the dispute needs: two runs that differ from some step on are
-narrowed to that one step by asking for hashes only, 9 questions for 300
-steps.
+written from scratch. It has no clock, no random source and no devices. Its
+input is placed in memory before it starts and its output is the memory it
+names when it exits. Its whole state (registers and a Merkle tree over 4 GiB
+of memory) has one hash, and a program that breaks the rules halts with the
+same fault everywhere.
 
-Not there yet: the rest of what Linux needs (compressed and atomic
-instructions, floating point, privileged mode, devices), a loader for
-compiled programs, checking the instructions against the official RISC-V
-tests, and the contract that judges one step on the EVM chain.
+`contracts/ServStep.sol` is the same machine written a second time, as a
+contract: the judge of one step. Given the state without the memory, and
+proofs of the one to three leaves of memory a step touches, it takes that
+step on the EVM chain and returns the hash before and after. So:
+
+1. Two nodes that disagree about a run of any length exchange hashes and
+   find the first step they disagree on (9 questions for 300 steps in the
+   tests; about 40 for a trillion).
+2. The contract runs that one step. Whoever's hash it does not give is wrong.
+
+Checked on a local chain: two whole programs and 3,786 single instructions
+(every operation with operands at the edges; loads and stores of every size,
+across leaves and pages, at and past the end of memory) give the same hash
+in Go and in the contract, and a changed proof is refused. Breaking one
+operation in Go on purpose made the comparison fail.
+
+Not there yet: the game around the judge (stake, who may challenge, time
+limits), the rest of what Linux needs (compressed and atomic instructions,
+floating point, privileged mode, devices), a loader for compiled programs,
+and the official RISC-V tests.
 
 ## From here to the goal
 

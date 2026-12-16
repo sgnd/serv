@@ -12,6 +12,7 @@ const (
 	zero = 0
 	a0   = 10
 	a1   = 11
+	a2   = 12
 	a7   = 17
 	t0   = 5
 	t1   = 6
@@ -58,8 +59,8 @@ const base = 0x1000
 
 func boot(t *testing.T, code []byte, input string) *Machine {
 	t.Helper()
-	m := &Machine{PC: base, Input: []byte(input)}
-	if !m.Load(base, code) {
+	m := &Machine{PC: base}
+	if !m.Load(base, code) || !m.SetInput([]byte(input)) {
 		t.Fatal("program does not fit")
 	}
 	return m
@@ -78,14 +79,10 @@ func sum(n int32) []byte {
 	)
 }
 
-// shout reads the input into a buffer, adds 1 to every byte, and writes it.
+// shout adds 1 to every byte of the input, in place, and names it as output.
 var shout = program(
-	lui(t1, 2),         // buffer at 0x2000
-	addi(a0, t1, 0),    //
-	addi(a1, zero, 64), //
-	addi(a7, zero, CallInput),
-	ecall,             // a0 = bytes read
-	add(t2, zero, a0), // t2 = length
+	add(t1, zero, a0), // t1 = address of the input
+	add(t2, zero, a1), // t2 = its length
 	addi(t0, zero, 0), // i = 0
 	beq(t0, t2, 28),   // loop: done when i == length
 	add(a1, t1, t0),   //
@@ -94,11 +91,9 @@ var shout = program(
 	sb(a0, a1, 0),     //
 	addi(t0, t0, 1),   //
 	jal(zero, -24),    //
-	addi(a0, t1, 0),   // done:
-	add(a1, zero, t2), //
-	addi(a7, zero, CallOutput),
-	ecall,
-	addi(a0, zero, 0),
+	addi(a0, zero, 0), // done: exit code 0
+	add(a1, zero, t1), // output address
+	add(a2, zero, t2), // output length
 	addi(a7, zero, CallExit),
 	ecall,
 )
@@ -115,8 +110,8 @@ func TestProgramsRun(t *testing.T) {
 
 	m = boot(t, shout, "HAL")
 	m.Run(10_000)
-	if m.Halt != Exited || m.Exit != 0 || string(m.Output) != "IBM" || len(m.Input) != 0 {
-		t.Errorf("shout: halt %d, exit %d, output %q, input left %q", m.Halt, m.Exit, m.Output, m.Input)
+	if out, ok := m.Output(); m.Halt != Exited || m.Exit != 0 || !ok || string(out) != "IBM" {
+		t.Errorf("shout: halt %d, exit %d, output %q (%v)", m.Halt, m.Exit, out, ok)
 	}
 }
 
@@ -183,16 +178,14 @@ func TestFaultsAreTheSameEverywhere(t *testing.T) {
 		code []byte
 		want uint64
 	}{
-		"unknown instruction":   {program(0xffffffff), FaultInstr},
-		"all zeros":             {program(0), FaultInstr},
-		"ebreak":                {program(0x00100073), FaultInstr},
-		"float instruction":     {program(0x00000053), FaultInstr},
-		"load outside memory":   {program(addi(t0, zero, -1), lbu(a0, t0, 0)), FaultMemory},
-		"store outside memory":  {program(addi(t0, zero, -1), sb(a0, t0, 0)), FaultMemory},
-		"unknown call":          {program(addi(a7, zero, 99), ecall), FaultCall},
-		"jump to an odd place":  {program(jal(zero, 6)), FaultPC},
-		"output outside memory": {program(addi(a0, zero, -1), addi(a1, zero, 8), addi(a7, zero, CallOutput), ecall), FaultMemory},
-		"output too large":      {program(lui(a1, 0x200), addi(a7, zero, CallOutput), ecall), FaultOutOfFuel},
+		"unknown instruction":  {program(0xffffffff), FaultInstr},
+		"all zeros":            {program(0), FaultInstr},
+		"ebreak":               {program(0x00100073), FaultInstr},
+		"float instruction":    {program(0x00000053), FaultInstr},
+		"load outside memory":  {program(addi(t0, zero, -1), lbu(a0, t0, 0)), FaultMemory},
+		"store outside memory": {program(addi(t0, zero, -1), sb(a0, t0, 0)), FaultMemory},
+		"unknown call":         {program(addi(a7, zero, 99), ecall), FaultCall},
+		"jump to an odd place": {program(jal(zero, 6)), FaultPC},
 	}
 	for name, c := range cases {
 		m := boot(t, c.code, "")
@@ -330,7 +323,7 @@ func TestLoadsAndStores(t *testing.T) {
 
 func TestMemoryRoot(t *testing.T) {
 	var empty, touched, changed Machine
-	if empty.MemoryRoot() != zeroHashes[treeDepth] {
+	if empty.MemoryRoot() != zeroHashes[TreeDepth] {
 		t.Error("empty memory does not hash to the empty tree")
 	}
 	touched.Load(0x5000, make([]byte, 16)) // zeros: a page that exists but is empty
@@ -355,19 +348,65 @@ func TestMemoryRoot(t *testing.T) {
 	}
 }
 
+func TestOutputMustBeMemoryTheMachineHas(t *testing.T) {
+	m := boot(t, program(addi(a1, zero, -1), addi(a2, zero, 8), addi(a7, zero, CallExit), ecall), "")
+	if _, ok := m.Output(); ok {
+		t.Error("a running machine has output")
+	}
+	m.Run(10)
+	if _, ok := m.Output(); ok || m.Halt != Exited {
+		t.Errorf("output outside memory was returned (halt %d)", m.Halt)
+	}
+}
+
+// checkProof rebuilds the root from a proof, the way the contract does.
+func checkProof(proof []byte, leaf uint64) [32]byte {
+	h := [32]byte(proof[:LeafSize])
+	for i := range TreeDepth {
+		sibling := [32]byte(proof[LeafSize*(1+i):])
+		if leaf>>i&1 == 0 {
+			h = pair(h, sibling)
+		} else {
+			h = pair(sibling, h)
+		}
+	}
+	return h
+}
+
+func TestProofsLeadToTheRoot(t *testing.T) {
+	m := boot(t, shout, "serv")
+	m.Load(1<<AddrBits-7, []byte("the end"))
+	root := m.MemoryRoot()
+	for _, addr := range []uint64{0, base, base + 40, InputBase, 0x7000_0000, 1<<AddrBits - 1} {
+		leaf := addr >> leafBits
+		proof := m.Proof(leaf)
+		if len(proof) != LeafSize*(1+TreeDepth) {
+			t.Fatalf("proof of %#x is %d bytes", addr, len(proof))
+		}
+		if checkProof(proof, leaf) != root {
+			t.Errorf("proof of %#x does not lead to the root", addr)
+		}
+		proof[addr%LeafSize] ^= 1
+		if checkProof(proof, leaf) == root {
+			t.Errorf("a changed leaf at %#x still leads to the root", addr)
+		}
+	}
+}
+
 func FuzzStepNeverPanics(f *testing.F) {
 	f.Add(shout, []byte("in"))
 	f.Add(sum(3), []byte{})
 	f.Fuzz(func(t *testing.T, code, input []byte) {
-		if len(code) > 4096 {
+		if len(code) > 4096 || len(input) > 4096 {
 			return
 		}
-		a := &Machine{PC: base, Input: bytes.Clone(input)}
-		b := &Machine{PC: base, Input: bytes.Clone(input)}
-		a.Load(base, code)
-		b.Load(base, code)
-		a.Run(2000)
-		b.Run(2000)
+		a, b := &Machine{PC: base}, &Machine{PC: base}
+		for _, m := range []*Machine{a, b} {
+			m.Load(base, code)
+			m.SetInput(input)
+			m.Run(500)
+			m.Witness()
+		}
 		if a.Hash() != b.Hash() {
 			t.Fatal("the same program and input gave two different machines")
 		}
