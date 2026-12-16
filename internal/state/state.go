@@ -457,6 +457,15 @@ func (m *Machine) Cache(key string, now uint64) ([]byte, bool) {
 	return bytes.Clone(v[8:]), true
 }
 
+// CacheExpiry returns the second at which the cached value of key runs out.
+func (m *Machine) CacheExpiry(key string) (uint64, bool) {
+	v, ok := m.data[pCache+key]
+	if !ok {
+		return 0, false
+	}
+	return binary.BigEndian.Uint64(v), true
+}
+
 // QueueLen returns the number of messages waiting in the queue.
 func (m *Machine) QueueLen(name string) uint64 {
 	head, tail := m.queueBounds(name)

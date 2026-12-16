@@ -36,7 +36,7 @@ import (
 	"github.com/sgnd/serv/internal/wasm"
 )
 
-const version = "0.8.0"
+const version = "0.9.0"
 
 const usage = `serv runs apps and their services on a blockchain.
 
@@ -122,6 +122,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("serv dev", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	addr := fs.String("addr", "127.0.0.1:7378", "address to listen on")
+	redis := fs.String("redis", "", "local address for Redis clients, such as 127.0.0.1:6379; empty: none")
 	app := fs.String("app", "dev", "app name")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -132,7 +133,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
 	n := node.New(&chain.Mem{}, appID(*app), chain.Address{}, runner(rt))
-	return serve(ctx, n, *addr, 0, stdout, fmt.Sprintf("app %q, chain in memory (lost on exit)", *app))
+	return serve(ctx, n, *addr, *redis, 0, stdout, fmt.Sprintf("app %q, chain in memory (lost on exit)", *app))
 }
 
 func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -142,6 +143,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	contractHex := fs.String("contract", "", "address of the log contract; empty puts a new one on the chain")
 	app := fs.String("app", "app", "app name")
 	addr := fs.String("addr", "127.0.0.1:7378", "address to listen on")
+	redis := fs.String("redis", "", "local address for Redis clients, such as 127.0.0.1:6379; empty: none")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -161,7 +163,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
-	return serve(ctx, n, *addr, 2*time.Second, stdout, banner)
+	return serve(ctx, n, *addr, *redis, 2*time.Second, stdout, banner)
 }
 
 // dialEVM connects to the EVM chain at rpc with the account of SERV_KEY.
@@ -230,6 +232,7 @@ type config struct {
 
 type appConfig struct {
 	Listen   string   `yaml:"listen"`
+	Redis    string   `yaml:"redis"`     // local address for Redis clients; absent: none
 	Build    []string `yaml:"build"`     // command that builds the code, run in the file's folder
 	BuildEnv []string `yaml:"build_env"` // extra environment for it
 	Code     string   `yaml:"code"`      // WebAssembly file of the app
@@ -287,8 +290,8 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 
 	type running struct {
-		n              *node.Node
-		listen, banner string
+		n                     *node.Node
+		listen, redis, banner string
 	}
 	var nodes []running
 	for _, name := range slices.Sorted(maps.Keys(cfg.Apps)) {
@@ -336,7 +339,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			}
 			fmt.Fprintf(stdout, "serv: %s: site of %d files, %d entries written\n", name, len(files), written)
 		}
-		nodes = append(nodes, running{n, app.Listen, banner})
+		nodes = append(nodes, running{n, app.Listen, app.Redis, banner})
 	}
 
 	// Serve every app; the first one that fails stops the others.
@@ -346,7 +349,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var wg sync.WaitGroup
 	for i, r := range nodes {
 		wg.Go(func() {
-			errs[i] = serve(ctx, r.n, r.listen, follow, stdout, r.banner)
+			errs[i] = serve(ctx, r.n, r.listen, r.redis, follow, stdout, r.banner)
 			cancel()
 		})
 	}
@@ -392,10 +395,24 @@ func readSite(root *os.Root, dir string) (map[string]node.File, error) {
 // serve runs the node's HTTP API until ctx ends. With follow above zero it
 // also reads new entries from the chain at that interval, so writes of other
 // nodes show up here.
-func serve(ctx context.Context, n *node.Node, addr string, follow time.Duration, stdout io.Writer, banner string) error {
+func serve(ctx context.Context, n *node.Node, addr, redis string, follow time.Duration, stdout io.Writer, banner string) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listening on %s: %w", addr, err)
+	}
+	var redisLn net.Listener
+	if redis != "" {
+		// The Redis protocol has no passwords here, and every write spends the node's money.
+		host, _, err := net.SplitHostPort(redis)
+		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+			_ = ln.Close()
+			return fmt.Errorf("the address for Redis clients must be a local one such as 127.0.0.1:6379, not %q", redis)
+		}
+		if redisLn, err = net.Listen("tcp", redis); err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("listening on %s: %w", redis, err)
+		}
+		banner += ", redis://" + redisLn.Addr().String()
 	}
 	srv := &http.Server{
 		Handler:           n.Handler(),
@@ -407,6 +424,13 @@ func serve(ctx context.Context, n *node.Node, addr string, follow time.Duration,
 	fmt.Fprintf(stdout, "serv: http://%s, %s\n", ln.Addr(), banner)
 
 	var wg sync.WaitGroup
+	if redisLn != nil {
+		wg.Go(func() {
+			if err := n.ServeRedis(ctx, redisLn); err != nil {
+				slog.Error("serving Redis clients failed", "err", err)
+			}
+		})
+	}
 	if follow > 0 {
 		wg.Go(func() {
 			tick := time.NewTicker(follow)

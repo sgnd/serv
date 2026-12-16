@@ -8,7 +8,7 @@ The aim: people move from an ordinary server without rewriting. So serv is
 to speak what popular tools already speak (the S3 API, the Redis protocol,
 the Postgres protocol, container images), not only an API of its own.
 
-State: v0.8.0, checked on a local chain only.
+State: v0.9.0, checked on a local chain only.
 
 ## Apps
 
@@ -33,7 +33,7 @@ State: v0.8.0, checked on a local chain only.
 | MySQL / MariaDB | not yet | |
 | MongoDB | not yet | |
 | Cache with expiry | works | serv's own HTTP API |
-| Redis / Valkey protocol | not yet | |
+| Redis / Valkey protocol | works, in part | A node started with `-redis 127.0.0.1:6379` (in `serv.yaml`: `redis:`), a local address only: there are no passwords. Tried with `redis-cli` 8.10. Strings are the cache: `SET` (with `EX`, `PX`), `SETEX`, `GET`, `MGET`, `DEL`, `EXISTS`, `EXPIRE`, `TTL`. Lists are the queue, in at the end and out at the front: `RPUSH`, `LPOP`, `LLEN`. Every write is a paid entry in the log; times to live count whole seconds. Not yet: `INCR` and other counters, `SET NX`, hashes, sets, sorted sets, streams, publish and subscribe, transactions, scripts, scans, version 3 of the protocol |
 | Queue | works | serv's own HTTP API |
 | Kafka, RabbitMQ, NATS, SQS | not yet | |
 | Object storage (blobs) | works | serv's own HTTP API |
@@ -63,5 +63,5 @@ State: v0.8.0, checked on a local chain only.
 ## Order of work
 
 By how many people each one unblocks: a program that stays running; the
-Redis protocol; the Postgres protocol; a file tree from a
+Postgres protocol; a file tree from a
 container image; Python and Node.js; `docker-compose.yml`.
