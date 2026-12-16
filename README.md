@@ -221,13 +221,13 @@ is checked on a local chain only.
 
 ## Rent
 
-An app is rented by the hour and paid for in advance, as a server is. The owner of the app pays, in a token of the chain (a stablecoin); the people who use the app pay nothing and need no wallet. Amounts are in the smallest unit of the token.
+An app is rented by the hour and paid for in advance, as a server is. The owner of the app pays (anyone may), in a token of the chain (a stablecoin); the people who use the app pay nothing and need no wallet. Amounts are in the smallest unit of the token.
 
 ```sh
 serv rent deploy -rpc <url> -token 0x... -floor 1000 -rate 2500   # once: a rent contract
-serv rent pay    -rpc <url> -rent 0x... -app shop -months 1        # a month is 30 days
-serv rent status -rpc <url> -rent 0x... -app shop
+serv rent pay    -rpc <url> -rent 0x... -contract 0x... -app shop -months 1   # a month is 30 days
+serv rent status -rpc <url> -rent 0x... -contract 0x... -app shop
 serv node -rpc <url> -contract 0x... -rent 0x... -app shop         # serves while the rent is paid
 ```
 
-In `serv.yaml` the rent contract is `rent:` under `chain:`. A node that asks rent answers `402 Payment Required` once the paid hours are over; `/_serv/status` still says until when the rent was paid. The rate can never be set below the floor the contract was created with. What is not there yet is in [the list of what works](docs/compatibility.md).
+In `serv.yaml` the rent contract is `rent:` under `chain:`. A node that asks rent answers `402 Payment Required` once the paid hours are over; `/_serv/status` still says until when the rent was paid. The rate can never be set below the floor the contract was created with. What was paid is not paid back. `-contract` is the log contract the app lives in: the same name in another log is another app. What is not there yet is in [the list of what works](docs/compatibility.md).

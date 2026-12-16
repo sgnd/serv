@@ -81,10 +81,13 @@ func TestBytecodeMatchesTheBuild(t *testing.T) {
 }
 
 func TestRentBytecodeMatchesTheBuild(t *testing.T) {
+	if _, err := os.Stat("../../out"); err != nil {
+		t.Skip("no forge build output; run forge build to check the embedded bytecode")
+	}
 	for file, have := range map[string]string{"ServRent.sol/ServRent": servRentHex, "TestToken.sol/TestToken": testToken(t)} {
 		raw, err := os.ReadFile("../../out/" + file + ".json")
 		if err != nil {
-			t.Skip("no forge build output; run forge build to check the embedded bytecode")
+			t.Fatal(err)
 		}
 		var artifact struct {
 			Bytecode struct {
@@ -140,11 +143,11 @@ func TestRentOnAChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := chain.AppID{4}
-	if until, err := keeper.PaidUntil(ctx, rent, app); err != nil || until != 0 {
+	app, log := chain.AppID{4}, chain.Address{0x10, 0x61}
+	if until, err := keeper.PaidUntil(ctx, rent, log, app); err != nil || until != 0 {
 		t.Fatalf("before any payment: %d, %v", until, err)
 	}
-	if _, err := keeper.PaidUntil(ctx, keeper.Address(), app); err == nil {
+	if _, err := keeper.PaidUntil(ctx, keeper.Address(), log, app); err == nil {
 		t.Error("an address without a contract answered as a rent")
 	}
 	gotToken, gotRate, err := keeper.RentTerms(ctx, rent)
@@ -153,21 +156,21 @@ func TestRentOnAChain(t *testing.T) {
 	}
 
 	// More than the payer allows: nothing is sent.
-	if _, _, err := keeper.PayRent(ctx, rent, app, 2, big.NewInt(4999)); err == nil {
+	if _, _, err := keeper.PayRent(ctx, rent, log, app, 2, big.NewInt(4999)); err == nil {
 		t.Error("paid more than the most allowed")
 	}
-	if _, _, err := keeper.PayRent(ctx, rent, app, 0, nil); err == nil {
+	if _, _, err := keeper.PayRent(ctx, rent, log, app, 0, nil); err == nil {
 		t.Error("paid for no hours")
 	}
 	now := uint64(time.Now().Unix())
-	cost, until, err := keeper.PayRent(ctx, rent, app, 2, big.NewInt(5000))
+	cost, until, err := keeper.PayRent(ctx, rent, log, app, 2, big.NewInt(5000))
 	if err != nil || cost.Cmp(big.NewInt(5000)) != 0 {
 		t.Fatalf("paying: %v, %v", cost, err)
 	}
 	if until < now+7200-60 || until > now+7200+600 {
 		t.Errorf("paid until %d, want about %d", until, now+7200)
 	}
-	_, more, err := keeper.PayRent(ctx, rent, app, 1, nil)
+	_, more, err := keeper.PayRent(ctx, rent, log, app, 1, nil)
 	if err != nil || more != until+3600 {
 		t.Errorf("a third hour: %d, %v; want %d", more, err, until+3600)
 	}
@@ -179,16 +182,30 @@ func TestRentOnAChain(t *testing.T) {
 		t.Errorf("the rent contract holds %v, %v; want 7500", held, err)
 	}
 
+	// The same app id in another log is another app: it rides on nothing.
+	if got, err := keeper.PaidUntil(ctx, rent, chain.Address{0xbe, 0xef}, app); err != nil || got != 0 {
+		t.Errorf("another log with the same app id: %d, %v", got, err)
+	}
+
+	// An allowance left by a payment that failed does not block the next one.
+	if err := keeper.Send(ctx, token, CallData("approve(address,uint256)", Word(rent[:]), Word([]byte{7}))); err != nil {
+		t.Fatal(err)
+	}
+	if _, again, err := keeper.PayRent(ctx, rent, log, app, 1, nil); err != nil || again != more+3600 {
+		t.Errorf("paying over an old allowance: %d, %v", again, err)
+	}
+	more += 3600
+
 	// An account without the token cannot pay, and gets no hours.
 	poor, err := Dial(ctx, url, anvilKey1, chain.Address{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	other := chain.AppID{5}
-	if _, _, err := poor.PayRent(ctx, rent, other, 1, nil); err == nil {
+	if _, _, err := poor.PayRent(ctx, rent, log, other, 1, nil); err == nil {
 		t.Error("an account without the token paid")
 	}
-	if until, err := poor.PaidUntil(ctx, rent, other); err != nil || until != 0 {
+	if until, err := poor.PaidUntil(ctx, rent, log, other); err != nil || until != 0 {
 		t.Errorf("hours without payment: %d, %v", until, err)
 	}
 
@@ -197,7 +214,7 @@ func TestRentOnAChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := reader.PaidUntil(ctx, rent, app); err != nil || got != more {
+	if got, err := reader.PaidUntil(ctx, rent, log, app); err != nil || got != more {
 		t.Errorf("read without a key: %d, %v", got, err)
 	}
 }

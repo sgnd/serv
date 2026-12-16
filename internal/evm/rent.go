@@ -13,7 +13,7 @@ import (
 )
 
 // servRentHex is the creation code of ServRent, built by `forge build`.
-// TestBytecodeMatchesTheBuild fails when it is older than the contract.
+// TestRentBytecodeMatchesTheBuild fails when it is older than the contract.
 //
 //go:embed servrent.hex
 var servRentHex string
@@ -63,15 +63,16 @@ func (c *Client) DeployRent(ctx context.Context, token chain.Address, floor, rat
 	return addr, nil
 }
 
-// PaidUntil is the second up to which the rent of app is paid; 0 when
-// nobody ever paid for it.
-func (c *Client) PaidUntil(ctx context.Context, rent chain.Address, app chain.AppID) (uint64, error) {
-	out, err := c.Call(ctx, rent, CallData("paidUntil(bytes32)", Bytes32(app)))
+// PaidUntil is the second up to which the rent of app in the log contract
+// log is paid; 0 when nobody ever paid for it. The same app id in another
+// log is another app.
+func (c *Client) PaidUntil(ctx context.Context, rent, log chain.Address, app chain.AppID) (uint64, error) {
+	out, err := c.Call(ctx, rent, CallData("paidUntil(address,bytes32)", Word(log[:]), Bytes32(app)))
 	if err != nil {
 		return 0, fmt.Errorf("reading the rent: %w", err)
 	}
 	n, err := out.Big(0)
-	if err != nil || !n.IsUint64() {
+	if err != nil || len(out) != 32 || !n.IsUint64() {
 		return 0, fmt.Errorf("reading the rent: no rent contract at %s", rent)
 	}
 	return n.Uint64(), nil
@@ -96,11 +97,12 @@ func (c *Client) RentTerms(ctx context.Context, rent chain.Address) (token chain
 	return token, rate, nil
 }
 
-// PayRent pays for hours more hours of app from the client's account, at the
-// rate the contract has now and at no more than max (nil: whatever the rate
-// is). It lets the contract take exactly the cost from the account, then
-// pays. It returns the cost and the second the rent is then paid until.
-func (c *Client) PayRent(ctx context.Context, rent chain.Address, app chain.AppID, hours uint64, max *big.Int) (cost *big.Int, until uint64, err error) {
+// PayRent pays for hours more hours of app in log from the client's account,
+// at the rate the contract has now and at no more than max (nil: whatever
+// the rate is). It lets the contract take exactly the cost from the
+// account, then pays. It returns the cost and the second the rent is then
+// paid until. Nothing is sent when the account does not hold the cost.
+func (c *Client) PayRent(ctx context.Context, rent, log chain.Address, app chain.AppID, hours uint64, max *big.Int) (cost *big.Int, until uint64, err error) {
 	if hours == 0 || hours > MaxRentHours {
 		return nil, 0, fmt.Errorf("hours are 1 to %d", MaxRentHours)
 	}
@@ -116,12 +118,45 @@ func (c *Client) PayRent(ctx context.Context, rent chain.Address, app chain.AppI
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := c.Send(ctx, token, CallData("approve(address,uint256)", Word(rent[:]), arg)); err != nil {
-		return cost, 0, fmt.Errorf("allowing the rent contract to take %s of the token: %w", cost, err)
+	held, err := c.tokenNumber(ctx, token, CallData("balanceOf(address)", Word(c.from[:])))
+	if err != nil {
+		return cost, 0, err
 	}
-	if err := c.Send(ctx, rent, CallData("pay(bytes32,uint64,uint256)", Bytes32(app), Word(word(hours)), arg)); err != nil {
-		return cost, 0, fmt.Errorf("paying the rent (does the account hold %s of the token?): %w", cost, err)
+	if held.Cmp(cost) < 0 {
+		return cost, 0, fmt.Errorf("%d hours cost %s of token %s and account %s holds %s; nothing was paid", hours, cost, token, c.from, held)
 	}
-	until, err = c.PaidUntil(ctx, rent, app)
+	// Some tokens refuse a new allowance over one that is not 0, so one left
+	// by a payment that failed is taken back first.
+	allowed, err := c.tokenNumber(ctx, token, CallData("allowance(address,address)", Word(c.from[:]), Word(rent[:])))
+	if err != nil {
+		return cost, 0, err
+	}
+	approve := func(n Arg) error { return c.Send(ctx, token, CallData("approve(address,uint256)", Word(rent[:]), n)) }
+	if allowed.Sign() != 0 && allowed.Cmp(cost) != 0 {
+		if err := approve(Word(nil)); err != nil {
+			return cost, 0, fmt.Errorf("taking back what the rent contract was allowed before: %w", err)
+		}
+	}
+	if allowed.Cmp(cost) != 0 {
+		if err := approve(arg); err != nil {
+			return cost, 0, fmt.Errorf("allowing the rent contract to take %s of the token: %w", cost, err)
+		}
+	}
+	if err := c.Send(ctx, rent, CallData("pay(address,bytes32,uint64,uint256)", Word(log[:]), Bytes32(app), Word(word(hours)), arg)); err != nil {
+		return cost, 0, fmt.Errorf("paying the rent (the rate may have changed; try again): %w", err)
+	}
+	until, err = c.PaidUntil(ctx, rent, log, app)
 	return cost, until, err
+}
+
+// tokenNumber reads one number from the token.
+func (c *Client) tokenNumber(ctx context.Context, token chain.Address, call []byte) (*big.Int, error) {
+	out, err := c.Call(ctx, token, call)
+	if err == nil && len(out) != 32 {
+		err = fmt.Errorf("no token at %s", token)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the token: %w", err)
+	}
+	return out.Big(0)
 }

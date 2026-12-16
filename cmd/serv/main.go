@@ -72,12 +72,14 @@ Usage:
         one step the two differ on; the wrong side loses its stake.
 
   serv rent deploy -rpc url -token 0x... -floor n -rate n
-  serv rent pay    -rpc url -rent 0x... [-app name] -hours n | -months n [-max n]
-  serv rent status -rpc url -rent 0x... [-app name]
+  serv rent pay    -rpc url -rent 0x... -contract 0x... -app name -hours n | -months n [-max n]
+  serv rent status -rpc url -rent 0x... -contract 0x... -app name
         An app is rented by the hour and paid in advance, in a token of the
         chain (a stablecoin); the people who use the app pay nothing.
         deploy: put a new rent contract on the chain; this account sets the
-        rate, never below the floor. pay: buy hours (a month is 30 days).
+        rate, never below the floor. pay: buy hours (a month is 30 days) for
+        the app of that name in that log contract; anyone may pay, and what
+        was paid is not paid back.
         Amounts are in the smallest unit of the token. A node started with
         -rent serves an app only while its rent is paid.
 

@@ -26,7 +26,8 @@ func rentCommand(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	fs.SetOutput(stderr)
 	rpc := fs.String("rpc", "", "JSON-RPC address of a node of the chain")
 	rentHex := fs.String("rent", "", "pay, status: address of the rent contract")
-	app := fs.String("app", "app", "pay, status: app name")
+	logHex := fs.String("contract", "", "pay, status: address of the log contract the app lives in")
+	app := fs.String("app", "", "pay, status: app name")
 	tokenHex := fs.String("token", "", "deploy: address of the token the rent is paid in")
 	floorText := fs.String("floor", "", "deploy: the least rate for an hour, in the smallest unit of the token")
 	rateText := fs.String("rate", "", "deploy: the rate for an hour, in the smallest unit of the token")
@@ -35,6 +36,9 @@ func rentCommand(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	maxText := fs.String("max", "", "pay: the most to pay, in the smallest unit of the token; empty: whatever the rate is")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("%q is not understood; everything is given with a flag", fs.Arg(0))
 	}
 	if *rpc == "" {
 		return errors.New("-rpc is required")
@@ -67,9 +71,18 @@ func rentCommand(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	if err != nil {
 		return fmt.Errorf("-rent: %w", err)
 	}
+	// An app is the log contract it lives in and its name there. Paying for
+	// a name in another log would be money for nothing: it is not paid back.
+	log, err := evm.ParseAddress(*logHex)
+	if err != nil {
+		return fmt.Errorf("-contract (the log contract of the app, as serv node prints it): %w", err)
+	}
+	if *app == "" {
+		return errors.New("-app is required: the name of the app the rent is for")
+	}
 	id := appID(*app)
 	if args[0] == "status" {
-		until, err := client.PaidUntil(ctx, rent, id)
+		until, err := client.PaidUntil(ctx, rent, log, id)
 		if err != nil {
 			return err
 		}
@@ -94,7 +107,12 @@ func rentCommand(ctx context.Context, args []string, stdout, stderr io.Writer) e
 			return errors.New("-max is a whole number of the smallest unit of the token")
 		}
 	}
-	cost, until, err := client.PayRent(ctx, rent, id, *hours, most)
+	if owner, err := evm.Dial(ctx, *rpc, "", log); err != nil {
+		return err
+	} else if who, err := owner.Owner(ctx, id); err != nil || who == (chain.Address{}) {
+		return fmt.Errorf("there is no app %q in the log contract %s; nothing was paid", *app, log)
+	}
+	cost, until, err := client.PayRent(ctx, rent, log, id, *hours, most)
 	if err != nil {
 		return err
 	}
@@ -123,7 +141,8 @@ func askRent(ctx context.Context, n *node.Node, client *evm.Client, rentHex, app
 		return fmt.Errorf("the address of the rent contract: %w", err)
 	}
 	id := appID(app)
-	if err := n.SetRent(ctx, func(ctx context.Context) (uint64, error) { return client.PaidUntil(ctx, rent, id) }); err != nil {
+	log := client.Contract()
+	if err := n.SetRent(ctx, func(ctx context.Context) (uint64, error) { return client.PaidUntil(ctx, rent, log, id) }); err != nil {
 		return err
 	}
 	until, _ := n.Paid()

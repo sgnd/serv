@@ -111,7 +111,7 @@ type File struct {
 // second run with the same files writes nothing. It returns how many
 // entries it wrote.
 func (n *Node) DeploySite(ctx context.Context, files map[string]File) (int, error) {
-	if err := n.Sync(ctx); err != nil {
+	if err := n.syncLog(ctx); err != nil {
 		return 0, err
 	}
 	written := 0
@@ -185,19 +185,35 @@ func (n *Node) Status() Status {
 
 // Sync applies every entry the chain holds that the node has not applied yet.
 func (n *Node) Sync(ctx context.Context) error {
+	return errors.Join(n.syncLog(ctx), n.readRent(ctx))
+}
+
+func (n *Node) syncLog(ctx context.Context) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	_, _, err := n.syncLocked(ctx, 0, false)
-	if n.rent != nil {
-		// A rent that cannot be read stays what it was: paid hours do not
-		// end because the chain was out of reach for a moment.
-		until, rentErr := n.rent(ctx)
-		if rentErr == nil {
-			n.paidUntil = until
-		}
-		err = errors.Join(err, rentErr)
-	}
 	return err
+}
+
+// readRent asks the chain again until when the rent is paid. The chain is
+// asked without the lock: requests are not held up by it. A rent that
+// cannot be read stays what it was: paid hours do not end because the
+// chain was out of reach for a moment, and they still end by the clock.
+func (n *Node) readRent(ctx context.Context) error {
+	n.mu.Lock()
+	rent := n.rent
+	n.mu.Unlock()
+	if rent == nil {
+		return nil
+	}
+	until, err := rent(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the rent: %w", err)
+	}
+	n.mu.Lock()
+	n.paidUntil = until
+	n.mu.Unlock()
+	return nil
 }
 
 // Write appends data to the app's log, applies the log up to that entry and

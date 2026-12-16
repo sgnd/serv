@@ -73,6 +73,27 @@ func TestANodeServesWhileTheRentIsPaid(t *testing.T) {
 	if got := redis("SET", "k", "v"); !strings.HasPrefix(got, "-ERR") || !strings.Contains(got, "never paid") {
 		t.Errorf("redis unpaid: %q", got)
 	}
+	for _, words := range [][]string{{"GET", "k"}, {"INFO"}, {"HELLO"}, {"LLEN", "q"}} {
+		if got := redis(words...); !strings.HasPrefix(got, "-ERR") {
+			t.Errorf("redis %v unpaid: %q", words, got)
+		}
+	}
+	for _, path := range []string{"/_serv/status/", "/_serv/status/x", "//_serv/status", "/_serv/sql?q=select+1", "/_serv/STATUS"} {
+		if code, _ := get(path); code == 200 {
+			t.Errorf("GET %s unpaid was served", path)
+		}
+	}
+	for _, method := range []string{http.MethodPost, http.MethodHead, http.MethodDelete} {
+		req, _ := http.NewRequest(method, srv.URL+"/_serv/status", nil)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode == 200 && method != http.MethodHead {
+			t.Errorf("%s /_serv/status unpaid: %d", method, res.StatusCode)
+		}
+	}
 	if got := redis("PING"); got != "+PONG" {
 		t.Errorf("redis PING unpaid: %q", got)
 	}
