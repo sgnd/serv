@@ -83,6 +83,8 @@ type Machine struct {
 	FilesLost uint64
 	files     []*openFile // the files the program has open
 	errors    []byte      // what the program wrote to standard error
+	net       *network    // the sockets of a program that is a server; see net.go
+	epoch     uint64      // nanoseconds the wall clock is ahead of the clock that counts
 
 	// OnUnknownCall, when set, is told of system calls the machine does not
 	// know. It is for finding out what a program needs; it must not change
@@ -266,7 +268,7 @@ func (m *Machine) Hash() [32]byte {
 				state = binary.BigEndian.AppendUint64(state, v)
 			}
 		}
-		state = append(m.hashFiles(state), "linux"...)
+		state = append(m.hashFiles(m.hashNet(state)), "linux"...)
 	}
 	return sha256.Sum256(state)
 }

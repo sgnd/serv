@@ -1,0 +1,15 @@
+# A web server that listens on a port and stays running (see main.go).
+# Run it with: serv up
+#
+# Without "chain" the app runs on a chain held in memory. For an EVM chain add:
+#
+#   chain:
+#     rpc: http://127.0.0.1:8545
+#     contract: ""        # empty: serv puts a new log contract on the chain
+
+apps:
+  counter:
+    listen: 127.0.0.1:7381
+    build: [go, build, -trimpath, -ldflags=-s -w, -o, counter, .]
+    build_env: [GOOS=linux, GOARCH=riscv64, CGO_ENABLED=0]
+    code: counter

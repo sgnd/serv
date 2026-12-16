@@ -4,3 +4,4 @@
 out/
 cache/
 /examples/guestbook-linux/guestbook
+/examples/counter-server/counter

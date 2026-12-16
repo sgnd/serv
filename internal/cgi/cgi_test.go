@@ -24,16 +24,18 @@ func (m memory) Del(k string) error {
 	return nil
 }
 
-func guestbook(t *testing.T) []byte {
+func guestbook(t *testing.T) []byte { return program(t, "guestbook-linux") }
+
+func program(t *testing.T, example string) []byte {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds a program: skipped in short mode")
 	}
-	out := filepath.Join(t.TempDir(), "guestbook")
-	cmd := exec.Command("go", "build", "-trimpath", "-o", out, "../../examples/guestbook-linux")
+	out := filepath.Join(t.TempDir(), "program")
+	cmd := exec.Command("go", "build", "-trimpath", "-o", out, "../../examples/"+example)
 	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=riscv64", "CGO_ENABLED=0")
 	if text, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("building the guestbook: %v\n%s", err, text)
+		t.Fatalf("building the program: %v\n%s", err, text)
 	}
 	code, err := os.ReadFile(out)
 	if err != nil {
@@ -49,7 +51,7 @@ func TestAnOrdinaryWebProgramIsAnApp(t *testing.T) {
 	store := memory{}
 	ask := func(payload string) string {
 		t.Helper()
-		out, err := Runner{}.Run([32]byte{}, code, state.Request{Time: 1700000000, Payload: []byte(payload)}, store)
+		out, err := (&Runner{}).Run([32]byte{}, code, state.Request{Time: 1700000000, Payload: []byte(payload)}, store)
 		if err != nil {
 			t.Fatalf("%q: %v", payload, err)
 		}
@@ -82,15 +84,15 @@ func TestAnOrdinaryWebProgramIsAnApp(t *testing.T) {
 	// The same request on the same data gives the same answer and the same
 	// data on another node.
 	other := maps.Clone(store)
-	a, errA := Runner{}.Run([32]byte{}, code, state.Request{Time: 5, Payload: []byte("POST /sign\nthird")}, store)
-	b, errB := Runner{}.Run([32]byte{}, code, state.Request{Time: 5, Payload: []byte("POST /sign\nthird")}, other)
+	a, errA := (&Runner{}).Run([32]byte{}, code, state.Request{Time: 5, Payload: []byte("POST /sign\nthird")}, store)
+	b, errB := (&Runner{}).Run([32]byte{}, code, state.Request{Time: 5, Payload: []byte("POST /sign\nthird")}, other)
 	if errA != nil || errB != nil || string(a) != string(b) || !maps.EqualFunc(store, other, func(x, y []byte) bool { return string(x) == string(y) }) {
 		t.Errorf("two nodes differ: %q %v, %q %v", a, errA, b, errB)
 	}
 }
 
 func TestAProgramThatRunsTooLongFails(t *testing.T) {
-	_, err := Runner{Limit: 1000}.Run([32]byte{}, guestbook(t), state.Request{Payload: []byte("GET /count")}, memory{})
+	_, err := (&Runner{Limit: 1000}).Run([32]byte{}, guestbook(t), state.Request{Payload: []byte("GET /count")}, memory{})
 	if err == nil || !strings.Contains(err.Error(), "did not finish") {
 		t.Errorf("error: %v", err)
 	}
@@ -124,7 +126,7 @@ func TestAnswerForms(t *testing.T) {
 
 func TestRequestLinesThatAreRefused(t *testing.T) {
 	for _, payload := range []string{"", "GET", "GET /a b", "G\x00T /", "GET /\x00"} {
-		if out, err := (Runner{}).Run([32]byte{}, []byte("\x7fELF"), state.Request{Payload: []byte(payload)}, memory{}); err == nil {
+		if out, err := (&Runner{}).Run([32]byte{}, []byte("\x7fELF"), state.Request{Payload: []byte(payload)}, memory{}); err == nil {
 			t.Errorf("%q: answered %q", payload, out)
 		}
 	}
@@ -133,7 +135,7 @@ func TestRequestLinesThatAreRefused(t *testing.T) {
 // Code that is not a program the machine can load fails the call.
 func TestBrokenProgramsFail(t *testing.T) {
 	for _, code := range [][]byte{[]byte("\x7fELF"), append([]byte("\x7fELF\x02\x01"), make([]byte, 200)...)} {
-		if out, err := (Either{Program: Runner{}}).Run([32]byte{}, code, state.Request{Payload: []byte("GET /")}, memory{}); err == nil {
+		if out, err := (Either{Program: &Runner{}}).Run([32]byte{}, code, state.Request{Payload: []byte("GET /")}, memory{}); err == nil {
 			t.Errorf("answered %q", out)
 		}
 	}

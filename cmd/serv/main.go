@@ -36,7 +36,7 @@ import (
 	"github.com/sgnd/serv/internal/wasm"
 )
 
-const version = "0.9.0"
+const version = "0.10.0"
 
 const usage = `serv runs apps and their services on a blockchain.
 
@@ -196,7 +196,7 @@ func dialEVM(ctx context.Context, rpc, contractHex string, stdout io.Writer) (*e
 // runner runs the code of an app: a Linux program in serv's own machine,
 // anything else as WebAssembly.
 func runner(rt *wasm.Runtime) state.Runner {
-	return cgi.Either{Program: cgi.Runner{}, Other: rt}
+	return cgi.Either{Program: &cgi.Runner{}, Other: rt}
 }
 
 // openApp returns a node for app on the client's chain, in sync with it. An

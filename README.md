@@ -4,7 +4,7 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.9.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**State: v0.10.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
 
 What runs on serv today, and what does not yet: [docs/compatibility.md](docs/compatibility.md).
 
@@ -185,8 +185,12 @@ block time and the sender of a request are in `SERV_TIME` and `SERV_SENDER`.
 A request may take 50 million steps (about five seconds; bytes read and written count too). A program that fails or runs longer
 changes nothing.
 
-Not there yet for Linux programs: a program that stays running between
-requests, the network, folders that can be listed, files above 1 MiB,
+A program that listens on a port instead is a server: serv starts it once
+and it stays running, with what it keeps in memory
+(`examples/counter-server`, plain `http.ListenAndServe`). Every request is
+one connection to it.
+
+Not there yet for Linux programs: connections out, folders that can be listed, files above 1 MiB,
 programs that are not statically linked, vector instructions, and a float
 rounding mode other than the default. Random bytes a program asks for are
 the same in every run (every node must be able to repeat it): a program

@@ -157,6 +157,10 @@ func inMemory(addr, n uint64) bool {
 func (m *Machine) syscall() bool {
 	a0, a1, a2 := m.X[10], m.X[11], m.X[12]
 	fail := func(errno uint64) uint64 { return -errno }
+	if ret, handled := m.netCall(); handled {
+		m.X[10] = ret
+		return true
+	}
 	if ret, handled := m.fileCall(); handled {
 		m.X[10] = ret
 		return true
@@ -267,8 +271,12 @@ func (m *Machine) syscall() bool {
 		if !inMemory(a1, 16) {
 			ret = fail(eINVAL)
 		} else {
-			m.write(a1, 8, m.now()/1e9)
-			m.write(a1+8, 8, m.now()%1e9)
+			now := m.now()
+			if a0 == 0 { // the wall clock; every other clock only counts
+				now += m.epoch
+			}
+			m.write(a1, 8, now/1e9)
+			m.write(a1+8, 8, now%1e9)
 		}
 	case 123: // sched_getaffinity(pid, size, mask): one processor
 		if a1 < 8 || !inMemory(a2, 8) {
@@ -316,6 +324,10 @@ func (m *Machine) syscall() bool {
 		}
 	case 22: // epoll_pwait(poller, events, max, timeout in milliseconds)
 		timeout := int32(m.X[13])
+		if n := m.pollSockets(a1, uint64(max(int32(a2), 0))); n > 0 {
+			ret = n
+			break
+		}
 		switch {
 		case !inMemory(a1, 16) || int32(a2) < 1:
 			ret = fail(eINVAL)
@@ -561,6 +573,12 @@ func (m *Machine) schedule() {
 			if t.deadline != 0 && (sleeper < 0 || t.deadline < earliest) {
 				earliest, sleeper = t.deadline, i
 			}
+		}
+		if m.rest() { // a server: it waits for a request, or is told its request has ended
+			if m.Halt != Running {
+				return
+			}
+			continue
 		}
 		if sleeper < 0 { // every thread waits for another, for ever
 			m.Halt = FaultDeadlock

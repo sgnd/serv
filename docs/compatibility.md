@@ -8,17 +8,17 @@ The aim: people move from an ordinary server without rewriting. So serv is
 to speak what popular tools already speak (the S3 API, the Redis protocol,
 the Postgres protocol, container images), not only an API of its own.
 
-State: v0.9.0, checked on a local chain only.
+State: v0.10.0, checked on a local chain only.
 
 ## Apps
 
 | What | State | Notes |
 |---|---|---|
-| Go program (`net/http`, standard library) | works | Built for Linux on RISC-V, statically linked. One run a request (CGI). `examples/guestbook-linux` |
+| Go program (`net/http`, standard library) | works | Built for Linux on RISC-V, statically linked. Either a server that listens on a port (`examples/counter-server`) or one run a request (CGI, `examples/guestbook-linux`) |
 | Go program compiled to WebAssembly with the serv SDK | works | `examples/guestbook` |
 | Rust, C, C++, Zig (statically linked) | not yet | Expected to need little: not tried, no test |
 | Python, Node.js, PHP, Ruby, Java, .NET | not yet | Need the interpreter and its files in the machine: a file tree from an image, and more system calls |
-| A program that stays running (a server, WebSocket, background worker) | not yet | Today every request starts the program anew |
+| A program that stays running (a server that listens on a TCP port) | works, in part | Started once, when it is deployed; what it keeps in memory stays from one request to the next and is the same on every node. A request reaches it as one HTTP connection. The program runs only while it answers: between requests it stands still, so a timer or a background worker moves only then. Its memory starts anew with every deploy. Not yet: more than one connection at a time, WebSocket and other long connections, the request's own headers, connections out, a program that blocks in `accept` instead of using a poller |
 | Container image (Dockerfile, OCI image) | not yet | |
 | Outgoing network calls from an app | not yet | Every node must see the same answer: needs a design |
 
@@ -62,6 +62,5 @@ State: v0.9.0, checked on a local chain only.
 
 ## Order of work
 
-By how many people each one unblocks: a program that stays running; the
-Postgres protocol; a file tree from a
+By how many people each one unblocks: the Postgres protocol; a file tree from a
 container image; Python and Node.js; `docker-compose.yml`.

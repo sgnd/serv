@@ -67,6 +67,16 @@ type Request struct {
 	Time    uint64        // block time of the entry, or the node's clock for a query
 	Sender  chain.Address // account that sent the entry; zero for a query
 	Payload []byte
+	// Query is set for a question: what the app changes while it answers
+	// is not kept, in its stored values or anywhere else.
+	Query bool
+}
+
+// Starter is a Runner that wants to know when code becomes the app, to
+// start it once and keep it running. What Start changes in store is not
+// kept; like Run it must do the same on every node.
+type Starter interface {
+	Start(codeHash [32]byte, code []byte, store Store)
 }
 
 // Store is the key-value service as an app sees it during one call. Writes
@@ -271,6 +281,9 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		}
 		m.set(pApp+"code", code)
 		m.set(pApp+"hash", sum[:])
+		if s, ok := m.Runner.(Starter); ok {
+			start(s, sum, code, &overlay{m: m, writes: make(map[string][]byte)})
+		}
 		return Result{Value: sum[:], Found: true}, nil
 	case OpCall:
 		payload := r.value()
@@ -385,6 +398,7 @@ func (m *Machine) call(req Request, commit bool) ([]byte, error) {
 	if m.Runner == nil {
 		return nil, fmt.Errorf("%w: this machine has no runner", ErrAppFailed)
 	}
+	req.Query = !commit
 	tx := &overlay{m: m, writes: make(map[string][]byte)}
 	out, err := run(m.Runner, hash, m.data[pApp+"code"], req, tx)
 	if err != nil {
@@ -576,3 +590,10 @@ func (r *reader) done() bool {
 }
 
 func (r *reader) fail() error { return fmt.Errorf("%w: %s", ErrBadEntry, r.err) }
+
+// start tells a runner that code became the app. A runner that panics has
+// not started it; the calls that follow say so.
+func start(s Starter, hash [32]byte, code []byte, store Store) {
+	defer func() { _ = recover() }()
+	s.Start(hash, code, store)
+}

@@ -1,9 +1,16 @@
-// Package cgi runs an app that is an ordinary Linux program. The program is
-// started once for every request, in serv's own machine, the way a web
-// server starts a CGI program (RFC 3875): the request is in the environment
-// and on standard input, the answer is written to standard output. The
-// files the program reads and writes are the app's stored data, so they
-// live on the chain.
+// Package cgi runs an app that is an ordinary Linux program, in serv's own
+// machine. There are two kinds, and the program shows which it is when it
+// is started for the first time:
+//
+//   - A server: it listens on a TCP port. It is started once, when it
+//     becomes the app, and stays in memory; every request is one connection
+//     to it, with the request in HTTP (see server.go).
+//   - A program that ends: it is started once for every request, the way a
+//     web server starts a CGI program (RFC 3875): the request is in the
+//     environment and on standard input, the answer on standard output.
+//
+// The files the program reads and writes are the app's stored data, so
+// they live on the chain.
 package cgi
 
 import (
@@ -13,6 +20,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sgnd/serv/internal/rv"
 	"github.com/sgnd/serv/internal/state"
@@ -28,6 +36,11 @@ const filePrefix = "file/"
 type Runner struct {
 	// Limit is the most steps one request may take; 0 is DefaultLimit.
 	Limit uint64
+
+	mu      sync.Mutex
+	hash    [32]byte    // the code that was started
+	started bool        // whether any was
+	server  *rv.Machine // the program while it waits for a request; nil: it is started for every request
 }
 
 // DefaultLimit is the most steps one request may take: about five seconds
@@ -56,12 +69,20 @@ func (f files) Remove(name string) bool {
 
 // Run starts the program for one request and returns its answer in the form
 // the node serves: "status content-type\n" and the body.
-func (r Runner) Run(_ [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {
+func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.started || r.hash != hash { // a runner that was not told of this code
+		r.start(hash, code, store)
+	}
 	line, body, _ := bytes.Cut(req.Payload, []byte("\n"))
 	method, target, _ := strings.Cut(string(line), " ")
 	path, query, _ := strings.Cut(target, "?")
 	if method == "" || target == "" || strings.ContainsFunc(method+target, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
 		return nil, errors.New("the request line is not a method and a target")
+	}
+	if r.server != nil {
+		return r.serve(method, target, body, req, store)
 	}
 	env := []string{
 		"GATEWAY_INTERFACE=CGI/1.1",
@@ -143,18 +164,30 @@ func answer(out []byte) ([]byte, error) {
 			kind = value
 		}
 	}
+	return form(status, kind, out)
+}
+
+// form is an answer the way the node serves it.
+func form(status int, kind string, body []byte) ([]byte, error) {
 	if strings.ContainsFunc(kind, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 		return nil, errors.New("the program wrote a content type with a control character")
 	}
 	if kind == "" {
 		kind = "application/octet-stream"
 	}
-	return append([]byte(strconv.Itoa(status)+" "+kind+"\n"), out...), nil
+	return append([]byte(strconv.Itoa(status)+" "+kind+"\n"), body...), nil
 }
 
 // Either runs a Linux program with Program and any other code with Other.
 type Either struct {
 	Program, Other state.Runner
+}
+
+// Start tells Program of code that is a Linux program.
+func (e Either) Start(hash [32]byte, code []byte, store state.Store) {
+	if s, ok := e.Program.(state.Starter); ok && IsProgram(code) {
+		s.Start(hash, code, store)
+	}
 }
 
 func (e Either) Run(hash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {

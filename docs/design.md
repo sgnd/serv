@@ -135,6 +135,20 @@ program's files. An ordinary `net/http` handler in Go is an app without a
 line about serv in it. The run of a write is part of applying the log, so
 every node that replays the log runs it again and reaches the same data.
 
+A program that listens on a TCP port is a server (`internal/rv/net.go`,
+`internal/cgi/server.go`). It is started when its code becomes the app,
+without a request, and runs until every thread sleeps while it listens:
+there the machine halts and is kept. A request is handed to a copy of the
+machine as one connection that already holds the request in HTTP; the
+copy runs until the program has closed the connection and sleeps again.
+For a request in the log the copy then takes the place of the machine and
+its hash is stored with the app's values, so nodes whose programs differ
+in memory differ in their state root. For a question, and for a request
+that fails or takes too long, the copy is thrown away. The wall clock of
+the program is the time of the request; between requests no time passes.
+There is no network behind the sockets: nothing is random, and nothing
+depends on when a node runs the request.
+
 Known limits of files: a program works on its own copy of a file, so two
 open copies of one file do not see each other and the last one closed
 wins; a folder cannot be listed; a file is at most 1 MiB. A request may
@@ -142,8 +156,7 @@ take 50 million steps, and bytes moved by system calls count as steps. A
 read-only request still holds the node's lock while it runs.
 
 Not there yet: the judge on the chain does not know Linux mode (a result of
-a Linux program cannot be disputed), a program that stays running between
-requests, the network for programs, the
+a Linux program cannot be disputed), connections out of a program, the
 official RISC-V tests, a claim bound to an app's log (today the two sides
 are given the same program by hand), who may be a node for which app, and
 payment.
