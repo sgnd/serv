@@ -66,14 +66,19 @@ func etag(parts [][32]byte) string {
 	for _, p := range parts {
 		h.Write(p[:])
 	}
-	return `"` + hex.EncodeToString(h.Sum(nil)[:16]) + `"`
+	// The "-1" says it is not an MD5 of the content, which tools would otherwise check it against.
+	return `"` + hex.EncodeToString(h.Sum(nil)[:16]) + `-1"`
 }
 
 func (n *Node) serveS3(w http.ResponseWriter, r *http.Request) {
-	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path+"/", s3Root), "/")
-	key = strings.TrimSuffix(key, "/")
-	if strings.HasSuffix(r.URL.Path, "/") && key != "" {
-		key += "/" // a key may end in a slash
+	rest := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, strings.TrimSuffix(s3Root, "/")), "/")
+	bucket, key, _ := strings.Cut(rest, "/") // the key as it is: it may end in a slash
+	for name := range r.URL.Query() {
+		if notThere[name] {
+			// Without this a call about an object's tags would read or replace the object itself.
+			s3Fail(w, http.StatusNotImplemented, "NotImplemented", "\""+name+"\" is not there yet")
+			return
+		}
 	}
 	switch {
 	case bucket == "":
@@ -91,6 +96,10 @@ func (n *Node) serveS3(w http.ResponseWriter, r *http.Request) {
 		case http.MethodPut, http.MethodHead: // a bucket is there as soon as it holds an object
 			w.WriteHeader(http.StatusOK)
 		case http.MethodDelete:
+			if n.hasObjects(bucket) {
+				s3Fail(w, http.StatusConflict, "BucketNotEmpty", "the bucket still holds objects")
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			s3Fail(w, http.StatusNotImplemented, "NotImplemented", "this call on a bucket is not there yet")
@@ -99,6 +108,10 @@ func (n *Node) serveS3(w http.ResponseWriter, r *http.Request) {
 		path := ObjectPrefix + bucket + "/" + key
 		if len(path) > state.MaxKey {
 			s3Fail(w, http.StatusBadRequest, "KeyTooLongError", "bucket and key together are too long")
+			return
+		}
+		if !goodKey(key) {
+			s3Fail(w, http.StatusBadRequest, "InvalidArgument", "a key has no control characters and no part that is empty, \".\" or \"..\"")
 			return
 		}
 		switch r.Method {
@@ -112,6 +125,36 @@ func (n *Node) serveS3(w http.ResponseWriter, r *http.Request) {
 			s3Fail(w, http.StatusNotImplemented, "NotImplemented", "multipart uploads are not there yet")
 		}
 	}
+}
+
+// notThere are the questions about a bucket or an object that have no answer yet.
+var notThere = map[string]bool{
+	"acl": true, "attributes": true, "cors": true, "delete": true, "encryption": true, "legal-hold": true,
+	"lifecycle": true, "location": true, "object-lock": true, "partNumber": true, "policy": true,
+	"replication": true, "restore": true, "retention": true, "select": true, "tagging": true,
+	"torrent": true, "uploadId": true, "uploads": true, "versionId": true, "versioning": true,
+	"versions": true, "website": true,
+}
+
+// goodKey reports whether a key can be stored and asked for again under the
+// same name: a web address with an empty part, "." or ".." is rewritten on
+// its way here.
+func goodKey(key string) bool {
+	parts := strings.Split(key, "/")
+	for i, part := range parts {
+		if part == "." || part == ".." || part == "" && i < len(parts)-1 {
+			return false
+		}
+	}
+	return !strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
+func (n *Node) hasObjects(bucket string) bool {
+	var found bool
+	n.View(func(m *state.Machine) {
+		found = slices.ContainsFunc(m.SitePaths(), func(p string) bool { return strings.HasPrefix(p, ObjectPrefix+bucket+"/") })
+	})
+	return found
 }
 
 func (n *Node) getObject(w http.ResponseWriter, r *http.Request, path string) {
@@ -128,6 +171,9 @@ func (n *Node) getObject(w http.ResponseWriter, r *http.Request, path string) {
 		return
 	}
 	w.Header().Set("Content-Type", f.ContentType)
+	// An object is what somebody uploaded: a browser must not run it as a page of this node.
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("ETag", etag(f.Parts))
 	w.Header().Set("Last-Modified", epoch.Format(http.TimeFormat))  // tools need one; the time of change is not stored
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data)) // ranges, HEAD, If-None-Match
@@ -135,12 +181,21 @@ func (n *Node) getObject(w http.ResponseWriter, r *http.Request, path string) {
 
 // body reads the object from a request. Newer tools send it in pieces with
 // a size line before each ("aws-chunked"); those are taken apart here.
+var errTooLarge = errors.New("an object is at most " + strconv.Itoa(MaxObject) + " bytes")
+
 func body(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	limited := http.MaxBytesReader(w, r.Body, 2*MaxObject)
+	if r.ContentLength > 2*MaxObject {
+		return nil, errTooLarge
+	}
 	chunked := strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") ||
 		strings.HasPrefix(r.Header.Get("X-Amz-Content-Sha256"), "STREAMING-")
 	if !chunked {
-		return io.ReadAll(limited)
+		data, err := io.ReadAll(io.LimitReader(limited, MaxObject+1))
+		if len(data) > MaxObject {
+			return nil, errTooLarge
+		}
+		return data, err
 	}
 	var out []byte
 	in := bufio.NewReader(limited)
@@ -151,14 +206,20 @@ func body(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 		}
 		size, _, _ := strings.Cut(strings.TrimSpace(line), ";") // a signature of the piece may follow
 		n, err := strconv.ParseUint(size, 16, 32)
-		if err != nil || n > MaxObject {
+		if err != nil {
 			return nil, errors.New("a piece of the body has no size")
+		}
+		if n > MaxObject {
+			return nil, errTooLarge
 		}
 		if n == 0 {
 			return out, nil // what follows are checksums, which are not kept
 		}
+		if len(out)+int(n) > MaxObject {
+			return nil, errTooLarge
+		}
 		piece := make([]byte, n+2) // the piece and its line end
-		if _, err := io.ReadFull(in, piece); err != nil || len(out)+int(n) > MaxObject+1 {
+		if _, err := io.ReadFull(in, piece); err != nil || string(piece[n:]) != "\r\n" {
 			return nil, errors.New("the body ends inside a piece")
 		}
 		out = append(out, piece[:n]...)
@@ -171,17 +232,22 @@ func (n *Node) putObject(w http.ResponseWriter, r *http.Request, path string) {
 		return
 	}
 	data, err := body(w, r)
-	if err != nil {
-		s3Fail(w, http.StatusBadRequest, "IncompleteBody", err.Error())
+	if errors.Is(err, errTooLarge) {
+		s3Fail(w, http.StatusRequestEntityTooLarge, "EntityTooLarge", err.Error())
 		return
 	}
-	if len(data) > MaxObject {
-		s3Fail(w, http.StatusRequestEntityTooLarge, "EntityTooLarge", "an object is at most "+strconv.Itoa(MaxObject)+" bytes")
+	if err != nil {
+		s3Fail(w, http.StatusBadRequest, "IncompleteBody", err.Error())
 		return
 	}
 	ctype := r.Header.Get("Content-Type")
 	if ctype == "" {
 		ctype = "binary/octet-stream"
+	}
+	// Checked before the first write: every entry is paid for, also those of a put that then fails.
+	if len(ctype) > 255 || strings.ContainsFunc(ctype, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		s3Fail(w, http.StatusBadRequest, "InvalidArgument", "the content type is too long or has control characters")
+		return
 	}
 	var parts [][32]byte
 	for chunk := range slices.Chunk(data, state.MaxValue) {
@@ -196,6 +262,14 @@ func (n *Node) putObject(w http.ResponseWriter, r *http.Request, path string) {
 			s3Fail(w, http.StatusBadGateway, "InternalError", "the object could not be written to the log")
 			return
 		}
+	}
+	var cur state.SiteFile
+	var exists bool
+	n.View(func(m *state.Machine) { cur, exists = m.Site(path) })
+	if exists && cur.ContentType == ctype && slices.Equal(cur.Parts, parts) {
+		w.Header().Set("ETag", etag(parts)) // the same object again: nothing to write, nothing to pay
+		w.WriteHeader(http.StatusOK)
+		return
 	}
 	if _, err := n.Write(r.Context(), state.EncodeSitePut(path, ctype, parts)); err != nil {
 		if errors.Is(err, state.ErrBadEntry) {
@@ -270,12 +344,12 @@ func (n *Node) listObjects(w http.ResponseWriter, r *http.Request, bucket string
 			group := ""
 			if i := strings.Index(key[len(prefix):], delimiter); delimiter != "" && i >= 0 {
 				group = key[:len(prefix)+i+len(delimiter)]
-				if seen[group] || group <= after {
+				if seen[group] || after >= group+"\U0010ffff" {
 					continue
 				}
 			}
 			if out.KeyCount >= most {
-				out.IsTruncated = true
+				out.IsTruncated = most > 0 // a list of nothing has no next page
 				return
 			}
 			out.KeyCount++

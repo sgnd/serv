@@ -37,7 +37,7 @@ State: v0.8.0, checked on a local chain only.
 | Queue | works | serv's own HTTP API |
 | Kafka, RabbitMQ, NATS, SQS | not yet | |
 | Object storage (blobs) | works | serv's own HTTP API |
-| S3 API | works, in part | At `/_serv/s3` of a node (path style). Tried with the `aws` command (2.39): make a bucket, copy up and down, list, remove. Objects up to 16 MiB. Not yet: multipart uploads (larger files), copies, versions, access keys and private objects, times of change |
+| S3 API | works, in part | At `/_serv/s3` of a node (path style). Tried with the `aws` command (2.39): make a bucket, copy up and down, list, remove. Objects up to 16 MiB; the `aws` command sends a file above 8 MiB in parts unless its `multipart_threshold` is raised. Each 48 KiB of an object is one paid entry in the log; the same object put again writes nothing. A key has no part that is empty, `.` or `..`. Not yet: multipart uploads (larger files), copies, tags, versions, access keys and private objects, times of change (so `aws s3 sync` sends every file each time, and finds nothing to write for those that did not change) |
 
 ## Web and deploy
 

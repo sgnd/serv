@@ -79,10 +79,12 @@ func (n *Node) DeploySite(ctx context.Context, files map[string]File) (int, erro
 		_, err := n.Write(ctx, data)
 		return err
 	}
-	for _, path := range slices.Sorted(maps.Keys(files)) {
+	for path := range files { // before the first write, so a refused site is not half deployed
 		if strings.HasPrefix(path, ObjectPrefix) {
-			return written, fmt.Errorf("a site cannot have files under %q: that is where objects are", ObjectPrefix)
+			return 0, fmt.Errorf("a site cannot have files under %q: that is where objects are", ObjectPrefix)
 		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(files)) {
 		f := files[path]
 		var parts [][32]byte
 		for chunk := range slices.Chunk(f.Data, state.MaxValue) {

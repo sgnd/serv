@@ -214,7 +214,9 @@ func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 	var err error
 	n.View(func(m *state.Machine) {
 		candidates := []string{"index.html"}
-		if path != "" {
+		if strings.HasPrefix(path, ObjectPrefix) {
+			candidates = nil // an object is asked for through the S3 API, never as a page of the site
+		} else if path != "" {
 			candidates = []string{path, strings.TrimSuffix(path, "/") + "/index.html"}
 		}
 		for _, p := range candidates {

@@ -169,3 +169,127 @@ func TestS3Refusals(t *testing.T) {
 		t.Errorf("an object above the limit: %d", code)
 	}
 }
+
+// entries counts what a node wrote to its log.
+func entries(n *Node) uint64 { return n.Status().Applied }
+
+func TestS3AfterTheSeventhRead(t *testing.T) {
+	n, do := s3Server(t)
+	put := func(key, body string, headers ...string) {
+		t.Helper()
+		if code, _, text := do("PUT", key, []byte(body), headers...); code != 200 {
+			t.Fatalf("put %s: %d %s", key, code, text)
+		}
+	}
+	put("bkt/a", "first")
+
+	// A call about an object's tags must not read, replace or remove the object.
+	for _, c := range [][2]string{{"PUT", "bkt/a?tagging"}, {"DELETE", "bkt/a?tagging"}, {"GET", "bkt/a?acl"}, {"GET", "bkt?versioning"}, {"POST", "bkt?delete"}} {
+		if code, _, text := do(c[0], c[1], []byte("<x/>")); code != 501 || !strings.Contains(text, "<Code>NotImplemented</Code>") {
+			t.Errorf("%s %s: %d %s", c[0], c[1], code, text)
+		}
+	}
+	if _, _, text := do("GET", "bkt/a", nil); text != "first" {
+		t.Errorf("the object is now %q", text)
+	}
+
+	// The same object again writes nothing.
+	before := entries(n)
+	put("bkt/a", "first")
+	if got := entries(n) - before; got != 0 {
+		t.Errorf("a second put of the same object wrote %d entries", got)
+	}
+
+	// A put that is refused writes nothing either.
+	before = entries(n)
+	for name, c := range map[string][]string{
+		"a long content type":      {"bkt/b", "Content-Type", strings.Repeat("x", 300)},
+		"a key with a zero":        {"bkt/b%00c"},
+		"a key with ..":            {"bkt/e/%2E%2E/g"},
+		"a key with an empty part": {"bkt/a%2F%2Fb"},
+	} {
+		if code, _, text := do("PUT", c[0], bytes.Repeat([]byte("z"), 100_000), c[1:]...); code != 400 || !strings.Contains(text, "<Code>InvalidArgument</Code>") {
+			t.Errorf("%s: %d %s", name, code, text)
+		}
+	}
+	if got := entries(n) - before; got != 0 {
+		t.Errorf("refused puts wrote %d entries", got)
+	}
+
+	// A key that ends in a slash keeps its name.
+	put("bkt/dir/", "")
+	put("bkt/d2/index.html", "<script>alert(1)</script>", "Content-Type", "text/html")
+	_, _, text := do("GET", "bkt?list-type=2", nil)
+	if !strings.Contains(text, "<Key>dir/</Key>") || strings.Contains(text, "dir//") {
+		t.Errorf("the list:\n%s", text)
+	}
+
+	// An uploaded page is not a page of the node.
+	_, head, _ := do("GET", "bkt/d2/index.html", nil)
+	if head.Get("X-Content-Type-Options") != "nosniff" || head.Get("Content-Security-Policy") != "sandbox" {
+		t.Errorf("an object is served with headers %v", head)
+	}
+	if !strings.HasSuffix(head.Get("ETag"), `-1"`) {
+		t.Errorf("the tag %s looks like an MD5", head.Get("ETag"))
+	}
+	for _, path := range []string{"/.s3/bkt/d2/index.html", "/.s3/bkt/d2"} {
+		srv := httptest.NewServer(n.Handler())
+		res, err := http.Get(srv.URL + path)
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if strings.Contains(string(page), "alert") {
+			t.Errorf("%s serves the object as a page of the site", path)
+		}
+	}
+
+	// Lists: a start inside a folder still shows the folder; a list of nothing ends.
+	if _, _, text := do("GET", "bkt?list-type=2&delimiter=/&start-after=d2/a", nil); !strings.Contains(text, "<Prefix>d2/</Prefix>") {
+		t.Errorf("the folder is missing:\n%s", text)
+	}
+	if _, _, text := do("GET", "bkt?list-type=2&max-keys=0", nil); !strings.Contains(text, "<IsTruncated>false</IsTruncated>") {
+		t.Errorf("a list of nothing:\n%s", text)
+	}
+	_, _, text = do("GET", "bkt?list-type=2&delimiter=/&max-keys=1", nil)
+	if !strings.Contains(text, "<Key>a</Key>") || !strings.Contains(text, "<IsTruncated>true</IsTruncated>") {
+		t.Errorf("page one by folder:\n%s", text)
+	}
+	_, _, text = do("GET", "bkt?list-type=2&delimiter=/&max-keys=1&continuation-token=a", nil)
+	if !strings.Contains(text, "<Prefix>d2/</Prefix>") || strings.Contains(text, "<Key>") {
+		t.Errorf("page two by folder:\n%s", text)
+	}
+
+	// A missing object asked for by HEAD; a bucket that is not empty; a write from another site.
+	if code, _, text := do("HEAD", "bkt/none", nil); code != 404 || text != "" {
+		t.Errorf("head of nothing: %d %q", code, text)
+	}
+	if code, _, text := do("DELETE", "bkt", nil); code != 409 || !strings.Contains(text, "BucketNotEmpty") {
+		t.Errorf("delete of a full bucket: %d %s", code, text)
+	}
+	if code, _, _ := do("DELETE", "empty-one", nil); code != 204 {
+		t.Errorf("delete of an empty bucket: %d", code)
+	}
+	if code, _, _ := do("PUT", "bkt/evil", []byte("x"), "Origin", "https://evil.example"); code != 403 {
+		t.Errorf("a put from another site: %d", code)
+	}
+
+	// Bodies in pieces: too large is said as such; the line end after a piece is checked.
+	if code, _, _ := do("PUT", "bkt/p", []byte("4\r\nmeowXX0\r\n\r\n"), "Content-Encoding", "aws-chunked"); code != 400 {
+		t.Errorf("a piece without its line end: %d", code)
+	}
+	if code, _, text := do("PUT", "bkt/p", []byte("1000001\r\n"), "Content-Encoding", "aws-chunked"); code != 413 || !strings.Contains(text, "EntityTooLarge") {
+		t.Errorf("a piece above the limit: %d %s", code, text)
+	}
+
+	// A site that is refused writes nothing.
+	before = entries(n)
+	if _, err := n.DeploySite(context.Background(), map[string]File{".a": {Data: []byte("a")}, ".s3/q/x": {Data: []byte("x")}}); err == nil {
+		t.Error("a site file among the objects was accepted")
+	}
+	if got := entries(n) - before; got != 0 {
+		t.Errorf("a refused site wrote %d entries", got)
+	}
+}
