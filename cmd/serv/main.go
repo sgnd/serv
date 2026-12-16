@@ -2,17 +2,24 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,7 +31,7 @@ import (
 	"github.com/sgnd/serv/internal/wasm"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 const usage = `serv runs apps and their services on a blockchain.
 
@@ -37,6 +44,11 @@ Usage:
         the environment variable SERV_KEY. Without -contract a new log
         contract is put on the chain and its address is printed. An app that
         does not exist yet is created with this account as its owner.
+
+  serv up     [-f serv.json]
+        Bring up everything one file describes: build the app, start a node,
+        put the app's code and its static site on the chain, and serve.
+        Run it again after a change: only what changed is written.
 
   serv deploy [-node url] app.wasm
         Give a running node the code of the app. The node writes it to the
@@ -70,6 +82,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return dev(ctx, args[1:], stdout, stderr)
 	case "node":
 		return runNode(ctx, args[1:], stdout, stderr)
+	case "up":
+		return up(ctx, args[1:], stdout, stderr)
 	case "deploy":
 		return deploy(ctx, args[1:], stdout, stderr)
 	default:
@@ -109,49 +123,181 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if *rpc == "" {
 		return errors.New("-rpc is required")
 	}
-	key := os.Getenv("SERV_KEY")
-	if key == "" {
-		return errors.New("set SERV_KEY to the private key of the account that pays for writes")
-	}
-	var contract chain.Address
-	if *contractHex != "" {
-		var err error
-		if contract, err = evm.ParseAddress(*contractHex); err != nil {
-			return err
-		}
-	}
-	client, err := evm.Dial(ctx, *rpc, key, contract)
-	if err != nil {
-		return err
-	}
-	if *contractHex == "" {
-		if contract, err = client.Deploy(ctx); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "serv: new log contract at %s; pass it as -contract next time\n", contract)
-	}
-	id := appID(*app)
-	owner, err := client.Owner(ctx, id)
-	if err != nil {
-		return err
-	}
-	if owner == (chain.Address{}) {
-		if err := client.Create(ctx, id); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "serv: app %q created, owner %s\n", *app, client.Address())
-	}
 	rt, err := wasm.New(ctx)
 	if err != nil {
 		return err
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
+	n, banner, err := openEVM(ctx, *rpc, *contractHex, *app, rt, stdout)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, n, *addr, 2*time.Second, stdout, banner)
+}
+
+// openEVM returns a node for app on the EVM chain at rpc, in sync with it.
+// An empty contractHex puts a new log contract on the chain.
+func openEVM(ctx context.Context, rpc, contractHex, app string, rt *wasm.Runtime, stdout io.Writer) (*node.Node, string, error) {
+	key := os.Getenv("SERV_KEY")
+	if key == "" {
+		return nil, "", errors.New("set SERV_KEY to the private key of the account that pays for writes")
+	}
+	var contract chain.Address
+	if contractHex != "" {
+		var err error
+		if contract, err = evm.ParseAddress(contractHex); err != nil {
+			return nil, "", err
+		}
+	}
+	client, err := evm.Dial(ctx, rpc, key, contract)
+	if err != nil {
+		return nil, "", err
+	}
+	if contractHex == "" {
+		if contract, err = client.Deploy(ctx); err != nil {
+			return nil, "", err
+		}
+		fmt.Fprintf(stdout, "serv: new log contract at %s; use this address from now on\n", contract)
+	}
+	id := appID(app)
+	owner, err := client.Owner(ctx, id)
+	if err != nil {
+		return nil, "", err
+	}
+	if owner == (chain.Address{}) {
+		if err := client.Create(ctx, id); err != nil {
+			return nil, "", err
+		}
+		fmt.Fprintf(stdout, "serv: app %q created, owner %s\n", app, client.Address())
+	}
 	n := node.New(client, id, client.Address(), rt)
 	if err := n.Sync(ctx); err != nil {
-		return fmt.Errorf("replaying the log: %w", err)
+		return nil, "", fmt.Errorf("replaying the log: %w", err)
 	}
-	banner := fmt.Sprintf("app %q, contract %s, account %s, %d entries replayed", *app, contract, client.Address(), n.Status().Applied)
-	return serve(ctx, n, *addr, 2*time.Second, stdout, banner)
+	banner := fmt.Sprintf("app %q, contract %s, account %s, %d entries replayed", app, contract, client.Address(), n.Status().Applied)
+	return n, banner, nil
+}
+
+// config is the file serv up reads.
+type config struct {
+	App    string `json:"app"`
+	Listen string `json:"listen"`
+	Chain  *struct {
+		RPC      string `json:"rpc"`
+		Contract string `json:"contract"`
+	} `json:"chain"` // absent: a chain held in memory
+	Build    []string `json:"build"`     // command that builds the code, run in the file's folder
+	BuildEnv []string `json:"build_env"` // extra environment for it
+	Code     string   `json:"code"`      // WebAssembly file of the app
+	Site     string   `json:"site"`      // folder of the static site
+}
+
+func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("serv up", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	file := fs.String("f", "serv.json", "file that describes the app")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(*file)
+	if err != nil {
+		return err
+	}
+	var cfg config
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields() // a misspelled key must not be skipped in silence
+	if err := dec.Decode(&cfg); err != nil {
+		return fmt.Errorf("%s: %w", *file, err)
+	}
+	if cfg.App == "" {
+		return fmt.Errorf("%s: \"app\" is required", *file)
+	}
+	if cfg.Listen == "" {
+		cfg.Listen = "127.0.0.1:7378"
+	}
+	root, err := os.OpenRoot(filepath.Dir(*file)) // code and site cannot point outside the file's folder
+	if err != nil {
+		return err
+	}
+	defer root.Close() //nolint:errcheck // read only
+
+	if len(cfg.Build) > 0 {
+		cmd := exec.CommandContext(ctx, cfg.Build[0], cfg.Build[1:]...)
+		cmd.Dir = root.Name()
+		cmd.Env = append(os.Environ(), cfg.BuildEnv...)
+		cmd.Stdout, cmd.Stderr = stderr, stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("build: %w", err)
+		}
+	}
+
+	rt, err := wasm.New(ctx)
+	if err != nil {
+		return err
+	}
+	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
+	var n *node.Node
+	var banner string
+	follow := time.Duration(0)
+	if cfg.Chain == nil {
+		n = node.New(&chain.Mem{}, appID(cfg.App), chain.Address{}, rt)
+		banner = fmt.Sprintf("app %q, chain in memory (lost on exit)", cfg.App)
+	} else {
+		if n, banner, err = openEVM(ctx, cfg.Chain.RPC, cfg.Chain.Contract, cfg.App, rt, stdout); err != nil {
+			return err
+		}
+		follow = 2 * time.Second
+	}
+
+	if cfg.Code != "" {
+		code, err := root.ReadFile(cfg.Code)
+		if err != nil {
+			return err
+		}
+		if cur, ok := n.AppHash(); ok && cur == sha256.Sum256(code) {
+			fmt.Fprintln(stdout, "serv: code unchanged")
+		} else {
+			sum, err := n.Deploy(ctx, code)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "serv: code deployed, %d bytes, hash %x\n", len(code), sum)
+		}
+	}
+	if cfg.Site != "" {
+		files, err := readSite(root, cfg.Site)
+		if err != nil {
+			return err
+		}
+		written, err := n.DeploySite(ctx, files)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "serv: site of %d files, %d entries written\n", len(files), written)
+	}
+	return serve(ctx, n, cfg.Listen, follow, stdout, banner)
+}
+
+// readSite reads every file under dir. Paths use "/" and are relative to dir.
+func readSite(root *os.Root, dir string) (map[string]node.File, error) {
+	files := make(map[string]node.File)
+	err := fs.WalkDir(root.FS(), filepath.ToSlash(filepath.Clean(dir)), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := root.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		ctype := mime.TypeByExtension(path.Ext(p))
+		if ctype == "" {
+			ctype = http.DetectContentType(data)
+		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(p, filepath.ToSlash(filepath.Clean(dir))), "/")
+		files[rel] = node.File{ContentType: ctype, Data: data}
+		return nil
+	})
+	return files, err
 }
 
 // serve runs the node's HTTP API until ctx ends. With follow above zero it
@@ -217,7 +363,7 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		return err
 	}
 	defer f.Close() //nolint:errcheck // read only
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(*nodeURL, "/")+"/deploy", f)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(*nodeURL, "/")+"/_serv/deploy", f)
 	if err != nil {
 		return err
 	}

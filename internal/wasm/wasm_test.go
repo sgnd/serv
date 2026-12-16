@@ -49,7 +49,8 @@ func query(t *testing.T, n *node.Node, payload string) string {
 	if err != nil {
 		t.Fatalf("query %q: %v", payload, err)
 	}
-	return string(out)
+	_, body, _ := strings.Cut(string(out), "\n") // drop the status line
+	return body
 }
 
 // An app deployed through the log runs on the node that deployed it and,
@@ -59,22 +60,22 @@ func TestAppRunsFromTheLog(t *testing.T) {
 	c := &chain.Mem{Now: func() uint64 { return 1700000000 }}
 	a := newNode(t, c, chain.Address{0xaa})
 
-	if _, err := a.Write(ctx, state.EncodeCall([]byte("count\n"))); !errors.Is(err, state.ErrNoApp) {
+	if _, err := a.Write(ctx, state.EncodeCall([]byte("GET /count\n"))); !errors.Is(err, state.ErrNoApp) {
 		t.Fatalf("call before deploy: error = %v, want ErrNoApp", err)
 	}
 	if _, err := a.Deploy(ctx, buildGuestbook(t)); err != nil {
 		t.Fatal(err)
 	}
 	for i, msg := range []string{"halo dari Jakarta", "second"} {
-		res, err := a.Write(ctx, state.EncodeCall([]byte("sign\n"+msg)))
-		if err != nil || string(res.Value) != string(rune('1'+i)) {
+		res, err := a.Write(ctx, state.EncodeCall([]byte("POST /sign\n"+msg)))
+		if err != nil || string(res.Value) != "200 text/plain; charset=utf-8\n"+string(rune('1'+i)) {
 			t.Fatalf("sign %d = %q, %v", i+1, res.Value, err)
 		}
 	}
 
 	// A failing call must leave nothing behind, although it wrote before it failed.
 	before := a.Status().Root
-	if _, err := a.Write(ctx, state.EncodeCall([]byte("crash\n"))); !errors.Is(err, state.ErrAppFailed) {
+	if _, err := a.Write(ctx, state.EncodeCall([]byte("POST /crash\n"))); !errors.Is(err, state.ErrAppFailed) {
 		t.Fatalf("crash: error = %v, want ErrAppFailed", err)
 	}
 	if a.Status().Root != before {
@@ -82,15 +83,15 @@ func TestAppRunsFromTheLog(t *testing.T) {
 	}
 
 	// A query may write, but its writes are dropped.
-	if got := query(t, a, "sign\nnot kept"); got != "3" {
+	if got := query(t, a, "POST /sign\nnot kept"); got != "3" {
 		t.Fatalf("sign as a query answered %q, want 3", got)
 	}
-	if got := query(t, a, "count\n"); got != "2" {
+	if got := query(t, a, "GET /count\n"); got != "2" {
 		t.Fatalf("count = %q, want 2", got)
 	}
 	want := "1700000000 aa00000000000000000000000000000000000000 halo dari Jakarta\n" +
 		"1700000000 aa00000000000000000000000000000000000000 second\n"
-	if got := query(t, a, "list\n"); got != want {
+	if got := query(t, a, "GET /list\n"); got != want {
 		t.Fatalf("list =\n%s\nwant\n%s", got, want)
 	}
 
@@ -101,7 +102,7 @@ func TestAppRunsFromTheLog(t *testing.T) {
 	if b.Status() != a.Status() {
 		t.Fatalf("fresh node = %+v, first node = %+v", b.Status(), a.Status())
 	}
-	if got := query(t, b, "list\n"); got != want {
+	if got := query(t, b, "GET /list\n"); got != want {
 		t.Fatalf("list on the fresh node =\n%s", got)
 	}
 }
@@ -115,7 +116,7 @@ func TestCodeThatDoesNotMatchItsHashIsRefused(t *testing.T) {
 	if _, err := n.Write(ctx, state.EncodeAppCommit([32]byte{1})); !errors.Is(err, state.ErrBadApp) {
 		t.Fatalf("commit error = %v, want ErrBadApp", err)
 	}
-	if _, err := n.Write(ctx, state.EncodeCall([]byte("count\n"))); !errors.Is(err, state.ErrNoApp) {
+	if _, err := n.Write(ctx, state.EncodeCall([]byte("GET /count\n"))); !errors.Is(err, state.ErrNoApp) {
 		t.Fatalf("call error = %v, want ErrNoApp", err)
 	}
 }
@@ -126,7 +127,7 @@ func TestCodeThatIsNotWebAssemblyFailsTheCall(t *testing.T) {
 	if _, err := n.Deploy(ctx, []byte("plain text")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := n.Write(ctx, state.EncodeCall([]byte("count\n")))
+	_, err := n.Write(ctx, state.EncodeCall([]byte("GET /count\n")))
 	if !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), "not a valid WebAssembly module") {
 		t.Fatalf("call error = %v, want ErrAppFailed naming the module", err)
 	}

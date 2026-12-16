@@ -17,7 +17,12 @@
 // or map order for what it stores or answers: every node must get the same result.
 package serv
 
-import "unsafe"
+import (
+	"bytes"
+	"strconv"
+	"strings"
+	"unsafe"
+)
 
 //go:wasmimport serv request
 func hostRequest(ptr unsafe.Pointer, size uint32) int64
@@ -45,6 +50,42 @@ func Serve(handle func(request []byte) []byte) {
 	req := fetch(func(buf []byte) int64 { return hostRequest(ptr(buf), uint32(len(buf))) })
 	out := handle(req)
 	hostRespond(ptr(out), uint32(len(out)))
+}
+
+// Request is an HTTP request for the app.
+type Request struct {
+	Method string
+	Path   string // without the query
+	Query  string // after the "?", not decoded
+	Body   []byte
+}
+
+// Response is the app's answer to an HTTP request.
+type Response struct {
+	Status int
+	Type   string // content type
+	Body   []byte
+}
+
+// Text is a plain text answer.
+func Text(status int, body string) Response {
+	return Response{Status: status, Type: "text/plain; charset=utf-8", Body: []byte(body)}
+}
+
+// ServeHTTP is Serve for an app that answers HTTP requests. A GET or HEAD is
+// a question: whatever the app stores while answering it is dropped. Every
+// other method is written to the chain first.
+func ServeHTTP(handle func(Request) Response) {
+	Serve(func(raw []byte) []byte {
+		line, body, _ := bytes.Cut(raw, []byte("\n"))
+		method, target, _ := strings.Cut(string(line), " ")
+		path, query, _ := strings.Cut(target, "?")
+		r := handle(Request{Method: method, Path: path, Query: query, Body: body})
+		if r.Status < 200 || r.Status > 599 {
+			r.Status = 500
+		}
+		return append([]byte(strconv.Itoa(r.Status)+" "+r.Type+"\n"), r.Body...)
+	})
 }
 
 // Now is the block time of the request in seconds. For a query it is the

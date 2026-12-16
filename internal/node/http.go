@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -8,27 +9,32 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sgnd/serv/internal/state"
 )
 
-// Handler serves the services of the app over HTTP.
+// Handler serves the app over HTTP.
 //
-//	GET    /status
-//	GET    /kv/{key}       PUT /kv/{key}       DELETE /kv/{key}
-//	GET    /cache/{key}    PUT /cache/{key}?ttl=<seconds>
-//	GET    /queue/{name}   POST /queue/{name}  POST /queue/{name}/pop
-//	POST   /blob           GET /blob/{sha256 hex}
-//	POST   /deploy         the app's code (WebAssembly); answers with its hash
-//	POST   /app/{path...}  a request the app may answer with writes
-//	GET    /app/{path...}  a question to the app; its writes are dropped
+// Every path outside /_serv/ belongs to the app. A GET is answered from the
+// static site when a file matches, else by the app's code as a question.
+// Every other method goes to the log as a request for the app's code.
+//
+// The services are under /_serv/:
+//
+//	GET  /_serv/status
+//	GET  /_serv/kv/{key}       PUT /_serv/kv/{key}       DELETE /_serv/kv/{key}
+//	GET  /_serv/cache/{key}    PUT /_serv/cache/{key}?ttl=<seconds>
+//	GET  /_serv/queue/{name}   POST /_serv/queue/{name}  POST /_serv/queue/{name}/pop
+//	POST /_serv/blob           GET /_serv/blob/{sha256 hex}
+//	POST /_serv/deploy         the app's code (WebAssembly); answers with its hash
 //
 // The handler has no sign-in: whoever reaches it writes with the node's
 // account. Listen on a local address only.
 func (n *Node) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /_serv/status", func(w http.ResponseWriter, _ *http.Request) {
 		s := n.Status()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{ // a failed write to the client has no one to report to
@@ -37,47 +43,49 @@ func (n *Node) Handler() http.Handler {
 			"root":    hex.EncodeToString(s.Root[:]),
 		})
 	})
-	mux.HandleFunc("GET /kv/{key}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /_serv/kv/{key}", func(w http.ResponseWriter, r *http.Request) {
 		var v []byte
 		var ok bool
 		n.View(func(m *state.Machine) { v, ok = m.KV(r.PathValue("key")) })
 		reply(w, v, ok)
 	})
-	mux.HandleFunc("PUT /kv/{key}", func(w http.ResponseWriter, r *http.Request) {
-		n.write(w, r, func(body []byte) []byte { return state.EncodeKVSet(r.PathValue("key"), body) })
+	mux.HandleFunc("PUT /_serv/kv/{key}", func(w http.ResponseWriter, r *http.Request) {
+		n.write(w, r, func(body []byte) []byte { return state.EncodeKVSet(r.PathValue("key"), body) }, plain)
 	})
-	mux.HandleFunc("DELETE /kv/{key}", func(w http.ResponseWriter, r *http.Request) {
-		n.write(w, r, func([]byte) []byte { return state.EncodeKVDel(r.PathValue("key")) })
+	mux.HandleFunc("DELETE /_serv/kv/{key}", func(w http.ResponseWriter, r *http.Request) {
+		n.write(w, r, func([]byte) []byte { return state.EncodeKVDel(r.PathValue("key")) }, plain)
 	})
-	mux.HandleFunc("GET /cache/{key}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /_serv/cache/{key}", func(w http.ResponseWriter, r *http.Request) {
 		var v []byte
 		var ok bool
 		n.View(func(m *state.Machine) { v, ok = m.Cache(r.PathValue("key"), uint64(time.Now().Unix())) })
 		reply(w, v, ok)
 	})
-	mux.HandleFunc("PUT /cache/{key}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PUT /_serv/cache/{key}", func(w http.ResponseWriter, r *http.Request) {
 		ttl, err := strconv.ParseUint(r.URL.Query().Get("ttl"), 10, 64)
 		if err != nil || ttl == 0 {
 			http.Error(w, "ttl must be a number of seconds above 0", http.StatusBadRequest)
 			return
 		}
-		n.write(w, r, func(body []byte) []byte { return state.EncodeCacheSet(r.PathValue("key"), body, ttl) })
+		n.write(w, r, func(body []byte) []byte { return state.EncodeCacheSet(r.PathValue("key"), body, ttl) }, plain)
 	})
-	mux.HandleFunc("GET /queue/{name}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /_serv/queue/{name}", func(w http.ResponseWriter, r *http.Request) {
 		var l uint64
 		n.View(func(m *state.Machine) { l = m.QueueLen(r.PathValue("name")) })
 		_, _ = io.WriteString(w, strconv.FormatUint(l, 10))
 	})
-	mux.HandleFunc("POST /queue/{name}", func(w http.ResponseWriter, r *http.Request) {
-		n.write(w, r, func(body []byte) []byte { return state.EncodeQueuePush(r.PathValue("name"), body) })
+	mux.HandleFunc("POST /_serv/queue/{name}", func(w http.ResponseWriter, r *http.Request) {
+		n.write(w, r, func(body []byte) []byte { return state.EncodeQueuePush(r.PathValue("name"), body) }, plain)
 	})
-	mux.HandleFunc("POST /queue/{name}/pop", func(w http.ResponseWriter, r *http.Request) {
-		n.write(w, r, func([]byte) []byte { return state.EncodeQueuePop(r.PathValue("name")) })
+	mux.HandleFunc("POST /_serv/queue/{name}/pop", func(w http.ResponseWriter, r *http.Request) {
+		n.write(w, r, func([]byte) []byte { return state.EncodeQueuePop(r.PathValue("name")) }, plain)
 	})
-	mux.HandleFunc("POST /blob", func(w http.ResponseWriter, r *http.Request) {
-		n.write(w, r, state.EncodeBlobPut)
+	mux.HandleFunc("POST /_serv/blob", func(w http.ResponseWriter, r *http.Request) {
+		n.write(w, r, state.EncodeBlobPut, func(w http.ResponseWriter, v []byte) {
+			_, _ = io.WriteString(w, hex.EncodeToString(v))
+		})
 	})
-	mux.HandleFunc("GET /blob/{sum}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /_serv/blob/{sum}", func(w http.ResponseWriter, r *http.Request) {
 		raw, err := hex.DecodeString(r.PathValue("sum"))
 		if err != nil || len(raw) != 32 {
 			http.Error(w, "blob address must be 64 hex characters", http.StatusBadRequest)
@@ -88,7 +96,7 @@ func (n *Node) Handler() http.Handler {
 		n.View(func(m *state.Machine) { v, ok = m.Blob([32]byte(raw)) })
 		reply(w, v, ok)
 	})
-	mux.HandleFunc("POST /deploy", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /_serv/deploy", func(w http.ResponseWriter, r *http.Request) {
 		code, err := io.ReadAll(http.MaxBytesReader(w, r.Body, state.MaxApp))
 		if err != nil {
 			http.Error(w, "app code is larger than "+strconv.Itoa(state.MaxApp)+" bytes", http.StatusRequestEntityTooLarge)
@@ -102,25 +110,73 @@ func (n *Node) Handler() http.Handler {
 		}
 		_, _ = io.WriteString(w, hex.EncodeToString(sum[:]))
 	})
-	mux.HandleFunc("POST /app/{path...}", func(w http.ResponseWriter, r *http.Request) {
-		n.write(w, r, func(body []byte) []byte {
-			return state.EncodeCall(append([]byte(r.PathValue("path")+"\n"), body...))
-		})
-	})
-	mux.HandleFunc("GET /app/{path...}", func(w http.ResponseWriter, r *http.Request) {
-		var out []byte
-		var err error
-		n.View(func(m *state.Machine) {
-			out, err = m.Query([]byte(r.PathValue("path")+"\n"+r.URL.RawQuery), uint64(time.Now().Unix()))
-		})
-		if err != nil {
-			appError(w, err)
-			return
-		}
-		_, _ = w.Write(out)
-	})
+	mux.HandleFunc("/_serv/", http.NotFound)
+	mux.HandleFunc("/", n.serveApp)
 	return mux
 }
+
+// serveApp answers a request for the app: from the site, or from its code.
+func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
+	target := r.URL.RequestURI()
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		n.write(w, r, func(body []byte) []byte {
+			payload := append([]byte(r.Method+" "+target+"\n"), body...)
+			if len(payload) > state.MaxValue {
+				return nil
+			}
+			return state.EncodeCall(payload)
+		}, appAnswer)
+		return
+	}
+	path := strings.TrimPrefix(r.URL.Path, "/")
+	var data, out []byte
+	var ctype string
+	var found bool
+	var err error
+	n.View(func(m *state.Machine) {
+		candidates := []string{"index.html"}
+		if path != "" {
+			candidates = []string{path, strings.TrimSuffix(path, "/") + "/index.html"}
+		}
+		for _, p := range candidates {
+			if data, ctype, found = m.SiteData(p); found {
+				return
+			}
+		}
+		out, err = m.Query([]byte(http.MethodGet+" "+target+"\n"), uint64(time.Now().Unix()))
+	})
+	switch {
+	case found:
+		w.Header().Set("Content-Type", ctype)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(data)
+	case errors.Is(err, state.ErrNoApp):
+		http.NotFound(w, r)
+	case err != nil:
+		appError(w, err)
+	default:
+		appAnswer(w, out)
+	}
+}
+
+// appAnswer writes what the app answered. An answer that starts with a line
+// "<status> <content type>" sets both; anything else is sent as it is.
+func appAnswer(w http.ResponseWriter, out []byte) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	head, body, ok := bytes.Cut(out, []byte("\n"))
+	if ok && len(head) > 4 && head[3] == ' ' {
+		if status, err := strconv.Atoi(string(head[:3])); err == nil && status >= 200 && status < 600 {
+			w.Header().Set("Content-Type", string(head[4:]))
+			w.WriteHeader(status)
+			_, _ = w.Write(body)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	_, _ = w.Write(out)
+}
+
+func plain(w http.ResponseWriter, v []byte) { _, _ = w.Write(v) }
 
 func appError(w http.ResponseWriter, err error) {
 	switch {
@@ -144,14 +200,19 @@ func reply(w http.ResponseWriter, v []byte, ok bool) {
 }
 
 // write reads the request body, sends the entry encode builds from it, and
-// answers with what the entry gave back.
-func (n *Node) write(w http.ResponseWriter, r *http.Request, encode func(body []byte) []byte) {
+// hands what the entry gave back to answer.
+func (n *Node) write(w http.ResponseWriter, r *http.Request, encode func(body []byte) []byte, answer func(http.ResponseWriter, []byte)) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, state.MaxValue))
 	if err != nil {
 		http.Error(w, "body is larger than "+strconv.Itoa(state.MaxValue)+" bytes", http.StatusRequestEntityTooLarge)
 		return
 	}
-	res, err := n.Write(r.Context(), encode(body))
+	entry := encode(body)
+	if entry == nil {
+		http.Error(w, "request is larger than "+strconv.Itoa(state.MaxValue)+" bytes", http.StatusRequestEntityTooLarge)
+		return
+	}
+	res, err := n.Write(r.Context(), entry)
 	switch {
 	case errors.Is(err, state.ErrBadEntry), errors.Is(err, state.ErrNoApp), errors.Is(err, state.ErrAppFailed):
 		appError(w, err)
@@ -160,9 +221,7 @@ func (n *Node) write(w http.ResponseWriter, r *http.Request, encode func(body []
 		http.Error(w, "write failed", http.StatusBadGateway)
 	case !res.Found:
 		w.WriteHeader(http.StatusNoContent) // pop on an empty queue
-	case len(res.Value) == 32 && r.URL.Path == "/blob":
-		_, _ = io.WriteString(w, hex.EncodeToString(res.Value))
 	default:
-		_, _ = w.Write(res.Value)
+		answer(w, res.Value)
 	}
 }

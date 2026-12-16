@@ -1,0 +1,8 @@
+{
+  "app": "guestbook",
+  "listen": "127.0.0.1:7378",
+  "build": ["go", "build", "-buildmode=c-shared", "-o", "guestbook.wasm", "."],
+  "build_env": ["GOOS=wasip1", "GOARCH=wasm"],
+  "code": "guestbook.wasm",
+  "site": "site"
+}

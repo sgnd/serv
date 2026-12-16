@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sgnd/serv/internal/chain"
 )
@@ -18,15 +19,17 @@ import (
 // Operations. The first byte of an entry names the operation; the fields
 // follow, each as a uvarint length and its bytes. A TTL is a bare uvarint.
 const (
-	OpKVSet     byte = 1 // key, value
-	OpKVDel     byte = 2 // key
-	OpCacheSet  byte = 3 // key, value, ttl seconds
-	OpQueuePush byte = 4 // queue name, message
-	OpQueuePop  byte = 5 // queue name
-	OpBlobPut   byte = 6 // data
-	OpAppChunk  byte = 7 // next part of the app's code
-	OpAppCommit byte = 8 // SHA-256 of the whole code; makes it the app
-	OpCall      byte = 9 // request for the app
+	OpKVSet     byte = 1  // key, value
+	OpKVDel     byte = 2  // key
+	OpCacheSet  byte = 3  // key, value, ttl seconds
+	OpQueuePush byte = 4  // queue name, message
+	OpQueuePop  byte = 5  // queue name
+	OpBlobPut   byte = 6  // data
+	OpAppChunk  byte = 7  // next part of the app's code
+	OpAppCommit byte = 8  // SHA-256 of the whole code; makes it the app
+	OpCall      byte = 9  // request for the app
+	OpSitePut   byte = 10 // path, content type, SHA-256 of each blob the file is made of
+	OpSiteDel   byte = 11 // path
 )
 
 const (
@@ -74,6 +77,7 @@ const (
 	pMeta  = "m\x00" // value: head index (8 bytes) ‖ tail index (8 bytes)
 	pBlob  = "b\x00" // key: sha256 of the data
 	pApp   = "a\x00" // keys: pending, code, hash
+	pSite  = "s\x00" // key: path; value: length of the content type (1 byte) ‖ content type ‖ blob hashes
 )
 
 // Machine holds the state of one app. The zero value is an empty machine.
@@ -114,6 +118,18 @@ func EncodeAppChunk(part []byte) []byte { return field([]byte{OpAppChunk}, part)
 func EncodeAppCommit(sum [32]byte) []byte { return field([]byte{OpAppCommit}, sum[:]) }
 
 func EncodeCall(payload []byte) []byte { return field([]byte{OpCall}, payload) }
+
+// EncodeSitePut makes path a file of the site. The file is the blobs named
+// by parts, one after another; they must be in the blob store already.
+func EncodeSitePut(path, contentType string, parts [][32]byte) []byte {
+	hashes := make([]byte, 0, len(parts)*32)
+	for _, p := range parts {
+		hashes = append(hashes, p[:]...)
+	}
+	return field(field(field([]byte{OpSitePut}, []byte(path)), []byte(contentType)), hashes)
+}
+
+func EncodeSiteDel(path string) []byte { return field([]byte{OpSiteDel}, []byte(path)) }
 
 func field(b, f []byte) []byte {
 	return append(binary.AppendUvarint(b, uint64(len(f))), f...)
@@ -180,6 +196,26 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		sum := sha256.Sum256(data)
 		m.set(pBlob+string(sum[:]), data)
 		return Result{Value: sum[:], Found: true}, nil
+	case OpSitePut:
+		path, ctype, hashes := r.name(), r.bytes(255, "content type"), r.value()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		if len(hashes)%32 != 0 {
+			return Result{}, fmt.Errorf("%w: blob hashes are not a multiple of 32 bytes", ErrBadEntry)
+		}
+		for h := range slices.Chunk(hashes, 32) {
+			if _, ok := m.data[pBlob+string(h)]; !ok {
+				return Result{}, fmt.Errorf("%w: site file names a blob that is not stored", ErrBadEntry)
+			}
+		}
+		m.set(pSite+path, append(append([]byte{byte(len(ctype))}, ctype...), hashes...))
+	case OpSiteDel:
+		path := r.name()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		delete(m.data, pSite+path)
 	case OpAppChunk:
 		part := r.value()
 		if !r.done() {
@@ -218,6 +254,56 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		return Result{}, fmt.Errorf("%w: unknown operation %d", ErrBadEntry, e.Data[0])
 	}
 	return Result{Found: true}, nil
+}
+
+// SiteFile is one file of the site as the state holds it.
+type SiteFile struct {
+	ContentType string
+	Parts       [][32]byte // blobs the file is made of, in order
+}
+
+// Site returns the file of the site at path.
+func (m *Machine) Site(path string) (SiteFile, bool) {
+	v, ok := m.data[pSite+path]
+	if !ok {
+		return SiteFile{}, false
+	}
+	n := int(v[0])
+	f := SiteFile{ContentType: string(v[1 : 1+n])}
+	for h := range slices.Chunk(v[1+n:], 32) {
+		f.Parts = append(f.Parts, [32]byte(h))
+	}
+	return f, true
+}
+
+// SiteData returns the content of the file of the site at path.
+func (m *Machine) SiteData(path string) (data []byte, contentType string, ok bool) {
+	f, ok := m.Site(path)
+	if !ok {
+		return nil, "", false
+	}
+	for _, p := range f.Parts {
+		data = append(data, m.data[pBlob+string(p[:])]...)
+	}
+	return data, f.ContentType, true
+}
+
+// SitePaths lists the files of the site, sorted.
+func (m *Machine) SitePaths() []string {
+	var paths []string
+	for k := range m.data {
+		if strings.HasPrefix(k, pSite) {
+			paths = append(paths, k[len(pSite):])
+		}
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+// HasBlob reports whether the blob with this SHA-256 is stored.
+func (m *Machine) HasBlob(sum [32]byte) bool {
+	_, ok := m.data[pBlob+string(sum[:])]
+	return ok
 }
 
 // Query asks the app a question. Whatever the app writes is thrown away.

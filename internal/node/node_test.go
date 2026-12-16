@@ -121,22 +121,22 @@ func TestHTTP(t *testing.T) {
 		code               int
 		want               string
 	}{
-		{"GET", "/kv/user", "", 404, "not found"},
-		{"PUT", "/kv/user", "guest", 200, ""},
-		{"GET", "/kv/user", "", 200, "guest"},
-		{"DELETE", "/kv/user", "", 200, ""},
-		{"GET", "/kv/user", "", 404, "not found"},
-		{"PUT", "/cache/session?ttl=60", "tok", 200, ""},
-		{"GET", "/cache/session", "", 200, "tok"},
-		{"PUT", "/cache/session", "tok", 400, "ttl must be a number of seconds above 0"},
-		{"POST", "/queue/mail", "hello", 200, ""},
-		{"GET", "/queue/mail", "", 200, "1"},
-		{"POST", "/queue/mail/pop", "", 200, "hello"},
-		{"POST", "/queue/mail/pop", "", 204, ""},
-		{"POST", "/blob", "file", 200, "3b9c358f36f0a31b6ad3e14f309c7cf198ac9246e8316f9ce543d5b19ac02b80"},
-		{"GET", "/blob/3b9c358f36f0a31b6ad3e14f309c7cf198ac9246e8316f9ce543d5b19ac02b80", "", 200, "file"},
-		{"GET", "/blob/zz", "", 400, "blob address must be 64 hex characters"},
-		{"PUT", "/kv/big", strings.Repeat("x", state.MaxValue+1), 413, fmt.Sprintf("body is larger than %d bytes", state.MaxValue)},
+		{"GET", "/_serv/kv/user", "", 404, "not found"},
+		{"PUT", "/_serv/kv/user", "guest", 200, ""},
+		{"GET", "/_serv/kv/user", "", 200, "guest"},
+		{"DELETE", "/_serv/kv/user", "", 200, ""},
+		{"GET", "/_serv/kv/user", "", 404, "not found"},
+		{"PUT", "/_serv/cache/session?ttl=60", "tok", 200, ""},
+		{"GET", "/_serv/cache/session", "", 200, "tok"},
+		{"PUT", "/_serv/cache/session", "tok", 400, "ttl must be a number of seconds above 0"},
+		{"POST", "/_serv/queue/mail", "hello", 200, ""},
+		{"GET", "/_serv/queue/mail", "", 200, "1"},
+		{"POST", "/_serv/queue/mail/pop", "", 200, "hello"},
+		{"POST", "/_serv/queue/mail/pop", "", 204, ""},
+		{"POST", "/_serv/blob", "file", 200, "3b9c358f36f0a31b6ad3e14f309c7cf198ac9246e8316f9ce543d5b19ac02b80"},
+		{"GET", "/_serv/blob/3b9c358f36f0a31b6ad3e14f309c7cf198ac9246e8316f9ce543d5b19ac02b80", "", 200, "file"},
+		{"GET", "/_serv/blob/zz", "", 400, "blob address must be 64 hex characters"},
+		{"PUT", "/_serv/kv/big", strings.Repeat("x", state.MaxValue+1), 413, fmt.Sprintf("body is larger than %d bytes", state.MaxValue)},
 	}
 	for _, s := range steps {
 		code, got := do(s.method, s.path, s.body)
@@ -144,7 +144,52 @@ func TestHTTP(t *testing.T) {
 			t.Fatalf("%s %s = %d %q; want %d %q", s.method, s.path, code, got, s.code, s.want)
 		}
 	}
-	if code, got := do("GET", "/status", ""); code != 200 || !strings.Contains(got, `"applied":7`) {
+	// The site: files are blobs in the log; a second deploy writes nothing.
+	n := New(&chain.Mem{}, app, chain.Address{}, nil)
+	site := httptest.NewServer(n.Handler())
+	t.Cleanup(site.Close)
+	large := strings.Repeat("0123456789abcdef", 8192) // 128 KiB, three parts
+	files := map[string]File{
+		"index.html":      {ContentType: "text/html; charset=utf-8", Data: []byte("<h1>home</h1>")},
+		"docs/index.html": {ContentType: "text/html; charset=utf-8", Data: []byte("docs")},
+		"big.txt":         {ContentType: "text/plain", Data: []byte(large)},
+		"old.txt":         {ContentType: "text/plain", Data: []byte("old")},
+	}
+	if w, err := n.DeploySite(context.Background(), files); err != nil || w != 9 {
+		t.Fatalf("DeploySite wrote %d entries, %v; want 9 (5 blobs, as two parts of big.txt are equal, and 4 files)", w, err)
+	}
+	delete(files, "old.txt")
+	if w, err := n.DeploySite(context.Background(), files); err != nil || w != 1 {
+		t.Fatalf("second DeploySite wrote %d entries, %v; want 1 (old.txt removed)", w, err)
+	}
+	get := func(path string) (int, string, string) {
+		t.Helper()
+		resp, err := site.Client().Get(site.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, resp.Header.Get("Content-Type"), string(b)
+	}
+	for path, want := range map[string]string{"/": "<h1>home</h1>", "/index.html": "<h1>home</h1>", "/docs": "docs", "/docs/": "docs", "/big.txt": large} {
+		if code, _, got := get(path); code != 200 || got != want {
+			t.Errorf("GET %s = %d, %d bytes; want 200, %d bytes", path, code, len(got), len(want))
+		}
+	}
+	if _, ctype, _ := get("/"); ctype != "text/html; charset=utf-8" {
+		t.Errorf("content type of / = %q", ctype)
+	}
+	for _, path := range []string{"/old.txt", "/missing", "/_serv/nothing"} {
+		if code, _, _ := get(path); code != 404 {
+			t.Errorf("GET %s = %d, want 404", path, code)
+		}
+	}
+
+	if code, got := do("GET", "/_serv/status", ""); code != 200 || !strings.Contains(got, `"applied":7`) {
 		t.Fatalf("GET /status = %d %s; want 7 applied entries", code, got)
 	}
 }

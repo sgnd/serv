@@ -4,57 +4,77 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.1.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**State: v0.2.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
 
 ## Try it
 
 Needs Go 1.27 or newer.
 
-### On a chain held in memory
+### One file, one command
+
+`serv up` reads a file that names the app, its code and its static site, much as a compose file does. The example is a guestbook: a static page, a dynamic site written in Go, and its data.
 
 ```sh
-go run ./cmd/serv dev
+cd examples/guestbook
+go run ../../cmd/serv up
 ```
 
-```sh
-curl -X PUT -d 'hello' http://127.0.0.1:7378/kv/greeting
-curl http://127.0.0.1:7378/kv/greeting
+Open http://127.0.0.1:7378. The page comes from the static site, the list and the form from the app's code, and all of it was read from the log.
 
-curl -X PUT -d 'token' 'http://127.0.0.1:7378/cache/session?ttl=60'
-curl -X POST -d 'job 1' http://127.0.0.1:7378/queue/jobs
-curl -X POST http://127.0.0.1:7378/queue/jobs/pop
+[`serv.json`](examples/guestbook/serv.json):
 
-curl -X POST -d 'file content' http://127.0.0.1:7378/blob    # prints the address
-curl http://127.0.0.1:7378/status                            # entries applied, log head, state root
-```
+| Key | What |
+|---|---|
+| `app` | Name of the app |
+| `listen` | Address the node listens on; `127.0.0.1:7378` when absent |
+| `chain` | `rpc` and `contract` of an EVM chain. Absent: a chain held in memory, lost on exit |
+| `build`, `build_env` | Command that builds the code, and extra environment for it |
+| `code` | The WebAssembly file of the app |
+| `site` | Folder of the static site |
 
-### An app
-
-An app is a WebAssembly module. The example is a guestbook written in Go with [the SDK](sdk/go/serv/serv.go).
-
-```sh
-GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o guestbook.wasm ./examples/guestbook
-go run ./cmd/serv deploy guestbook.wasm
-
-curl -X POST -d 'hello' http://127.0.0.1:7378/app/sign    # a write: goes to the log
-curl http://127.0.0.1:7378/app/list                       # a question: answered by the node
-```
+Run `serv up` again after a change: only files and code that changed are written.
 
 ### On an EVM chain
 
-Start a local chain (`anvil`, from Foundry), then a node. The account's private key is read from `SERV_KEY`; it pays for every write.
+Start a local chain (`anvil`, from Foundry) and add it to `serv.json`:
 
-```sh
-SERV_KEY=<private key> go run ./cmd/serv node -rpc http://127.0.0.1:8545 -app guestbook
+```json
+"chain": { "rpc": "http://127.0.0.1:8545", "contract": "" }
 ```
 
-The first run puts the log contract on the chain and prints its address. A second node on another computer, with its own account, follows the same app:
+The private key of the account that pays for writes is read from `SERV_KEY`:
+
+```sh
+SERV_KEY=<private key> go run ../../cmd/serv up
+```
+
+The first run puts the log contract on the chain and prints its address; write it into `contract`. A second node on another computer, with its own account, needs only that address:
 
 ```sh
 SERV_KEY=<another key> go run ./cmd/serv node -rpc http://127.0.0.1:8545 -contract <address> -app guestbook -addr 127.0.0.1:7379
 ```
 
-It replays the log and answers the same reads. It cannot write until the owner allows its account in the contract.
+It replays the log and serves the same site and the same answers. It cannot write until the owner allows its account in the contract.
+
+### The services by hand
+
+Every path outside `/_serv/` belongs to the app. The services are under `/_serv/`:
+
+```sh
+curl -X PUT -d 'hello' http://127.0.0.1:7378/_serv/kv/greeting
+curl http://127.0.0.1:7378/_serv/kv/greeting
+
+curl -X PUT -d 'token' 'http://127.0.0.1:7378/_serv/cache/session?ttl=60'
+curl -X POST -d 'job 1' http://127.0.0.1:7378/_serv/queue/jobs
+curl -X POST http://127.0.0.1:7378/_serv/queue/jobs/pop
+
+curl -X POST -d 'file content' http://127.0.0.1:7378/_serv/blob    # prints the address
+curl http://127.0.0.1:7378/_serv/status                            # entries applied, log head, state root
+```
+
+### Writing an app
+
+An app is a WebAssembly module. In Go it uses [the SDK](sdk/go/serv/serv.go): a `GET` is a question the node answers from its state; every other method is written to the chain first, then run by every node. See [the guestbook](examples/guestbook/main.go).
 
 ## Layout
 
@@ -67,7 +87,7 @@ It replays the log and answers the same reads. It cannot write until the owner a
 | `internal/wasm` | The runtime for apps |
 | `internal/node` | A node: follows the log, serves reads, sends writes |
 | `sdk/go/serv` | What an app written in Go imports |
-| `examples/guestbook` | A small app |
+| `examples/guestbook` | A small app: static page, dynamic site, `serv.json` |
 | `contracts/` | The log contract and its tests |
 | `docs/design.md` | The design |
 

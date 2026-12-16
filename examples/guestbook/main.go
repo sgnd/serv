@@ -2,16 +2,14 @@
 
 // Guestbook is a small app for serv: visitors sign it, anyone can read it.
 // Its whole state lives in the key-value service, so it lives on the chain.
+// The page that shows it is the static site in the folder site.
 //
-// A request is "<path>\n<body>":
-//
-//	sign\n<message>   adds a message, answers with its number (a write)
-//	list\n            answers with every message (a query)
-//	count\n           answers with the number of messages (a query)
+//	POST /sign    the body is the message; answers with its number
+//	GET  /list    every message, one per line
+//	GET  /count   the number of messages
 package main
 
 import (
-	"bytes"
 	"encoding/hex"
 	"strconv"
 
@@ -19,38 +17,37 @@ import (
 )
 
 //go:wasmexport serv_call
-func call() { serv.Serve(handle) }
+func call() { serv.ServeHTTP(handle) }
 
 func main() {}
 
-func handle(req []byte) []byte {
-	path, body, _ := bytes.Cut(req, []byte("\n"))
-	switch string(path) {
-	case "sign":
-		if len(body) == 0 || len(body) > 280 {
-			return []byte("error: a message is 1 to 280 bytes")
+func handle(r serv.Request) serv.Response {
+	switch r.Method + " " + r.Path {
+	case "POST /sign":
+		if len(r.Body) == 0 || len(r.Body) > 280 {
+			return serv.Text(400, "a message is 1 to 280 bytes")
 		}
 		n := count() + 1
 		sender := serv.Sender()
-		line := strconv.FormatUint(serv.Now(), 10) + " " + hex.EncodeToString(sender[:]) + " " + string(body)
+		line := strconv.FormatUint(serv.Now(), 10) + " " + hex.EncodeToString(sender[:]) + " " + string(r.Body)
 		serv.Set("msg/"+strconv.Itoa(n), []byte(line))
 		serv.Set("count", []byte(strconv.Itoa(n)))
-		return []byte(strconv.Itoa(n))
-	case "list":
+		return serv.Text(200, strconv.Itoa(n))
+	case "GET /list":
 		var out []byte
 		for i := 1; i <= count(); i++ {
 			if line, ok := serv.Get("msg/" + strconv.Itoa(i)); ok {
 				out = append(append(out, line...), '\n')
 			}
 		}
-		return out
-	case "count":
-		return []byte(strconv.Itoa(count()))
-	case "crash":
+		return serv.Response{Status: 200, Type: "text/plain; charset=utf-8", Body: out}
+	case "GET /count":
+		return serv.Text(200, strconv.Itoa(count()))
+	case "POST /crash":
 		serv.Set("count", []byte("999")) // must never be kept: the call fails
 		panic("crash requested")
 	default:
-		return []byte("error: unknown path " + string(path))
+		return serv.Text(404, "not found")
 	}
 }
 

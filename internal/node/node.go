@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 
@@ -54,6 +55,68 @@ func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 		return [32]byte{}, fmt.Errorf("committing the code: %w", err)
 	}
 	return sum, nil
+}
+
+// File is one file of a site to deploy.
+type File struct {
+	ContentType string
+	Data        []byte
+}
+
+// DeploySite makes the site exactly files: it writes the blobs and files
+// that are missing or changed and removes paths that are not in files. A
+// second run with the same files writes nothing. It returns how many
+// entries it wrote.
+func (n *Node) DeploySite(ctx context.Context, files map[string]File) (int, error) {
+	if err := n.Sync(ctx); err != nil {
+		return 0, err
+	}
+	written := 0
+	write := func(data []byte) error {
+		written++
+		_, err := n.Write(ctx, data)
+		return err
+	}
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		f := files[path]
+		var parts [][32]byte
+		for chunk := range slices.Chunk(f.Data, state.MaxValue) {
+			sum := sha256.Sum256(chunk)
+			parts = append(parts, sum)
+			var have bool
+			n.View(func(m *state.Machine) { have = m.HasBlob(sum) })
+			if !have {
+				if err := write(state.EncodeBlobPut(chunk)); err != nil {
+					return written, fmt.Errorf("storing %s: %w", path, err)
+				}
+			}
+		}
+		var cur state.SiteFile
+		var exists bool
+		n.View(func(m *state.Machine) { cur, exists = m.Site(path) })
+		if exists && cur.ContentType == f.ContentType && slices.Equal(cur.Parts, parts) {
+			continue
+		}
+		if err := write(state.EncodeSitePut(path, f.ContentType, parts)); err != nil {
+			return written, fmt.Errorf("publishing %s: %w", path, err)
+		}
+	}
+	var old []string
+	n.View(func(m *state.Machine) { old = m.SitePaths() })
+	for _, path := range old {
+		if _, keep := files[path]; !keep {
+			if err := write(state.EncodeSiteDel(path)); err != nil {
+				return written, fmt.Errorf("removing %s: %w", path, err)
+			}
+		}
+	}
+	return written, nil
+}
+
+// AppHash returns the hash of the app code the node runs.
+func (n *Node) AppHash() (sum [32]byte, ok bool) {
+	n.View(func(m *state.Machine) { sum, ok = m.AppHash() })
+	return sum, ok
 }
 
 // Status is where a node stands.
