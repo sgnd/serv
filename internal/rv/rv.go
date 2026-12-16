@@ -254,7 +254,9 @@ func (m *Machine) Hash() [32]byte {
 		for i := range m.threads {
 			t := &m.threads[i]
 			if i == m.current { // its registers are the machine's, hashed above
-				state = binary.BigEndian.AppendUint64(state, t.clearTID)
+				for _, v := range []uint64{b2u(t.dead), b2u(t.blocked), t.futex, t.deadline, t.clearTID} {
+					state = binary.BigEndian.AppendUint64(state, v)
+				}
 				continue
 			}
 			state = binary.BigEndian.AppendUint64(state, t.pc)

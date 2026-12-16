@@ -97,6 +97,8 @@ func describe(stdout io.Writer, m *rv.Machine) {
 		} else {
 			fmt.Fprintln(stdout, "output: the program named memory it does not have")
 		}
+	case m.Halt == rv.Waiting:
+		fmt.Fprintln(stdout, "state: the program is a server and waits for a request")
 	default:
 		fmt.Fprintf(stdout, "state: halted with fault %d at address %#x\n", m.Halt, m.PC)
 	}

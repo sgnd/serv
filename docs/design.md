@@ -142,8 +142,12 @@ there the machine halts and is kept. A request is handed to a copy of the
 machine as one connection that already holds the request in HTTP; the
 copy runs until the program has closed the connection and sleeps again.
 For a request in the log the copy then takes the place of the machine and
-its hash is stored with the app's values, so nodes whose programs differ
-in memory differ in their state root. For a question, and for a request
+its hash is stored in the state, so nodes whose programs differ in memory
+differ in their state root. A server holds 64 MiB at most, and every page
+it holds is charged to the request as steps, because every request copies
+the machine and every request in the log hashes it. The answer is read by
+rules of serv's own, not by a library: whether an answer is accepted
+decides whether a request counts, so every node must decide the same. For a question, and for a request
 that fails or takes too long, the copy is thrown away. The wall clock of
 the program is the time of the request; between requests no time passes.
 There is no network behind the sockets: nothing is random, and nothing

@@ -1,24 +1,27 @@
 package cgi
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/sgnd/serv/internal/rv"
 	"github.com/sgnd/serv/internal/state"
 )
 
-// StartLimit is the most steps a program may take until it listens.
-const StartLimit = 400_000_000
+// StartLimit is the most steps a program may take until it listens. Every
+// node takes them again whenever it reads the log from its beginning.
+const StartLimit = 100_000_000
 
-// processKey is the stored value that holds the hash of the running
-// program after its last request, so that nodes whose programs differ in
-// memory differ in what they store, and are found out.
-const processKey = "process"
+// DefaultPages is the most memory a server may hold: 64 MiB. Every request
+// copies it, and every request that counts hashes it.
+const DefaultPages = 16 << 10
+
+// pageSteps is what a page of the server's memory costs a request, in
+// steps: the copy and the hash are work like any other.
+const pageSteps = 512
 
 // readOnly are a program's files while it starts: it can read what is
 // stored, and nothing it writes is kept.
@@ -47,11 +50,27 @@ func (r *Runner) start(hash [32]byte, code []byte, store state.Store) {
 		return
 	}
 	m.Files = readOnly{store}
+	r.sum = nil
 	m.RunUntil(StartLimit)
-	if m.Halt == rv.Waiting && m.FilesLost == 0 {
+	if m.Halt == rv.Waiting && m.FilesLost == 0 && m.Pages() <= r.pages() {
 		m.Files = nil
-		r.server = m
+		sum := m.Hash()
+		r.server, r.sum = m, sum[:]
 	}
+}
+
+func (r *Runner) pages() int {
+	if r.Pages > 0 {
+		return r.Pages
+	}
+	return DefaultPages
+}
+
+// Process is the hash of the server as its last request that counted left it.
+func (r *Runner) Process() []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sum
 }
 
 // serve hands the server one request and returns its answer. The server
@@ -62,11 +81,16 @@ func (r *Runner) serve(method, target string, body []byte, req state.Request, st
 	if limit == 0 {
 		limit = DefaultLimit
 	}
+	work := uint64(r.server.Pages()) * pageSteps
+	if work >= limit {
+		return nil, fmt.Errorf("the program holds too much memory to answer in %d steps", limit)
+	}
+	limit -= work
 	m := r.server.Clone()
 	m.Files = files{store}
 	lost := m.FilesLost
 	var text bytes.Buffer
-	fmt.Fprintf(&text, "%s %s HTTP/1.1\r\nHost: app\r\nConnection: close\r\nContent-Length: %d\r\nServ-Time: %d\r\nServ-Sender: %x\r\n\r\n",
+	fmt.Fprintf(&text, "%s %s HTTP/1.0\r\nHost: app\r\nContent-Length: %d\r\nServ-Time: %d\r\nServ-Sender: %x\r\n\r\n",
 		method, target, len(body), req.Time, req.Sender[:])
 	text.Write(body)
 	if !m.Deliver(text.Bytes(), req.Time) {
@@ -84,27 +108,76 @@ func (r *Runner) serve(method, target string, body []byte, req state.Request, st
 	case m.Halt != rv.Waiting:
 		return nil, fmt.Errorf("the program stopped with fault %d at %#x", m.Halt, m.PC)
 	}
-	res, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(m.Response())), &http.Request{Method: method})
+	if m.Pages() > r.pages() {
+		return nil, fmt.Errorf("the program holds more than %d MiB of memory", r.pages()>>8)
+	}
+	status, kind, answer, err := parseAnswer(m.Response())
 	if err != nil {
-		return nil, fmt.Errorf("the program's answer is not HTTP: %v", err)
+		return nil, err
 	}
-	defer res.Body.Close() //nolint:errcheck // a reader of bytes in memory
-	answer, err := io.ReadAll(io.LimitReader(res.Body, rv.MaxIO))
-	if err != nil {
-		return nil, fmt.Errorf("the program's answer ends early: %v", err)
-	}
-	if res.StatusCode < 200 || res.StatusCode > 599 {
-		return nil, fmt.Errorf("the program answered with status %d", res.StatusCode)
-	}
-	out, err := form(res.StatusCode, res.Header.Get("Content-Type"), answer)
+	out, err := form(status, kind, answer)
 	if err != nil || req.Query {
 		return out, err
 	}
 	sum := m.Hash()
-	if err := store.Set(processKey, sum[:]); err != nil {
-		return nil, err
-	}
 	m.Files = nil
-	r.server = m
+	r.server, r.sum = m, sum[:]
 	return out, nil
+}
+
+// parseAnswer reads what a server wrote to its connection: a status line,
+// header lines, an empty line and the body, each line ended by CR LF. The
+// request is HTTP/1.0, so the body is what Content-Length says, or all that
+// follows. It is read here by rules of our own: whether an answer is
+// accepted decides whether a request counts, so every node must decide the
+// same, whatever version of Go it was built with.
+func parseAnswer(raw []byte) (status int, kind string, body []byte, err error) {
+	head, body, found := bytes.Cut(raw, []byte("\r\n\r\n"))
+	if !found || len(head) > 64<<10 {
+		return 0, "", nil, errors.New("the program's answer has no header lines followed by an empty line")
+	}
+	lines := strings.Split(string(head), "\r\n")
+	first := lines[0]
+	if len(first) < 12 || first[:7] != "HTTP/1." || first[7] != '0' && first[7] != '1' || first[8] != ' ' || len(first) > 12 && first[12] != ' ' {
+		return 0, "", nil, errors.New("the program's answer does not start with an HTTP status line")
+	}
+	status, err = strconv.Atoi(first[9:12])
+	if err != nil || status < 200 || status > 599 {
+		return 0, "", nil, fmt.Errorf("the program answered with status %q", first[9:12])
+	}
+	length, seen := -1, map[string]bool{}
+	for _, line := range lines {
+		if strings.ContainsFunc(line, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+			return 0, "", nil, errors.New("the program's answer has a control character in its header")
+		}
+	}
+	for _, line := range lines[1:] {
+		name, value, ok := strings.Cut(line, ":")
+		if !ok || name == "" || strings.ContainsAny(name, " \t") {
+			return 0, "", nil, fmt.Errorf("the program wrote a header line without a name and a colon: %q", line)
+		}
+		name, value = strings.ToLower(name), strings.Trim(value, " \t")
+		switch name {
+		case "transfer-encoding":
+			return 0, "", nil, errors.New("the program answered in pieces (Transfer-Encoding), which HTTP/1.0 does not have")
+		case "content-length", "content-type":
+			if seen[name] {
+				return 0, "", nil, fmt.Errorf("the program wrote %s twice", name)
+			}
+			seen[name] = true
+		}
+		switch name {
+		case "content-type":
+			kind = value
+		case "content-length":
+			if value == "" || len(value) > 8 || strings.Trim(value, "0123456789") != "" {
+				return 0, "", nil, fmt.Errorf("the program wrote the length %q", value)
+			}
+			length, _ = strconv.Atoi(value)
+		}
+	}
+	if length >= 0 && length != len(body) {
+		return 0, "", nil, fmt.Errorf("the program said its answer is %d bytes and wrote %d", length, len(body))
+	}
+	return status, kind, body, nil
 }

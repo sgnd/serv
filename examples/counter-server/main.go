@@ -36,6 +36,24 @@ func main() {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		fmt.Fprintf(w, "%d hits %v at %s\n", hits, names, time.Now().UTC().Format(time.RFC3339))
 	})
+	// Writes the count to a file: a file of a program on serv is kept on the chain.
+	http.HandleFunc("/save", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err := os.WriteFile("hits.txt", fmt.Appendf(nil, "%d\n", hits), 0o644); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprintln(w, "saved")
+	})
+	// Counts, and then never answers: on serv the request fails and the count is as it was.
+	http.HandleFunc("/stuck", func(http.ResponseWriter, *http.Request) {
+		mu.Lock()
+		hits += 1000
+		mu.Unlock()
+		for {
+		}
+	})
 	http.HandleFunc("/slow", func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(200 * time.Millisecond)
 		fmt.Fprintln(w, "done")

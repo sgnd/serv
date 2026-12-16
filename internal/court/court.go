@@ -226,7 +226,7 @@ func (ct *Court) Post(ctx context.Context, run Run, limit uint64) (uint64, *rv.M
 // The step that ends in a fault is a step, although the machine does not
 // count it.
 func Steps(end *rv.Machine) uint64 {
-	if end.Halt > rv.Exited && end.Halt != rv.FaultDeadlock { // a deadlock is found after a counted step
+	if end.Halt > rv.Exited && end.Halt != rv.FaultDeadlock && end.Halt != rv.Waiting { // both are found after a counted step
 		return end.Cycles + 1
 	}
 	return end.Cycles

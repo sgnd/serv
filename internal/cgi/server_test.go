@@ -2,6 +2,7 @@ package cgi
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -66,8 +67,8 @@ func TestAServerStaysRunning(t *testing.T) {
 	if r.server.Hash() != r2.server.Hash() {
 		t.Error("two nodes with the same requests have different servers")
 	}
-	if string(store[processKey]) != string(store2[processKey]) || len(store[processKey]) != 32 {
-		t.Error("the stored hash of the process differs or is missing")
+	if string(r.Process()) != string(r2.Process()) || len(r.Process()) != 32 {
+		t.Error("the hash of the process differs or is missing")
 	}
 	// And one that was asked questions in between, too.
 	ask(r2, store2, true, "GET /slow")
@@ -98,6 +99,91 @@ func TestAServerSurvivesARequestThatFails(t *testing.T) {
 	r.Limit = 0
 	if out, err := r.Run(hash, code, state.Request{Payload: []byte("POST /hit\n")}, store); err != nil || !strings.HasSuffix(string(out), "\n1\n") {
 		t.Errorf("after the failure: %q, %v", out, err)
+	}
+	// A request that fails after it changed what the server remembers.
+	before = r.server.Hash()
+	if out, err := r.Run(hash, code, state.Request{Payload: []byte("POST /stuck\n")}, store); err == nil {
+		t.Fatalf("a request that never ends was answered: %q", out)
+	}
+	if r.server.Hash() != before || string(r.Process()) != string(before[:]) {
+		t.Error("a request that failed after counting changed the server")
+	}
+	if out, _ := r.Run(hash, code, state.Request{Payload: []byte("GET /hits"), Query: true}, store); !strings.Contains(string(out), "1 hits") {
+		t.Errorf("after the stuck request: %q", out)
+	}
+}
+
+// A file a server writes is kept with a request that counts. The store here
+// keeps every write; that a question's writes are dropped is the state's job.
+func TestAServerWritesFiles(t *testing.T) {
+	code := program(t, "counter-server")
+	hash := [32]byte{1}
+	r, store := &Runner{}, memory{}
+	r.Start(hash, code, store)
+	if len(store) != 0 {
+		t.Fatalf("starting wrote %d values", len(store))
+	}
+	for _, payload := range []string{"POST /hit\n", "POST /hit\n", "POST /save\n"} {
+		if _, err := r.Run(hash, code, state.Request{Payload: []byte(payload)}, store); err != nil {
+			t.Fatalf("%s: %v", payload, err)
+		}
+	}
+	if got := string(store["file/hits.txt"]); got != "2\n" {
+		t.Errorf("the file holds %q", got)
+	}
+}
+
+// A server may hold only so much memory.
+func TestAServerHasAMemoryLimit(t *testing.T) {
+	code := program(t, "counter-server")
+	r := &Runner{Pages: 100}
+	r.Start([32]byte{1}, code, memory{})
+	if r.server != nil || r.Process() != nil {
+		t.Error("a program above the limit was kept as a server")
+	}
+	if out, err := r.Run([32]byte{1}, code, state.Request{Payload: []byte("GET /hits")}, memory{}); err == nil || !strings.Contains(err.Error(), "could not be kept as a server") {
+		t.Errorf("a request to it: %q, %v", out, err)
+	}
+}
+
+// Code a runner was not told of is not started on the way.
+func TestCodeThatWasNotStartedIsRefused(t *testing.T) {
+	if out, err := (&Runner{}).Run([32]byte{1}, []byte("\x7fELF"), state.Request{Payload: []byte("GET /")}, memory{}); err == nil {
+		t.Errorf("answered %q", out)
+	}
+}
+
+func TestAnswersOfAServer(t *testing.T) {
+	for name, c := range map[string]struct{ raw, want string }{
+		"plain":             {"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nhi", "200 text/plain|hi"},
+		"no length":         {"HTTP/1.1 404 Not Found\r\ncontent-type:  a/b \r\n\r\nall of it\r\n", "404 a/b|all of it\r\n"},
+		"no reason":         {"HTTP/1.0 204\r\n\r\n", "204 |"},
+		"no headers end":    {"HTTP/1.0 200 OK\r\nContent-Type: a/b\r\n", ""},
+		"bare line feeds":   {"HTTP/1.0 200 OK\n\nbody", ""},
+		"not HTTP":          {"HELLO 200 OK\r\n\r\n", ""},
+		"HTTP/2":            {"HTTP/2.0 200 OK\r\n\r\n", ""},
+		"status 100":        {"HTTP/1.1 100 Continue\r\n\r\n", ""},
+		"status of four":    {"HTTP/1.0 2000 OK\r\n\r\n", ""},
+		"status of words":   {"HTTP/1.0 abc OK\r\n\r\n", ""},
+		"in pieces":         {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n", ""},
+		"short":             {"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhi", ""},
+		"long":              {"HTTP/1.0 200 OK\r\nContent-Length: 1\r\n\r\nhi", ""},
+		"two lengths":       {"HTTP/1.0 200 OK\r\nContent-Length: 2\r\ncontent-length: 2\r\n\r\nhi", ""},
+		"two types":         {"HTTP/1.0 200 OK\r\nContent-Type: a/b\r\nContent-Type: c/d\r\n\r\n", ""},
+		"a signed length":   {"HTTP/1.0 200 OK\r\nContent-Length: +2\r\n\r\nhi", ""},
+		"a header no name":  {"HTTP/1.0 200 OK\r\n: x\r\n\r\n", ""},
+		"a header no colon": {"HTTP/1.0 200 OK\r\nnonsense\r\n\r\n", ""},
+		"a control byte":    {"HTTP/1.0 200 OK\r\nX: a\x00b\r\n\r\n", ""},
+		"nothing":           {"", ""},
+	} {
+		status, kind, body, err := parseAnswer([]byte(c.raw))
+		got := ""
+		if err == nil {
+			got = fmt.Sprintf("%d %s|%s", status, kind, body)
+		}
+		if got != c.want {
+			t.Errorf("%s: %q (%v), want %q", name, got, err, c.want)
+		}
 	}
 }
 

@@ -36,11 +36,15 @@ const filePrefix = "file/"
 type Runner struct {
 	// Limit is the most steps one request may take; 0 is DefaultLimit.
 	Limit uint64
+	// Pages is the most memory a server may hold, in pages of 4 KiB; 0 is
+	// DefaultPages.
+	Pages int
 
 	mu      sync.Mutex
 	hash    [32]byte    // the code that was started
 	started bool        // whether any was
 	server  *rv.Machine // the program while it waits for a request; nil: it is started for every request
+	sum     []byte      // the hash of server
 }
 
 // DefaultLimit is the most steps one request may take: about five seconds
@@ -72,8 +76,10 @@ func (f files) Remove(name string) bool {
 func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.started || r.hash != hash { // a runner that was not told of this code
-		r.start(hash, code, store)
+	if !r.started || r.hash != hash {
+		// Starting it now, with what is stored now, could give another
+		// program than the one the other nodes started.
+		return nil, errors.New("this code was not started when it became the app")
 	}
 	line, body, _ := bytes.Cut(req.Payload, []byte("\n"))
 	method, target, _ := strings.Cut(string(line), " ")
@@ -116,6 +122,8 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 		return nil, fmt.Errorf("%d files of the program could not be kept", m.FilesLost)
 	case m.Halt == rv.Running:
 		return nil, fmt.Errorf("the program did not finish in %d steps", limit)
+	case m.Halt == rv.Waiting:
+		return nil, errors.New("the program listens on a port, but could not be kept as a server (see the limits of a server)")
 	case m.Halt != rv.Exited:
 		return nil, fmt.Errorf("the program stopped with fault %d at %#x", m.Halt, m.PC)
 	case m.Exit != 0:
@@ -181,6 +189,14 @@ func form(status int, kind string, body []byte) ([]byte, error) {
 // Either runs a Linux program with Program and any other code with Other.
 type Either struct {
 	Program, Other state.Runner
+}
+
+// Process is the hash of what Program keeps running.
+func (e Either) Process() []byte {
+	if k, ok := e.Program.(state.Keeper); ok {
+		return k.Process()
+	}
+	return nil
 }
 
 // Start tells Program of code that is a Linux program.

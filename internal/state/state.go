@@ -79,6 +79,14 @@ type Starter interface {
 	Start(codeHash [32]byte, code []byte, store Store)
 }
 
+// Keeper is a Runner that keeps the app running between calls. Process is
+// a hash of all that is kept, or nil when nothing is. It is stored after
+// every call that counts, so that nodes whose apps differ in memory differ
+// in their state root.
+type Keeper interface {
+	Process() []byte
+}
+
 // Store is the key-value service as an app sees it during one call. Writes
 // take effect only when the call succeeds.
 type Store interface {
@@ -281,6 +289,7 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		}
 		m.set(pApp+"code", code)
 		m.set(pApp+"hash", sum[:])
+		delete(m.data, pApp+"process") // of the code that was the app before
 		if s, ok := m.Runner.(Starter); ok {
 			start(s, sum, code, &overlay{m: m, writes: make(map[string][]byte)})
 		}
@@ -410,6 +419,11 @@ func (m *Machine) call(req Request, commit bool) ([]byte, error) {
 				delete(m.data, k)
 			} else {
 				m.data[k] = v
+			}
+		}
+		if k, ok := m.Runner.(Keeper); ok {
+			if sum := k.Process(); sum != nil {
+				m.set(pApp+"process", sum)
 			}
 		}
 	}

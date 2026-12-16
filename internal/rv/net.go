@@ -186,6 +186,10 @@ func (m *Machine) address(addr, lenAddr, port uint64) {
 	if addr == 0 || !inMemory(addr, 16) || !inMemory(lenAddr, 4) {
 		return
 	}
+	if room, _ := m.read(lenAddr, 4); room < 16 { // the caller's room: it is told how much there would be
+		m.write(lenAddr, 4, 16)
+		return
+	}
 	m.write(addr, 8, 2|(port>>8)<<16|(port&0xff)<<24|127<<32|1<<56) // family 2, port, 127.0.0.1
 	m.write(addr+8, 8, 0)
 	m.write(lenAddr, 4, 16)
