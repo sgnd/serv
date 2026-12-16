@@ -8,7 +8,7 @@ The aim: people move from an ordinary server without rewriting. So serv is
 to speak what popular tools already speak (the S3 API, the Redis protocol,
 the Postgres protocol, container images), not only an API of its own.
 
-State: v0.6.0, checked on a local chain only.
+State: v0.7.0, checked on a local chain only.
 
 ## Apps
 
@@ -43,7 +43,8 @@ State: v0.6.0, checked on a local chain only.
 
 | What | State | Notes |
 |---|---|---|
-| Static site | works | |
+| Static site | works | Files as blobs in the log, served by any node |
+| Two nodes with different accounts on one chain agree; an account that is not a writer is refused | works | |
 | Dynamic site (HTTP requests to an app) | works | Request headers and cookies do not reach the app yet |
 | `serv.yaml` with several apps, `serv up` | works | |
 | `docker-compose.yml` | not yet | |
