@@ -66,7 +66,22 @@ The hardest part of the machine layer is that unchanged Linux software must
 give the same result on every node. A probe on 2026-12-17 showed it can:
 ordinary Ubuntu RISC-V programs, run twice in a deterministic RISC-V
 machine, ended in the same hash of the whole machine, with the clock and
-the random source fixed by the machine. That machine is not part of serv yet.
+the random source fixed by the machine. That probe used an existing
+emulator; it is not part of serv.
+
+serv's own machine has started in `internal/rv`: a RISC-V computer (RV64IM)
+written from scratch. It has no clock, no random source and no devices, only
+an input and an output. Its whole state (registers, a Merkle tree over 4 GiB
+of memory, input left, output written) has one hash, and a program that
+breaks the rules halts with the same fault everywhere. The tests show the
+property the dispute needs: two runs that differ from some step on are
+narrowed to that one step by asking for hashes only, 9 questions for 300
+steps.
+
+Not there yet: the rest of what Linux needs (compressed and atomic
+instructions, floating point, privileged mode, devices), a loader for
+compiled programs, checking the instructions against the official RISC-V
+tests, and the contract that judges one step on the EVM chain.
 
 ## From here to the goal
 
