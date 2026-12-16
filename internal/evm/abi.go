@@ -129,13 +129,19 @@ func (c *Client) Call(ctx context.Context, to chain.Address, data []byte) (Data,
 // Send signs and sends a transaction to the contract at to and waits until
 // the chain has it.
 func (c *Client) Send(ctx context.Context, to chain.Address, data []byte) error {
-	_, err := c.transact(ctx, &to, data)
+	_, err := c.transact(ctx, &to, data, nil)
+	return err
+}
+
+// SendValue is Send with coins of the chain attached, in wei.
+func (c *Client) SendValue(ctx context.Context, to chain.Address, data []byte, value *big.Int) error {
+	_, err := c.transact(ctx, &to, data, value)
 	return err
 }
 
 // Create puts a contract with this creation code on the chain.
 func (c *Client) Create(ctx context.Context, code []byte) (chain.Address, error) {
-	r, err := c.transact(ctx, nil, code)
+	r, err := c.transact(ctx, nil, code, nil)
 	if err != nil {
 		return chain.Address{}, err
 	}

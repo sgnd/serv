@@ -438,6 +438,10 @@ func (m *Machine) Step() {
 		}
 		result = v
 	case 0x0f: // FENCE: one hart, nothing to order
+		if f3 != 0 {
+			m.fault(FaultInstr)
+			return
+		}
 		writes = false
 	case 0x73: // ECALL is the only system instruction
 		if in != 0x73 {
@@ -450,6 +454,10 @@ func (m *Machine) Step() {
 		}
 	default:
 		m.fault(FaultInstr)
+		return
+	}
+	if next%4 != 0 { // a jump to the middle of an instruction: nothing is written
+		m.fault(FaultPC)
 		return
 	}
 	if writes && rd != 0 {

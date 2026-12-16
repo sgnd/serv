@@ -145,6 +145,14 @@ func TestContractTakesTheSameSteps(t *testing.T) {
 			t.Errorf("a proof changed at byte %d was accepted", at)
 		}
 	}
+	if _, _, err := step(state, append(append([]byte{}, proof...), 0)); err == nil {
+		t.Error("a proof with a byte too many was accepted")
+	}
+	impossible := append([]byte{}, state...)
+	impossible[8+7] = 1 // x0 = 1
+	if _, _, err := step(impossible, proof); err == nil {
+		t.Error("a state whose register zero is not zero was judged")
+	}
 	if _, _, err := step(state, proof[:len(proof)-1]); err == nil {
 		t.Error("a short proof was accepted")
 	}

@@ -31,6 +31,7 @@ contract ServStep {
         uint64 halt;
         uint64 exit;
         bytes32 root;
+        uint256 records; // proof records the step used; not part of the state
     }
 
     /// One decoded instruction and what it does.
@@ -56,7 +57,10 @@ contract ServStep {
         if (state.length != STATE) revert BadState();
         before = sha256(state);
         Machine memory m = _decode(state);
+        // Only states a machine can be in: x0 is zero and the halt code is known.
+        if (m.x[0] != 0 || m.halt > FAULT_CALL) revert BadState();
         _step(m, proof);
+        if (proof.length != m.records * RECORD) revert BadProof(); // nothing missing, nothing extra
         next = sha256(_encode(m));
     }
 
@@ -120,6 +124,7 @@ contract ServStep {
         uint256 last = (uint256(addr) + size - 1) >> 5;
         bytes32 a = _open(m.root, proof, 1, first);
         bytes32 b = last == first ? a : _open(m.root, proof, 2, last);
+        m.records = last == first ? 2 : 3;
         for (uint256 i = 0; i < size; i++) {
             uint256 at = uint256(addr) + i;
             v |= _byte(at >> 5 == first ? a : b, at & 31) << uint64(8 * i);
@@ -137,7 +142,9 @@ contract ServStep {
             leaf = _setByte(leaf, (uint256(addr) + i) & 31, v >> uint64(8 * i));
         }
         m.root = _rootWith(proof, 1, first, leaf);
+        m.records = 2;
         if (last == first) return;
+        m.records = 3;
         leaf = _open(m.root, proof, 2, last);
         for (; i < size; i++) {
             leaf = _setByte(leaf, (uint256(addr) + i) & 31, v >> uint64(8 * i));
@@ -167,6 +174,7 @@ contract ServStep {
             return;
         }
         bytes32 leaf = _open(m.root, proof, 0, m.pc >> 5);
+        m.records = 1;
         uint256 at = m.pc & 31;
         uint32 ins = uint32(_byte(leaf, at) | (_byte(leaf, at + 1) << 8) | (_byte(leaf, at + 2) << 16) | (_byte(leaf, at + 3) << 24));
         uint64 fault = _run(m, proof, ins);
@@ -248,6 +256,7 @@ contract ServStep {
                 if (d.f7 == 1) (d.result, ok) = _muldiv32(d.f3, d.rs1, d.rs2);
                 else (d.result, ok) = _alu32(d.f3, d.f7, d.rs1, d.rs2, d.rs2 & 0x1f, false);
             } else if (d.opcode == 0x0f) {
+                if (d.f3 != 0) return FAULT_INSTR;
                 d.writes = false; // FENCE: one hart, nothing to order
             } else if (d.opcode == 0x73) {
                 if (ins != 0x73) return FAULT_INSTR;
@@ -259,6 +268,7 @@ contract ServStep {
                 return FAULT_INSTR;
             }
             if (!ok) return FAULT_INSTR;
+            if (d.next % 4 != 0) return FAULT_PC; // a jump to the middle of an instruction
             if (d.writes && d.rd != 0) m.x[d.rd] = d.result;
             m.pc = d.next;
             m.cycles++;

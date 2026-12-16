@@ -92,8 +92,17 @@ across leaves and pages, at and past the end of memory) give the same hash
 in Go and in the contract, and a changed proof is refused. Breaking one
 operation in Go on purpose made the comparison fail.
 
-Not there yet: the game around the judge (stake, who may challenge, time
-limits), the rest of what Linux needs (compressed and atomic instructions,
+`contracts/ServCourt.sol` is the game around the judge. A node posts "the
+machine with hash A has hash B after N steps" with a stake. Anyone may
+challenge with the same stake; the two halve the run on the chain until one
+step is left, and the judge takes it. The wrong side loses its stake to the
+other, and so does a side that stops answering. A claim that wins a dispute
+is not final yet (the challenger may have been a friend who lost on
+purpose): it is final only after a whole window with no challenge. The
+court has no owner and no way to change its rules.
+
+Not there yet: the node that posts and watches claims by itself, who may be
+a node for which app, payment (billing), the rest of what Linux needs (compressed and atomic instructions,
 floating point, privileged mode, devices), a loader for compiled programs,
 and the official RISC-V tests.
 

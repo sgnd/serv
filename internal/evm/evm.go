@@ -124,7 +124,7 @@ func (c *Client) Deploy(ctx context.Context) (chain.Address, error) {
 	if err != nil {
 		return chain.Address{}, fmt.Errorf("embedded bytecode: %w", err)
 	}
-	r, err := c.transact(ctx, nil, code)
+	r, err := c.transact(ctx, nil, code, nil)
 	if err != nil {
 		return chain.Address{}, fmt.Errorf("deploying ServLog: %w", err)
 	}
@@ -138,7 +138,7 @@ func (c *Client) Deploy(ctx context.Context) (chain.Address, error) {
 
 // CreateApp registers app with this account as its owner and first writer.
 func (c *Client) CreateApp(ctx context.Context, app chain.AppID) error {
-	if _, err := c.transact(ctx, &c.contract, append(slices.Clone(selCreate), app[:]...)); err != nil {
+	if _, err := c.transact(ctx, &c.contract, append(slices.Clone(selCreate), app[:]...), nil); err != nil {
 		return fmt.Errorf("creating the app: %w", err)
 	}
 	return nil
@@ -158,7 +158,7 @@ func (c *Client) Append(ctx context.Context, app chain.AppID, _ chain.Address, d
 	call = append(call, word(uint64(len(data)))...)
 	call = append(call, data...)
 	call = append(call, make([]byte, (32-len(data)%32)%32)...)
-	r, err := c.transact(ctx, &c.contract, call)
+	r, err := c.transact(ctx, &c.contract, call, nil)
 	if err != nil {
 		return chain.Entry{}, err
 	}
@@ -305,7 +305,7 @@ type rpcLog struct {
 
 // transact signs a transaction with data to the address to (nil creates a
 // contract), sends it and waits for its receipt.
-func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte) (*receipt, error) {
+func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte, value *big.Int) (*receipt, error) {
 	if c.key == nil {
 		return nil, ErrNoKey
 	}
@@ -315,6 +315,11 @@ func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte) (
 	call := map[string]string{"from": c.from.String(), "data": "0x" + hex.EncodeToString(data)}
 	if to != nil {
 		call["to"] = to.String()
+	}
+	if value == nil {
+		value = new(big.Int)
+	} else {
+		call["value"] = "0x" + value.Text(16)
 	}
 	var nonceHex, gasHex string
 	if err := c.rpc(ctx, &nonceHex, "eth_getTransactionCount", c.from.String(), "pending"); err != nil {
@@ -331,10 +336,11 @@ func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte) (
 	}
 	gas.Mul(gas, big.NewInt(12)).Div(gas, big.NewInt(10)) // margin for state that moves before inclusion
 
-	raw, cost, err := c.price(ctx, nonce, gas, to, data)
+	raw, cost, err := c.price(ctx, nonce, gas, to, data, value)
 	if err != nil {
 		return nil, err
 	}
+	cost.Add(cost, value)
 	// The gas and the price come from the RPC node, which may lie.
 	if c.maxCost != nil && cost.Cmp(c.maxCost) > 0 {
 		return nil, fmt.Errorf("%w: up to %s wei, the limit is %s wei", ErrTooCostly, cost, c.maxCost)
@@ -373,7 +379,7 @@ func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte) (
 // next suggestion from what was paid, and a raise would feed itself.
 // price builds and signs the transaction. cost is the most it can take from
 // the account.
-func (c *Client) price(ctx context.Context, nonce, gas *big.Int, to *chain.Address, data []byte) (raw []byte, cost *big.Int, err error) {
+func (c *Client) price(ctx context.Context, nonce, gas *big.Int, to *chain.Address, data []byte, value *big.Int) (raw []byte, cost *big.Int, err error) {
 	var block struct {
 		BaseFee string `json:"baseFeePerGas"`
 	}
@@ -394,7 +400,7 @@ func (c *Client) price(ctx context.Context, nonce, gas *big.Int, to *chain.Addre
 			return nil, nil, err
 		}
 		// EIP-155: the chain id is signed, so the transaction cannot be replayed elsewhere.
-		fields := [][]byte{rlpInt(nonce), rlpInt(price), rlpInt(gas), rlpBytes(toBytes), rlpBytes(nil), rlpBytes(data)}
+		fields := [][]byte{rlpInt(nonce), rlpInt(price), rlpInt(gas), rlpBytes(toBytes), rlpInt(value), rlpBytes(data)}
 		recovery, r, s := c.sign(rlpList(append(slices.Clone(fields), rlpInt(c.chainID), rlpBytes(nil), rlpBytes(nil))...))
 		v := new(big.Int).Lsh(c.chainID, 1)
 		v.Add(v, big.NewInt(35+recovery))
@@ -413,7 +419,7 @@ func (c *Client) price(ctx context.Context, nonce, gas *big.Int, to *chain.Addre
 	ceiling.Add(ceiling, tip)
 	fields := [][]byte{
 		rlpInt(c.chainID), rlpInt(nonce), rlpInt(tip), rlpInt(ceiling), rlpInt(gas),
-		rlpBytes(toBytes), rlpBytes(nil), rlpBytes(data), rlpList(), // no value, no access list
+		rlpBytes(toBytes), rlpInt(value), rlpBytes(data), rlpList(), // no access list
 	}
 	recovery, r, s := c.sign(append([]byte{2}, rlpList(fields...)...))
 	return append([]byte{2}, rlpList(append(fields, rlpInt(big.NewInt(recovery)), rlpInt(r), rlpInt(s))...)...), new(big.Int).Mul(gas, ceiling), nil
