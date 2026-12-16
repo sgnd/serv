@@ -2,6 +2,7 @@ package cgi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -323,5 +324,47 @@ func TestHeadersThroughANode(t *testing.T) {
 	}
 	if res, err := http.Get(srv.URL + "/me"); err != nil || res.StatusCode != 401 {
 		t.Errorf("without the cookie: %v, %v", res, err)
+	}
+}
+
+// A request cannot say what the node says: who sent it, and when. Not
+// through a node, and not in an entry written by hand.
+func TestARequestCannotPoseAsAnotherSender(t *testing.T) {
+	for name, headers := range map[string]string{
+		"the sender":         "serv-sender: ffffffffffffffffffffffffffffffffffffffff\n",
+		"the time":           "serv-time: 1\n",
+		"a length":           "content-length: 0\n",
+		"pieces":             "transfer-encoding: chunked\n",
+		"the connection":     "connection: keep-alive\n",
+		"a proxy":            "proxy: http://example.org\n",
+		"a name twice":       "cookie: a=b\ncookie: c=d\n",
+		"two hosts":          "accept: x\nhost: a\nhost: b\n",
+		"a name of a hyphen": "-: x\n",
+		"a space at the end": "accept: x \n",
+		"a line end":         "accept: x\r\n",
+	} {
+		if state.ValidRequestHeaders([]byte(headers)) {
+			t.Errorf("%s was let through", name)
+		}
+	}
+	if !state.ValidRequestHeaders([]byte("host: example.org\ncookie: a=b; c=d\nauthorization: Bearer x\n")) || !state.ValidRequestHeaders(nil) {
+		t.Error("ordinary headers were refused")
+	}
+
+	// An entry written by hand with such headers is a bad entry on every node.
+	code := program(t, "counter-server")
+	ctx := context.Background()
+	n := node.New(&chain.Mem{}, chain.AppID{3}, chain.Address{1}, &Runner{})
+	if _, err := n.Deploy(ctx, code); err != nil {
+		t.Fatal(err)
+	}
+	forged := state.EncodeCall([]byte("POST /hit\n"), []byte("serv-sender: ffffffffffffffffffffffffffffffffffffffff\n"))
+	if _, err := n.Write(ctx, forged); !errors.Is(err, state.ErrBadEntry) {
+		t.Errorf("a forged sender: %v", err)
+	}
+	var out []byte
+	n.View(func(m *state.Machine) { out, _ = m.Query([]byte("GET /hits"), nil, 0) })
+	if !strings.Contains(string(out), "0 hits") {
+		t.Errorf("the forged request was run: %q", out)
 	}
 }

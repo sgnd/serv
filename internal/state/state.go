@@ -158,17 +158,41 @@ func EncodeCall(payload, headers []byte) []byte {
 const MaxHeaders = 8 << 10
 
 // ValidHeaders reports whether headers are lines "name: value\n", with a
-// name of lower-case letters, digits and hyphens and a value without
-// control characters. An app is only ever given headers of this form.
+// name of lower-case letters, digits and hyphens that starts with a letter,
+// and a value without control characters and without a space at either end.
 func ValidHeaders(headers []byte) bool {
+	return validHeaders(headers, false)
+}
+
+// ValidRequestHeaders is ValidHeaders for the headers of a request, which
+// anyone who can write the log can write: no name comes twice, and none is
+// a name the node itself gives an app (serv-sender, serv-time), one that
+// says how the request is framed, or one a program would take for a
+// setting (proxy). An app is only ever given headers that pass.
+func ValidRequestHeaders(headers []byte) bool {
+	return validHeaders(headers, true)
+}
+
+func validHeaders(headers []byte, ofRequest bool) bool {
 	if len(headers) > MaxHeaders {
 		return false
 	}
+	seen := map[string]bool{}
 	for len(headers) > 0 {
 		line, rest, found := bytes.Cut(headers, []byte("\n"))
 		name, value, ok := bytes.Cut(line, []byte(": "))
-		if !found || !ok || len(name) == 0 {
+		if !found || !ok || len(name) == 0 || name[0] < 'a' || name[0] > 'z' {
 			return false
+		}
+		if len(value) > 0 && (value[0] == ' ' || value[len(value)-1] == ' ') {
+			return false
+		}
+		if ofRequest {
+			n := string(name)
+			if seen[n] || strings.HasPrefix(n, "serv-") || n == "content-length" || n == "transfer-encoding" || n == "connection" || n == "proxy" {
+				return false
+			}
+			seen[n] = true
 		}
 		for _, c := range name {
 			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
@@ -335,8 +359,8 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		if !r.done() {
 			return Result{}, r.fail()
 		}
-		if !ValidHeaders(headers) {
-			return Result{}, fmt.Errorf("%w: headers are not lines of a name and a value", ErrBadEntry)
+		if !ValidRequestHeaders(headers) {
+			return Result{}, fmt.Errorf("%w: headers are not lines of a name and a value, or name what a request cannot set", ErrBadEntry)
 		}
 		out, err := m.call(Request{Time: e.Time, Sender: e.Sender, Payload: payload, Headers: headers}, true)
 		if err != nil {
@@ -401,8 +425,8 @@ func (m *Machine) HasBlob(sum [32]byte) bool {
 
 // Query asks the app a question. Whatever the app writes is thrown away.
 func (m *Machine) Query(payload, headers []byte, now uint64) ([]byte, error) {
-	if !ValidHeaders(headers) {
-		return nil, fmt.Errorf("%w: headers are not lines of a name and a value", ErrBadEntry)
+	if !ValidRequestHeaders(headers) {
+		return nil, fmt.Errorf("%w: headers are not lines of a name and a value, or name what a request cannot set", ErrBadEntry)
 	}
 	return m.call(Request{Time: now, Payload: payload, Headers: headers}, false)
 }

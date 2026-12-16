@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -91,8 +92,11 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 	if r.server != nil {
 		return r.serve(method, target, headers, body, req, store)
 	}
-	env := []string{"HTTP_HOST=app"} // a request without a Host; one that has it follows and wins
-	for _, h := range headers {
+	var env []string
+	if !slices.ContainsFunc(headers, func(h [2]string) bool { return h[0] == "host" }) {
+		env = append(env, "HTTP_HOST=app") // a program takes the first of two with one name: there must be one
+	}
+	for _, h := range headers { // no name comes twice (state.ValidRequestHeaders)
 		name := "HTTP_" + strings.ToUpper(strings.ReplaceAll(h[0], "-", "_"))
 		if h[0] == "content-type" {
 			name = "CONTENT_TYPE"

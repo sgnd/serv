@@ -106,7 +106,11 @@ func ServeHTTP(handle func(Request) Response) {
 		}
 		out := []byte(strconv.Itoa(r.Status) + "\ncontent-type: " + r.Type + "\n")
 		for _, h := range r.Header {
-			out = append(out, h[0]+": "+h[1]+"\n"...)
+			if h[0] == "" || strings.ContainsFunc(h[0]+h[1], func(c rune) bool { return c < ' ' || c == 0x7f }) {
+				// A line end in a header would be a second header, or the end of them.
+				return []byte("500 text/plain; charset=utf-8\nthe app set a header with a control character\n")
+			}
+			out = append(out, strings.ToLower(h[0])+": "+strings.TrimSpace(h[1])+"\n"...)
 		}
 		return append(append(out, '\n'), r.Body...)
 	})

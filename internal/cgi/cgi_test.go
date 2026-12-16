@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sgnd/serv/internal/rv"
 	"github.com/sgnd/serv/internal/state"
 )
 
@@ -151,16 +150,21 @@ func TestBrokenProgramsFail(t *testing.T) {
 }
 
 // A program that is started for every request finds the headers in its
-// environment, as CGI says.
+// environment, as CGI says, and its own headers are in the answer.
 func TestAProgramSeesHeaders(t *testing.T) {
 	code := guestbook(t)
-	m, err := rv.LoadELF(code, []string{"app"}, nil, nil)
-	if err != nil || m == nil {
-		t.Fatal(err)
-	}
 	r := started(code, 0)
-	out, err := r.Run([32]byte{}, code, state.Request{Time: 5, Payload: []byte("GET /count"), Headers: []byte("host: example.org\ncontent-type: text/plain\ncookie: a=b\n")}, memory{})
-	if err != nil || !strings.HasPrefix(string(out), "200 ") {
-		t.Errorf("with headers: %q, %v", out, err)
+	visit := func(headers string) string {
+		out, err := r.Run([32]byte{}, code, state.Request{Time: 5, Payload: []byte("GET /visit"), Headers: []byte(headers), Query: true}, memory{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if got := visit(""); !strings.Contains(got, "\nset-cookie: seen=1; Path=/\n") || !strings.HasSuffix(got, "\n\nwelcome to app\n") {
+		t.Errorf("the first visit: %q", got)
+	}
+	if got := visit("host: example.org\ncookie: seen=1\n"); !strings.HasSuffix(got, "\nwelcome back to example.org, seen 1\n") {
+		t.Errorf("the second visit: %q", got)
 	}
 }

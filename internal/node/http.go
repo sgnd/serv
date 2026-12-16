@@ -198,12 +198,15 @@ func jsonAnswer(w http.ResponseWriter, v []byte) {
 
 func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.RequestURI()
-	headers, ok := requestHeaders(r)
-	if !ok {
+	headers, fits := requestHeaders(r)
+	tooLarge := func() {
 		http.Error(w, "the headers of the request are larger than "+strconv.Itoa(state.MaxHeaders)+" bytes", http.StatusRequestHeaderFieldsTooLarge)
-		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if !fits {
+			tooLarge()
+			return
+		}
 		n.write(w, r, func(body []byte) []byte {
 			payload := append([]byte(r.Method+" "+target+"\n"), body...)
 			if len(payload) > state.MaxValue {
@@ -230,9 +233,13 @@ func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		out, err = m.Query([]byte(http.MethodGet+" "+target+"\n"), headers, uint64(time.Now().Unix()))
+		if fits { // a file of the site is served whatever the headers; only the app is given them
+			out, err = m.Query([]byte(http.MethodGet+" "+target+"\n"), headers, uint64(time.Now().Unix()))
+		}
 	})
 	switch {
+	case !found && !fits:
+		tooLarge()
 	case found:
 		w.Header().Set("Content-Type", ctype)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -275,8 +282,10 @@ func requestHeaders(r *http.Request) ([]byte, bool) {
 }
 
 // notFromApp are headers an app cannot set: they describe the connection,
-// which is the node's.
+// which is the node's, or they bind the browser for the whole address of
+// the node and for longer than this answer.
 var notFromApp = map[string]bool{
+	"alt-svc": true, "clear-site-data": true, "service-worker-allowed": true, "strict-transport-security": true,
 	"connection": true, "content-length": true, "date": true, "keep-alive": true, "proxy-authenticate": true,
 	"proxy-authorization": true, "te": true, "trailer": true, "transfer-encoding": true, "upgrade": true,
 	"x-content-type-options": true,
@@ -302,12 +311,18 @@ func appAnswer(w http.ResponseWriter, out []byte) {
 		if bytes.HasPrefix(body, []byte("\n")) { // no header lines at all
 			lines, rest, found = nil, body[1:], true
 		}
-		if !found || !state.ValidHeaders(append(bytes.Clone(lines), '\n')) && len(lines) > 0 {
-			http.Error(w, "the app's answer has header lines the node cannot pass on", http.StatusBadGateway)
-			return
+		if !found || len(lines) > 0 && !state.ValidHeaders(append(bytes.Clone(lines), '\n')) {
+			break // not the full form after all: bytes that happen to start with a number are sent as they are
 		}
 		for line := range bytes.SplitSeq(lines, []byte("\n")) {
-			if name, value, ok := strings.Cut(string(line), ": "); ok && !notFromApp[name] {
+			name, value, ok := strings.Cut(string(line), ": ")
+			switch {
+			case !ok || notFromApp[name]:
+			case name == "content-type":
+				w.Header().Set(name, value) // one, the last
+			case name == "set-cookie" && strings.Contains(strings.ToLower(value), "domain="):
+				// a cookie for other addresses than this one is not the app's to set
+			default:
 				w.Header().Add(name, value)
 			}
 		}

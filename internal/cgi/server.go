@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -90,14 +91,17 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 	m.Files = files{store}
 	lost := m.FilesLost
 	var text bytes.Buffer
-	fmt.Fprintf(&text, "%s %s HTTP/1.0\r\n", method, target)
-	if len(headers) == 0 || headers[0][0] != "host" {
+	// What the node says comes first, and a request cannot say it again:
+	// state.ValidRequestHeaders lets no "serv-" name, no length and no
+	// second name through, and no line end.
+	fmt.Fprintf(&text, "%s %s HTTP/1.0\r\nContent-Length: %d\r\nServ-Time: %d\r\nServ-Sender: %x\r\n", method, target, len(body), req.Time, req.Sender[:])
+	if !slices.ContainsFunc(headers, func(h [2]string) bool { return h[0] == "host" }) {
 		text.WriteString("Host: app\r\n")
 	}
-	for _, h := range headers { // of the form of state.ValidHeaders: no line ends in them
+	for _, h := range headers {
 		text.WriteString(h[0] + ": " + h[1] + "\r\n")
 	}
-	fmt.Fprintf(&text, "Content-Length: %d\r\nServ-Time: %d\r\nServ-Sender: %x\r\n\r\n", len(body), req.Time, req.Sender[:])
+	text.WriteString("\r\n")
 	text.Write(body)
 	if !m.Deliver(text.Bytes(), req.Time) {
 		return nil, errors.New("the request is too large for the program")

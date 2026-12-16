@@ -26,6 +26,14 @@ func main() {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write(read()) //nolint:errcheck // the answer is on its way or not
 	})
+	mux.HandleFunc("GET /visit", func(w http.ResponseWriter, r *http.Request) { // knows a visitor by a cookie
+		if c, err := r.Cookie("seen"); err == nil {
+			fmt.Fprintf(w, "welcome back to %s, seen %s\n", r.Host, c.Value)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "seen", Value: "1", Path: "/"})
+		fmt.Fprintf(w, "welcome to %s\n", r.Host)
+	})
 	mux.HandleFunc("GET /count", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, bytes.Count(read(), []byte("\n")))
 	})

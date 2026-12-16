@@ -45,7 +45,7 @@ State: v0.11.0, checked on a local chain only.
 |---|---|---|
 | Static site | works | Files as blobs in the log, served by any node |
 | Two nodes with different accounts on one chain agree; an account that is not a writer is refused | works | |
-| Dynamic site (HTTP requests to an app) | works | The app is given these headers of the request: `Host`, `Accept`, `Authorization`, `Content-Type`, `Cookie`, `If-None-Match`, `Origin`, `X-CSRF-Token`, `X-Requested-With`. Its own headers reach the client (a cookie, a redirect), except those of the connection. **A request that changes something is written to the log with its body and these headers, for everyone to read and for good**: a password, a session cookie or a token sent with a `POST` is public until private data is there |
+| Dynamic site (HTTP requests to an app) | works | The app is given these headers of the request: `Host`, `Accept`, `Authorization`, `Content-Type`, `Cookie`, `If-None-Match`, `Origin`, `X-CSRF-Token`, `X-Requested-With`. Its own headers reach the client (a cookie, a redirect), except those of the connection and those that bind the browser for the whole address of the node (`Strict-Transport-Security`, `Alt-Svc`, `Clear-Site-Data`, a cookie with `Domain=`). A log written before v0.11 cannot be read by this version: a call has one more field. **A request that changes something is written to the log with its body and these headers, for everyone to read and for good**: a password, a session cookie or a token sent with a `POST` is public until private data is there |
 | `serv.yaml` with several apps, `serv up` | works | |
 | `docker-compose.yml` | not yet | |
 | Custom domain, TLS | not yet | |
