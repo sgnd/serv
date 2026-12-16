@@ -30,6 +30,7 @@ import (
 //	GET  /_serv/cache/{key}    PUT /_serv/cache/{key}?ttl=<seconds>
 //	GET  /_serv/queue/{name}   POST /_serv/queue/{name}  POST /_serv/queue/{name}/pop
 //	POST /_serv/blob           GET /_serv/blob/{sha256 hex}
+//	/_serv/s3/{bucket}/{key}   the S3 API (see s3.go)
 //	POST /_serv/deploy         the app's code (WebAssembly); answers with its hash
 //
 // The handler has no sign-in: whoever reaches it writes with the node's
@@ -134,6 +135,8 @@ func (n *Node) Handler() http.Handler {
 		_, _ = io.WriteString(w, hex.EncodeToString(sum[:]))
 	})
 	mux.HandleFunc("/_serv/", http.NotFound)
+	mux.HandleFunc(strings.TrimSuffix(s3Root, "/"), n.serveS3) // the list of buckets, without the slash
+	mux.HandleFunc(s3Root, n.serveS3)
 	mux.HandleFunc("/", n.serveApp)
 	return Guard(mux)
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/sgnd/serv/internal/chain"
@@ -79,6 +80,9 @@ func (n *Node) DeploySite(ctx context.Context, files map[string]File) (int, erro
 		return err
 	}
 	for _, path := range slices.Sorted(maps.Keys(files)) {
+		if strings.HasPrefix(path, ObjectPrefix) {
+			return written, fmt.Errorf("a site cannot have files under %q: that is where objects are", ObjectPrefix)
+		}
 		f := files[path]
 		var parts [][32]byte
 		for chunk := range slices.Chunk(f.Data, state.MaxValue) {
@@ -105,6 +109,9 @@ func (n *Node) DeploySite(ctx context.Context, files map[string]File) (int, erro
 	var old []string
 	n.View(func(m *state.Machine) { old = m.SitePaths() })
 	for _, path := range old {
+		if strings.HasPrefix(path, ObjectPrefix) {
+			continue // an object of the S3 API, not a file of the site
+		}
 		if _, keep := files[path]; !keep {
 			if err := write(state.EncodeSiteDel(path)); err != nil {
 				return written, fmt.Errorf("removing %s: %w", path, err)

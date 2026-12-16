@@ -4,7 +4,7 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.7.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**State: v0.8.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
 
 What runs on serv today, and what does not yet: [docs/compatibility.md](docs/compatibility.md).
 

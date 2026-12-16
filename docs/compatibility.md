@@ -8,7 +8,7 @@ The aim: people move from an ordinary server without rewriting. So serv is
 to speak what popular tools already speak (the S3 API, the Redis protocol,
 the Postgres protocol, container images), not only an API of its own.
 
-State: v0.7.0, checked on a local chain only.
+State: v0.8.0, checked on a local chain only.
 
 ## Apps
 
@@ -37,7 +37,7 @@ State: v0.7.0, checked on a local chain only.
 | Queue | works | serv's own HTTP API |
 | Kafka, RabbitMQ, NATS, SQS | not yet | |
 | Object storage (blobs) | works | serv's own HTTP API |
-| S3 API | not yet | |
+| S3 API | works, in part | At `/_serv/s3` of a node (path style). Tried with the `aws` command (2.39): make a bucket, copy up and down, list, remove. Objects up to 16 MiB. Not yet: multipart uploads (larger files), copies, versions, access keys and private objects, times of change |
 
 ## Web and deploy
 
@@ -62,6 +62,6 @@ State: v0.7.0, checked on a local chain only.
 
 ## Order of work
 
-By how many people each one unblocks: a program that stays running; the S3
-API; the Redis protocol; the Postgres protocol; a file tree from a
+By how many people each one unblocks: a program that stays running; the
+Redis protocol; the Postgres protocol; a file tree from a
 container image; Python and Node.js; `docker-compose.yml`.
