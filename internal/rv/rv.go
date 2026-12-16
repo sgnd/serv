@@ -77,6 +77,13 @@ type Machine struct {
 	skipped  uint64   // nanoseconds the clock jumped while every thread slept
 	resched  bool     // the running thread gives up its turn after this step
 	reserved uint64   // address of the last load-reserved plus one, or 0
+	// Files is where a program in Linux mode keeps its files; nil is no files.
+	Files Files
+	// FilesLost counts files whose content could not be kept.
+	FilesLost uint64
+	files     []*openFile // the files the program has open
+	errors    []byte      // what the program wrote to standard error
+
 	// OnUnknownCall, when set, is told of system calls the machine does not
 	// know. It is for finding out what a program needs; it must not change
 	// the machine.
@@ -259,7 +266,7 @@ func (m *Machine) Hash() [32]byte {
 				state = binary.BigEndian.AppendUint64(state, v)
 			}
 		}
-		state = append(state, "linux"...)
+		state = append(m.hashFiles(state), "linux"...)
 	}
 	return sha256.Sum256(state)
 }
@@ -314,6 +321,14 @@ func (m *Machine) Witness() (state, proof []byte) {
 }
 
 // Run steps the machine until it halts or has taken limit more steps.
+// RunUntil runs until the machine halts or has taken this many steps in
+// all. In Linux mode the bytes a system call moves count as steps too.
+func (m *Machine) RunUntil(steps uint64) {
+	for m.Halt == Running && m.Cycles < steps {
+		m.Step()
+	}
+}
+
 func (m *Machine) Run(limit uint64) {
 	for ; limit > 0 && m.Halt == Running; limit-- {
 		m.Step()

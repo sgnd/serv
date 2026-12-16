@@ -130,7 +130,7 @@ func TestLoadELFRefusesSizesThatLie(t *testing.T) {
 	for name, at := range map[string]int{"file size": load + 32, "memory size": load + 40} {
 		bad := append([]byte(nil), program...)
 		binary.LittleEndian.PutUint64(bad[at:], 1<<50)
-		if _, err := LoadELF(bad, nil, nil); err == nil {
+		if _, err := LoadELF(bad, nil, nil, nil); err == nil {
 			t.Errorf("a huge %s: loaded", name)
 		}
 	}

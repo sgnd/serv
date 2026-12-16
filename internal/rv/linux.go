@@ -1,10 +1,10 @@
 package rv
 
 import (
-	"bytes"
-	"debug/elf"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // Linux mode: the machine answers the Linux system calls of one program
@@ -13,7 +13,7 @@ import (
 // steps, never by time. The clock counts the machine's own steps and jumps
 // ahead when every thread sleeps. There are no files and no network. What the program reads from
 // standard input is the input of the run; what it writes to standard output
-// or standard error is the output.
+// is the output.
 //
 // The judge on the chain (contracts/ServStep.sol) does not know this mode
 // yet: a run in Linux mode cannot be disputed, and the court refuses it.
@@ -26,12 +26,13 @@ const (
 	mmapBase   = 0x8000_0000 // memory the program asks for, upward
 	mmapEnd    = 0xffff_0000
 
-	kMmapNext  = kernelBase      // next free address for mmap
-	kInputRead = kernelBase + 8  // bytes of input already read
-	kInputSize = kernelBase + 16 // bytes of input
-	kOutputLen = kernelBase + 24 // bytes of output written
-	kEventSet  = kernelBase + 32 // 1 when the event file has been written to
-	kEventData = kernelBase + 40 // what the program wants back with that event
+	kMmapNext    = kernelBase      // next free address for mmap
+	kInputRead   = kernelBase + 8  // bytes of input already read
+	kInputSize   = kernelBase + 16 // bytes of input
+	kOutputLen   = kernelBase + 24 // bytes of output written
+	kEventSet    = kernelBase + 32 // 1 when the event file has been written to
+	kEventData   = kernelBase + 40 // what the program wants back with that event
+	kRandomCount = kernelBase + 48 // blocks of "random" bytes handed out
 
 	// The two files a program can make: a poller and an event file. A Go
 	// program makes them to wake its own sleeping threads.
@@ -52,35 +53,48 @@ const (
 )
 
 // LoadELF starts a statically linked Linux program for RISC-V (64 bit) in
-// Linux mode, with these arguments and this input.
-func LoadELF(program []byte, args []string, input []byte) (*Machine, error) {
-	f, err := elf.NewFile(bytes.NewReader(program))
-	if err != nil {
-		return nil, fmt.Errorf("not a program the machine can load: %w", err)
-	}
-	if f.Class != elf.ELFCLASS64 || f.Machine != elf.EM_RISCV || f.Type != elf.ET_EXEC {
+// Linux mode, with these arguments, this environment and this input.
+func LoadELF(program []byte, args, env []string, input []byte) (*Machine, error) {
+	// The file is read here, field by field, so that every node accepts
+	// and refuses the same files whatever it was built with.
+	const (
+		headerSize  = 64
+		segmentSize = 56
+		typeExec    = 2
+		riscv       = 243
+		load        = 1
+		dynamic     = 2
+		interpreter = 3
+		maxSegments = 64
+	)
+	le := binary.LittleEndian
+	if len(program) < headerSize || string(program[:4]) != "\x7fELF" || program[4] != 2 || program[5] != 1 ||
+		le.Uint16(program[16:]) != typeExec || le.Uint16(program[18:]) != riscv {
 		return nil, errors.New("the program must be a statically linked executable for 64-bit RISC-V")
 	}
 	if len(input) > MaxIO {
 		return nil, fmt.Errorf("input above %d bytes", MaxIO)
 	}
-	m := &Machine{Linux: true, PC: f.Entry}
-	for _, p := range f.Progs {
-		switch p.Type {
-		case elf.PT_INTERP, elf.PT_DYNAMIC:
+	size := uint64(len(program))
+	offset, count := le.Uint64(program[32:]), uint64(le.Uint16(program[56:]))
+	if le.Uint16(program[54:]) != segmentSize || count > maxSegments || offset > size || count*segmentSize > size-offset {
+		return nil, errors.New("the program's list of segments is broken")
+	}
+	m := &Machine{Linux: true, PC: le.Uint64(program[24:])}
+	for i := range count {
+		seg := program[offset+i*segmentSize:]
+		from, vaddr, filesz, memsz := le.Uint64(seg[8:]), le.Uint64(seg[16:]), le.Uint64(seg[32:]), le.Uint64(seg[40:])
+		switch le.Uint32(seg) {
+		case interpreter, dynamic:
 			return nil, errors.New("the program must be statically linked")
-		case elf.PT_LOAD:
-			if p.Filesz > p.Memsz || p.Filesz > uint64(len(program)) {
+		case load:
+			if filesz > memsz || from > size || filesz > size-from {
 				return nil, errors.New("the program names more bytes than it has")
 			}
-			if p.Vaddr >= OutputBase || p.Memsz > OutputBase-p.Vaddr {
+			if vaddr >= OutputBase || memsz > OutputBase-vaddr {
 				return nil, errors.New("the program does not fit below the output area")
 			}
-			data := make([]byte, p.Filesz)
-			if _, err := p.ReadAt(data, 0); err != nil {
-				return nil, fmt.Errorf("reading the program: %w", err)
-			}
-			m.Load(p.Vaddr, data) // fits: checked above
+			m.Load(vaddr, program[from:from+filesz]) // fits: checked above
 		}
 	}
 	m.Load(InputBase, input) // fits: checked above
@@ -94,7 +108,7 @@ func LoadELF(program []byte, args []string, input []byte) (*Machine, error) {
 	}
 	// GODEBUG: a Go program must not assume that memory it gave back reads
 	// as zero, because the machine never takes memory away.
-	env := []string{"GODEBUG=madvdontneed=0,asyncpreemptoff=1"}
+	env = append(slices.Clone(env), "GODEBUG=madvdontneed=0,asyncpreemptoff=1")
 	at := uint64(stackTop)
 	push := func(s string) uint64 {
 		at -= uint64(len(s) + 1)
@@ -143,8 +157,14 @@ func inMemory(addr, n uint64) bool {
 func (m *Machine) syscall() bool {
 	a0, a1, a2 := m.X[10], m.X[11], m.X[12]
 	fail := func(errno uint64) uint64 { return -errno }
+	if ret, handled := m.fileCall(); handled {
+		m.X[10] = ret
+		return true
+	}
 	var ret uint64
 	switch m.X[17] {
+	case 278: // getrandom(buffer, length, flags)
+		ret = m.random(a0, a1)
 	case 93: // exit: this thread ends; the program ends with its last thread
 		t := &m.threads[m.current]
 		t.dead = true
@@ -162,6 +182,7 @@ func (m *Machine) syscall() bool {
 		}
 		fallthrough
 	case 94: // exit_group
+		m.flushAll()
 		m.Halt, m.Exit = Exited, a0&0xff
 		m.Cycles++
 		return false
@@ -176,6 +197,13 @@ func (m *Machine) syscall() bool {
 			ret = fail(eBADF)
 		case !inMemory(a1, a2):
 			ret = fail(eINVAL)
+		case a0 == 2: // standard error: kept apart, and cut off when it is full
+			for i := range min(a2, MaxIO-min(uint64(len(m.errors)), MaxIO)) {
+				b, _ := m.read(a1+i, 1) // in range: checked above
+				m.errors = append(m.errors, byte(b))
+			}
+			m.charge(a2)
+			ret = a2
 		case done > MaxIO || a2 > MaxIO-done: // the program can write over the machine's notes: trust none
 			ret = fail(eNOMEM)
 		default:
@@ -184,6 +212,7 @@ func (m *Machine) syscall() bool {
 				m.write(OutputBase+done+i, 1, b)
 			}
 			m.write(kOutputLen, 8, done+a2)
+			m.charge(a2)
 			ret = a2
 		}
 	case 63: // read(fd, buffer, length): standard input is the input
@@ -205,6 +234,7 @@ func (m *Machine) syscall() bool {
 				m.write(a1+i, 1, b)
 			}
 			m.write(kInputRead, 8, done+n)
+			m.charge(n)
 			ret = n
 		}
 	case 222: // mmap(address, length, protection, flags, fd, offset)
@@ -307,13 +337,18 @@ func (m *Machine) syscall() bool {
 		ret = uint64(m.current) + 1
 	case 178: // gettid
 		ret = uint64(m.current) + 1
+	case 57: // close
+		if a0 >= firstFile {
+			ret = fail(eBADF)
+		}
+	case 46, 62, 82: // ftruncate, lseek, fsync of what is not an open file
+		ret = fail(eBADF)
 	case 25, // fcntl: the three standard files are open and blocking
-		57,            // close
 		115,           // clock_nanosleep
 		129, 130, 131, // kill, tkill, tgkill
 		132, 134, 135, // sigaltstack, rt_sigaction, rt_sigprocmask
 		226, 233: // mprotect, madvise
-	case 56, 78, 79, 80: // openat, readlinkat, newfstatat, fstat: there are no files
+	case 78, 80: // readlinkat, and fstat of a standard file: not there
 		ret = fail(eNOENT)
 	case 167, 258, 261: // prctl, riscv_hwprobe, prlimit64: not there, and programs cope
 		ret = fail(eNOSYS)
@@ -327,7 +362,10 @@ func (m *Machine) syscall() bool {
 	return true
 }
 
-// LinuxOutput is what a program in Linux mode wrote so far.
+// LinuxErrors is what a program in Linux mode wrote to standard error.
+func (m *Machine) LinuxErrors() []byte { return slices.Clone(m.errors) }
+
+// LinuxOutput is what a program in Linux mode wrote to standard output so far.
 func (m *Machine) LinuxOutput() []byte {
 	n := min(m.kernel(kOutputLen), MaxIO)
 	out := make([]byte, n)
@@ -547,3 +585,10 @@ func (m *Machine) drop(addr, length uint64) {
 		}
 	}
 }
+
+// bytesAStep is how many bytes a system call may move for the price of one
+// step. Moving more costs more steps, so the step limit of a run also
+// limits the work of its system calls.
+const bytesAStep = 16
+
+func (m *Machine) charge(moved uint64) { m.Cycles += moved / bytesAStep }

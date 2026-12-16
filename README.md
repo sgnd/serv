@@ -4,7 +4,9 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.5.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**State: v0.6.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+
+What runs on serv today, and what does not yet: [docs/compatibility.md](docs/compatibility.md).
 
 ## Try it
 
@@ -188,9 +190,32 @@ JSON, floating point and the garbage collector prints the same in the
 machine as on a real computer, and two runs are the same machine at every
 point compared.
 
-Not there yet for Linux programs: files, the network, programs that are not
-statically linked, vector instructions, and a float rounding mode other
-than the default. A system call the machine does not know answers "not
+### An ordinary web program as an app
+
+An app can be an ordinary Linux program that knows nothing about serv. The
+node starts it once for every request, the way a web server starts a CGI
+program: the request is in the environment and on standard input, the
+answer goes to standard output. The files the program reads and writes are
+the app's data, so they live on the chain.
+
+```sh
+cd examples/guestbook-linux    # a net/http handler that appends to a file
+serv up                        # builds it for Linux on RISC-V, deploys, serves
+curl -X POST -d 'hello' http://127.0.0.1:7379/sign
+curl http://127.0.0.1:7379/list
+```
+
+In Go, `cgi.Serve(handler)` from the standard library is all it takes. The
+block time and the sender of a request are in `SERV_TIME` and `SERV_SENDER`.
+A request may take 50 million steps (about five seconds; bytes read and written count too). A program that fails or runs longer
+changes nothing.
+
+Not there yet for Linux programs: a program that stays running between
+requests, the network, folders that can be listed, files above 1 MiB,
+programs that are not statically linked, vector instructions, and a float
+rounding mode other than the default. Random bytes a program asks for are
+the same in every run (every node must be able to repeat it): a program
+must not make secrets from them. A system call the machine does not know answers "not
 there". About 10 million steps a second: far slower than a real processor.
 
 A node answers for its results on the chain. It posts the hash of the

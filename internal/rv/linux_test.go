@@ -39,7 +39,7 @@ const guestLimit = 2_000_000_000
 
 func runGuest(t *testing.T, program []byte, args []string, input string) *Machine {
 	t.Helper()
-	m, err := LoadELF(program, args, []byte(input))
+	m, err := LoadELF(program, args, nil, []byte(input))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestLinuxProgramExitCode(t *testing.T) {
 func TestLinuxRunsAreTheSameEveryTime(t *testing.T) {
 	program := linuxGuest(t)
 	start := func(input string) *Machine {
-		m, err := LoadELF(program, []string{"guest"}, []byte(input))
+		m, err := LoadELF(program, []string{"guest"}, nil, []byte(input))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,11 +122,11 @@ func TestLoadELFRefusesWhatItCannotRun(t *testing.T) {
 		"empty":                nil,
 		"for another computer": self,
 	} {
-		if _, err := LoadELF(program, nil, nil); err == nil {
+		if _, err := LoadELF(program, nil, nil, nil); err == nil {
 			t.Errorf("%s: loaded", name)
 		}
 	}
-	if _, err := LoadELF(linuxGuest(t), nil, make([]byte, MaxIO+1)); err == nil {
+	if _, err := LoadELF(linuxGuest(t), nil, nil, make([]byte, MaxIO+1)); err == nil {
 		t.Error("input above the limit: loaded")
 	}
 }

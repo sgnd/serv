@@ -30,7 +30,7 @@ What this gives:
 - **History cannot be rewritten.** A node checks every entry against the head hash in the contract.
 - **A failed request changes nothing**, on every node alike.
 
-## What works today (v0.5.0)
+## What works today (v0.6.0)
 
 Checked on a local EVM chain (anvil), with and without a base fee:
 
@@ -121,21 +121,35 @@ and leaves nothing a node could answer differently:
 
 | A program asks for | The machine gives |
 |---|---|
-| Input and output | Standard input is the input of the run; standard output and error are its output |
+| Input and output | Standard input is the input of the run; standard output is its output; standard error is kept apart |
+| Files | Whoever runs the machine decides what is behind them. A node puts the app's stored data there, so a file lives on the chain. A program works on its own copy until it closes the file or exits |
 | Memory | Addresses handed out upward from a fixed base |
 | Threads | Each thread has its own registers; they take turns after a fixed number of steps, or when one sleeps |
 | Waiting and waking (futex, poll, event file) | Kept by the machine; no real time involved |
 | The clock | One nanosecond a step; when every thread sleeps it jumps to the first alarm |
-| Random bytes at start | The same 16 bytes in every run |
-| Files, network, anything else | "not there", the same answer on every node |
+| Random bytes | The same bytes in every run: not for secrets |
+| Network, anything else | "not there", the same answer on every node |
 
 Linux mode adds to the instruction set what compiled programs use: the
 short (compressed) instructions, atomics, and floating point with one
 canonical NaN and the default rounding only. The hash of a machine in Linux
 mode covers the float registers, every thread and the clock.
 
+`internal/cgi` makes such a program an app of a node: one run for every
+request, in the form of CGI (RFC 3875), with the app's stored values as the
+program's files. An ordinary `net/http` handler in Go is an app without a
+line about serv in it. The run of a write is part of applying the log, so
+every node that replays the log runs it again and reaches the same data.
+
+Known limits of files: a program works on its own copy of a file, so two
+open copies of one file do not see each other and the last one closed
+wins; a folder cannot be listed; a file is at most 1 MiB. A request may
+take 50 million steps, and bytes moved by system calls count as steps. A
+read-only request still holds the node's lock while it runs.
+
 Not there yet: the judge on the chain does not know Linux mode (a result of
-a Linux program cannot be disputed), files and network for programs, the
+a Linux program cannot be disputed), a program that stays running between
+requests, the network for programs, the
 official RISC-V tests, a claim bound to an app's log (today the two sides
 are given the same program by hand), who may be a node for which app, and
 payment.
@@ -148,7 +162,7 @@ payment.
 | Dynamic site | An app answers HTTP requests | done, without headers and cookies |
 | Deploy like a compose file | One file names the app, its code and its site; `serv up` writes it to the chain | done: `serv.yaml` with several apps. Services of other kinds (SQL, containers) cannot be named in it yet |
 | Database (SQL) | SQLite inside the state machine | planned |
-| Any container, any Linux software | serv's own RISC-V machine answers Linux system calls itself, so an unchanged program runs the same on every node. Slower than a normal server | started: statically linked programs with threads run (`serv run`). Not yet: files, network, a whole container image, disputes on the chain |
+| Any container, any Linux software | serv's own RISC-V machine answers Linux system calls itself, so an unchanged program runs the same on every node. Slower than a normal server | started: a statically linked program with threads and files is an app of a node, one run a request (`examples/guestbook-linux`). Not yet: a program that stays running, network, a whole container image, disputes on the chain |
 | A cluster nobody owns | Node operators register and are paid on the chain; a client finds nodes through the chain and checks their answers against state roots | planned, large |
 
 ## Limits, said plainly

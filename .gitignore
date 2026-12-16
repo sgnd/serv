@@ -3,3 +3,4 @@
 *.wasm
 out/
 cache/
+/examples/guestbook-linux/guestbook

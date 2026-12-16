@@ -364,6 +364,17 @@ func (m *Machine) AppHash() ([32]byte, bool) {
 	return [32]byte(h), true
 }
 
+// run runs the app's code. Code that makes the runner panic is a failed
+// call like any other: it must not take the node down.
+func run(r Runner, hash [32]byte, code []byte, req Request, store Store) (out []byte, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			out, err = nil, errors.New("the app's code broke the runner")
+		}
+	}()
+	return r.Run(hash, code, req, store)
+}
+
 // call runs the app. Its writes are kept only when commit is set and the app
 // did not fail, so a failed call leaves the state untouched on every node.
 func (m *Machine) call(req Request, commit bool) ([]byte, error) {
@@ -375,7 +386,7 @@ func (m *Machine) call(req Request, commit bool) ([]byte, error) {
 		return nil, fmt.Errorf("%w: this machine has no runner", ErrAppFailed)
 	}
 	tx := &overlay{m: m, writes: make(map[string][]byte)}
-	out, err := m.Runner.Run(hash, m.data[pApp+"code"], req, tx)
+	out, err := run(m.Runner, hash, m.data[pApp+"code"], req, tx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrAppFailed, err)
 	}

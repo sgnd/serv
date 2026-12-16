@@ -1,0 +1,66 @@
+# What runs on serv
+
+This is the one list of what serv supports. Other documents link here and
+do not repeat it. A row says "works" only when a test in this repository
+runs it; "not yet" means exactly that.
+
+The aim: people move from an ordinary server without rewriting. So serv is
+to speak what popular tools already speak (the S3 API, the Redis protocol,
+the Postgres protocol, container images), not only an API of its own.
+
+State: v0.6.0, checked on a local chain only.
+
+## Apps
+
+| What | State | Notes |
+|---|---|---|
+| Go program (`net/http`, standard library) | works | Built for Linux on RISC-V, statically linked. One run a request (CGI). `examples/guestbook-linux` |
+| Go program compiled to WebAssembly with the serv SDK | works | `examples/guestbook` |
+| Rust, C, C++, Zig (statically linked) | not yet | Expected to need little: not tried, no test |
+| Python, Node.js, PHP, Ruby, Java, .NET | not yet | Need the interpreter and its files in the machine: a file tree from an image, and more system calls |
+| A program that stays running (a server, WebSocket, background worker) | not yet | Today every request starts the program anew |
+| Container image (Dockerfile, OCI image) | not yet | |
+| Outgoing network calls from an app | not yet | Every node must see the same answer: needs a design |
+
+## Data services
+
+| What | State | Notes |
+|---|---|---|
+| Files of a program | works | Stored as the app's data on the chain. Up to 1 MiB a file; folders cannot be listed |
+| Key-value | works | serv's own HTTP API and SDK |
+| SQL: SQLite | works | Through serv's HTTP API. Not from inside an app yet |
+| PostgreSQL (protocol and dialect) | not yet | |
+| MySQL / MariaDB | not yet | |
+| MongoDB | not yet | |
+| Cache with expiry | works | serv's own HTTP API |
+| Redis / Valkey protocol | not yet | |
+| Queue | works | serv's own HTTP API |
+| Kafka, RabbitMQ, NATS, SQS | not yet | |
+| Object storage (blobs) | works | serv's own HTTP API |
+| S3 API | not yet | |
+
+## Web and deploy
+
+| What | State | Notes |
+|---|---|---|
+| Static site | works | |
+| Dynamic site (HTTP requests to an app) | works | Request headers and cookies do not reach the app yet |
+| `serv.yaml` with several apps, `serv up` | works | |
+| `docker-compose.yml` | not yet | |
+| Custom domain, TLS | not yet | |
+
+## Trust
+
+| What | State | Notes |
+|---|---|---|
+| A wrong result of bare machine code is proven wrong on the chain | works | Local chain |
+| The same for a Linux program | not yet | The judge on the chain does not know Linux mode |
+| A network of nodes with stakes, rent | not yet | |
+| Private data | not yet | |
+| A public test network | not yet | |
+
+## Order of work
+
+By how many people each one unblocks: a program that stays running; the S3
+API; the Redis protocol; the Postgres protocol; a file tree from a
+container image; Python and Node.js; `docker-compose.yml`.

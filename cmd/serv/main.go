@@ -29,14 +29,16 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/sgnd/serv/internal/cgi"
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/evm"
 	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/onchain"
+	"github.com/sgnd/serv/internal/state"
 	"github.com/sgnd/serv/internal/wasm"
 )
 
-const version = "0.5.0"
+const version = "0.6.0"
 
 const usage = `serv runs apps and their services on a blockchain.
 
@@ -139,7 +141,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
-	n := node.New(&chain.Mem{}, appID(*app), chain.Address{}, rt)
+	n := node.New(&chain.Mem{}, appID(*app), chain.Address{}, runner(rt))
 	return serve(ctx, n, *addr, 0, stdout, fmt.Sprintf("app %q, chain in memory (lost on exit)", *app))
 }
 
@@ -165,7 +167,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
-	n, banner, err := openApp(ctx, client, *app, rt, stdout)
+	n, banner, err := openApp(ctx, client, *app, runner(rt), stdout)
 	if err != nil {
 		return err
 	}
@@ -199,9 +201,15 @@ func dialEVM(ctx context.Context, rpc, contractHex string, needLog bool, stdout 
 	return client, nil
 }
 
+// runner runs the code of an app: a Linux program in serv's own machine,
+// anything else as WebAssembly.
+func runner(rt *wasm.Runtime) state.Runner {
+	return cgi.Either{Program: cgi.Runner{}, Other: rt}
+}
+
 // openApp returns a node for app on the client's chain, in sync with it. An
 // app nobody created yet is created with the client's account as its owner.
-func openApp(ctx context.Context, client *evm.Client, app string, rt *wasm.Runtime, stdout io.Writer) (*node.Node, string, error) {
+func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runner, stdout io.Writer) (*node.Node, string, error) {
 	id := appID(app)
 	owner, err := client.Owner(ctx, id)
 	if err != nil {
@@ -328,8 +336,8 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		var n *node.Node
 		banner := fmt.Sprintf("app %q, chain in memory (lost on exit)", name)
 		if client == nil {
-			n = node.New(&chain.Mem{}, appID(name), chain.Address{}, rt)
-		} else if n, banner, err = openApp(ctx, client, name, rt, stdout); err != nil {
+			n = node.New(&chain.Mem{}, appID(name), chain.Address{}, runner(rt))
+		} else if n, banner, err = openApp(ctx, client, name, runner(rt), stdout); err != nil {
 			return err
 		}
 		if app.Code != "" {
