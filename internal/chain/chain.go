@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sync"
@@ -131,3 +132,6 @@ func copyEntry(e Entry) Entry {
 	e.Data = append([]byte(nil), e.Data...)
 	return e
 }
+
+// String is the address as 0x and 40 hex characters.
+func (a Address) String() string { return "0x" + hex.EncodeToString(a[:]) }

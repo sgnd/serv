@@ -5,8 +5,10 @@ package node
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/sgnd/serv/internal/chain"
@@ -30,8 +32,28 @@ type Node struct {
 	head    chain.Hash // head of the applied entries
 }
 
-func New(c chain.Chain, app chain.AppID, sender chain.Address) *Node {
-	return &Node{chain: c, app: app, sender: sender}
+// New returns a node for app on c. runner runs the app's code; nil gives a
+// node that serves the built-in services only and refuses calls to an app.
+func New(c chain.Chain, app chain.AppID, sender chain.Address, runner state.Runner) *Node {
+	return &Node{chain: c, app: app, sender: sender, machine: state.Machine{Runner: runner}}
+}
+
+// Deploy writes code to the log in parts and makes it the app. Every node
+// that follows the log then runs the same code.
+func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
+	if len(code) == 0 || len(code) > state.MaxApp {
+		return [32]byte{}, fmt.Errorf("app code must be 1 to %d bytes", state.MaxApp)
+	}
+	for part := range slices.Chunk(code, state.MaxValue) {
+		if _, err := n.Write(ctx, state.EncodeAppChunk(part)); err != nil {
+			return [32]byte{}, fmt.Errorf("writing the code: %w", err)
+		}
+	}
+	sum := sha256.Sum256(code)
+	if _, err := n.Write(ctx, state.EncodeAppCommit(sum)); err != nil {
+		return [32]byte{}, fmt.Errorf("committing the code: %w", err)
+	}
+	return sum, nil
 }
 
 // Status is where a node stands.

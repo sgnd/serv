@@ -20,6 +20,12 @@ import (
 //	GET    /cache/{key}    PUT /cache/{key}?ttl=<seconds>
 //	GET    /queue/{name}   POST /queue/{name}  POST /queue/{name}/pop
 //	POST   /blob           GET /blob/{sha256 hex}
+//	POST   /deploy         the app's code (WebAssembly); answers with its hash
+//	POST   /app/{path...}  a request the app may answer with writes
+//	GET    /app/{path...}  a question to the app; its writes are dropped
+//
+// The handler has no sign-in: whoever reaches it writes with the node's
+// account. Listen on a local address only.
 func (n *Node) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
@@ -82,7 +88,50 @@ func (n *Node) Handler() http.Handler {
 		n.View(func(m *state.Machine) { v, ok = m.Blob([32]byte(raw)) })
 		reply(w, v, ok)
 	})
+	mux.HandleFunc("POST /deploy", func(w http.ResponseWriter, r *http.Request) {
+		code, err := io.ReadAll(http.MaxBytesReader(w, r.Body, state.MaxApp))
+		if err != nil {
+			http.Error(w, "app code is larger than "+strconv.Itoa(state.MaxApp)+" bytes", http.StatusRequestEntityTooLarge)
+			return
+		}
+		sum, err := n.Deploy(r.Context(), code)
+		if err != nil {
+			slog.Error("deploy failed", "err", err)
+			http.Error(w, "deploy failed: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		_, _ = io.WriteString(w, hex.EncodeToString(sum[:]))
+	})
+	mux.HandleFunc("POST /app/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		n.write(w, r, func(body []byte) []byte {
+			return state.EncodeCall(append([]byte(r.PathValue("path")+"\n"), body...))
+		})
+	})
+	mux.HandleFunc("GET /app/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		var out []byte
+		var err error
+		n.View(func(m *state.Machine) {
+			out, err = m.Query([]byte(r.PathValue("path")+"\n"+r.URL.RawQuery), uint64(time.Now().Unix()))
+		})
+		if err != nil {
+			appError(w, err)
+			return
+		}
+		_, _ = w.Write(out)
+	})
 	return mux
+}
+
+func appError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, state.ErrNoApp):
+		http.Error(w, "no app is deployed", http.StatusNotFound)
+	case errors.Is(err, state.ErrAppFailed):
+		slog.Warn("app failed", "err", err)
+		http.Error(w, "the app failed; nothing was changed", http.StatusUnprocessableEntity)
+	default:
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	}
 }
 
 func reply(w http.ResponseWriter, v []byte, ok bool) {
@@ -104,8 +153,8 @@ func (n *Node) write(w http.ResponseWriter, r *http.Request, encode func(body []
 	}
 	res, err := n.Write(r.Context(), encode(body))
 	switch {
-	case errors.Is(err, state.ErrBadEntry):
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, state.ErrBadEntry), errors.Is(err, state.ErrNoApp), errors.Is(err, state.ErrAppFailed):
+		appError(w, err)
 	case err != nil:
 		slog.Error("write failed", "err", err)
 		http.Error(w, "write failed", http.StatusBadGateway)

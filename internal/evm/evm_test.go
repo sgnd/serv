@@ -1,0 +1,176 @@
+package evm
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"math/big"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/node"
+	"github.com/sgnd/serv/internal/state"
+)
+
+// The first two accounts every anvil dev chain starts with. They are published
+// in anvil's own output and hold no value anywhere.
+const (
+	anvilKey0  = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+	anvilAddr0 = "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266"
+	anvilKey1  = "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
+)
+
+func TestRLP(t *testing.T) {
+	cases := []struct {
+		name string
+		got  []byte
+		want string
+	}{
+		{"empty string", rlpBytes(nil), "80"},
+		{"single low byte", rlpBytes([]byte{0x7f}), "7f"},
+		{"single high byte", rlpBytes([]byte{0x80}), "8180"},
+		{"dog", rlpBytes([]byte("dog")), "83646f67"},
+		{"zero", rlpInt(big.NewInt(0)), "80"},
+		{"1024", rlpInt(big.NewInt(1024)), "820400"},
+		{"empty list", rlpList(), "c0"},
+		{"cat dog", rlpList(rlpBytes([]byte("cat")), rlpBytes([]byte("dog"))), "c88363617483646f67"},
+		{"56 bytes", rlpBytes(make([]byte, 56)), "b838" + strings.Repeat("00", 56)},
+	}
+	for _, c := range cases {
+		if got := hex.EncodeToString(c.got); got != c.want {
+			t.Errorf("%s = %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestKeccakAndSelector(t *testing.T) {
+	if got := hex.EncodeToString(keccak(nil)); got != "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470" {
+		t.Fatalf("keccak of nothing = %s", got)
+	}
+	if got := hex.EncodeToString(selector("transfer(address,uint256)")); got != "a9059cbb" {
+		t.Fatalf("selector = %s, want a9059cbb", got)
+	}
+}
+
+func TestBadKeyIsRefusedWithoutEchoingIt(t *testing.T) {
+	_, err := Dial(context.Background(), "http://127.0.0.1:1", "not-a-key-s3cret", chain.Address{})
+	if err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("Dial error = %v; want an error that does not hold the key", err)
+	}
+}
+
+func TestBytecodeMatchesTheBuild(t *testing.T) {
+	raw, err := os.ReadFile("../../out/ServLog.sol/ServLog.json")
+	if err != nil {
+		t.Skip("no forge build output; run forge build to check the embedded bytecode")
+	}
+	var artifact struct {
+		Bytecode struct {
+			Object string `json:"object"`
+		} `json:"bytecode"`
+	}
+	if err := json.Unmarshal(raw, &artifact); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimPrefix(artifact.Bytecode.Object, "0x") != strings.TrimSpace(servLogHex) {
+		t.Fatal("servlog.hex is not the bytecode of the current build of ServLog.sol")
+	}
+}
+
+// TestOnAChain runs against a real EVM node. Start one with
+// `anvil` and set SERV_TEST_RPC=http://127.0.0.1:8545.
+func TestOnAChain(t *testing.T) {
+	url := os.Getenv("SERV_TEST_RPC")
+	if url == "" {
+		t.Skip("SERV_TEST_RPC is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	writer, err := Dial(ctx, url, anvilKey0, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := writer.Address().String(); got != anvilAddr0 {
+		t.Fatalf("address of the key = %s, want %s", got, anvilAddr0)
+	}
+	contract, err := writer.Deploy(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := chain.AppID{7}
+	if err := writer.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Create(ctx, app); err == nil {
+		t.Fatal("creating the same app twice succeeded")
+	}
+
+	a := node.New(writer, app, writer.Address(), nil)
+	large := make([]byte, state.MaxValue)
+	for i := range large {
+		large[i] = byte(i)
+	}
+	writes := [][]byte{
+		state.EncodeKVSet("name", []byte("serv")),
+		state.EncodeCacheSet("session", []byte("tok"), 3600),
+		state.EncodeQueuePush("jobs", []byte("one")),
+		state.EncodeQueuePush("jobs", []byte("two")),
+		state.EncodeBlobPut(large),
+		{250, 1, 2}, // a bad entry is still part of the log
+	}
+	for i, w := range writes {
+		if _, err := a.Write(ctx, w); err != nil && i != len(writes)-1 {
+			t.Fatalf("write %d: %v", i, err)
+		}
+	}
+	res, err := a.Write(ctx, state.EncodeQueuePop("jobs"))
+	if err != nil || string(res.Value) != "one" {
+		t.Fatalf("pop = %q, %v; want one", res.Value, err)
+	}
+
+	// Fees must not climb with our own writes. A legacy transaction that
+	// raises the suggested price feeds the next suggestion; seen 2026-12-17,
+	// when 30 writes took 9000 of the dev account's 10000 coins.
+	var priceHex string
+	if err := writer.rpc(ctx, &priceHex, "eth_gasPrice"); err != nil {
+		t.Fatal(err)
+	}
+	if price, _ := parseQuantity(priceHex); price == nil || price.Cmp(big.NewInt(100e9)) > 0 {
+		t.Fatalf("gas price after the writes is %s; want at most 100 gwei", priceHex)
+	}
+
+	// A second account that never wrote anything rebuilds the state from the
+	// chain alone. Sync also proves the contract's head equals chain.Link.
+	reader, err := Dial(ctx, url, anvilKey1, contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := node.New(reader, app, reader.Address(), nil)
+	if err := b.Sync(ctx); err != nil {
+		t.Fatalf("fresh node: %v", err)
+	}
+	if got, want := b.Status(), a.Status(); got != want || got.Applied != 7 {
+		t.Fatalf("fresh node = %+v, writer node = %+v; want equal with 7 entries", got, want)
+	}
+	count, head, err := reader.Head(ctx, app)
+	if err != nil || count != 7 || head != b.Status().Head {
+		t.Fatalf("contract head = %d %x, %v; node head = %x", count, head, err, b.Status().Head)
+	}
+	b.View(func(m *state.Machine) {
+		if v, ok := m.KV("name"); !ok || string(v) != "serv" {
+			t.Errorf("KV(name) on the fresh node = %q, %v", v, ok)
+		}
+		if m.QueueLen("jobs") != 1 {
+			t.Errorf("queue length on the fresh node = %d, want 1", m.QueueLen("jobs"))
+		}
+	})
+
+	// The reader is not a writer of the app: the chain must refuse it.
+	if _, err := b.Write(ctx, state.EncodeKVSet("name", []byte("intruder"))); err == nil {
+		t.Fatal("an account that is not a writer appended to the log")
+	}
+}

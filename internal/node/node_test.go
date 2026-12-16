@@ -22,7 +22,7 @@ var app = chain.AppID{1}
 func TestNodesOnOneLogAgree(t *testing.T) {
 	ctx := context.Background()
 	c := &chain.Mem{Now: func() uint64 { return 1000 }}
-	a, b := New(c, app, chain.Address{0xa}), New(c, app, chain.Address{0xb})
+	a, b := New(c, app, chain.Address{0xa}, nil), New(c, app, chain.Address{0xb}, nil)
 	rng := rand.New(rand.NewPCG(1, 2))
 	for i := range 500 {
 		n := a
@@ -51,7 +51,7 @@ func TestNodesOnOneLogAgree(t *testing.T) {
 			t.Fatalf("Write %d: %v", i, err)
 		}
 	}
-	fresh := New(c, app, chain.Address{})
+	fresh := New(c, app, chain.Address{}, nil)
 	for name, n := range map[string]*Node{"a": a, "b": b, "fresh": fresh} {
 		if err := n.Sync(ctx); err != nil {
 			t.Fatalf("Sync %s: %v", name, err)
@@ -85,19 +85,19 @@ func (c tampered) Read(ctx context.Context, id chain.AppID, from uint64, limit i
 func TestSyncRejectsATamperedLog(t *testing.T) {
 	ctx := context.Background()
 	c := &chain.Mem{}
-	w := New(c, app, chain.Address{})
+	w := New(c, app, chain.Address{}, nil)
 	for _, v := range []string{"1", "2", "3"} {
 		if _, err := w.Write(ctx, state.EncodeKVSet("a", []byte(v))); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := New(tampered{c}, app, chain.Address{}).Sync(ctx); !errors.Is(err, ErrDiverged) {
+	if err := New(tampered{c}, app, chain.Address{}, nil).Sync(ctx); !errors.Is(err, ErrDiverged) {
 		t.Fatalf("Sync error = %v, want ErrDiverged", err)
 	}
 }
 
 func TestHTTP(t *testing.T) {
-	srv := httptest.NewServer(New(&chain.Mem{}, app, chain.Address{}).Handler())
+	srv := httptest.NewServer(New(&chain.Mem{}, app, chain.Address{}, nil).Handler())
 	t.Cleanup(srv.Close)
 	do := func(method, path, body string) (int, string) {
 		t.Helper()

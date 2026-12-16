@@ -1,0 +1,495 @@
+// Package evm is the chain.Chain of an EVM chain: it talks JSON-RPC to a node
+// and uses the ServLog contract (contracts/ServLog.sol).
+package evm
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
+	"golang.org/x/crypto/sha3"
+
+	"github.com/sgnd/serv/internal/chain"
+)
+
+// servLogHex is the creation code of ServLog, built by `forge build`.
+// TestBytecodeMatchesTheBuild fails when it is older than the contract.
+//
+//go:embed servlog.hex
+var servLogHex string
+
+const (
+	maxResponse  = 32 << 20
+	maxReadBatch = 64 // seq values in one eth_getLogs filter
+	receiptPoll  = 200 * time.Millisecond
+)
+
+var (
+	selCreate   = selector("create(bytes32)")
+	selAppend   = selector("append(bytes32,bytes)")
+	selApps     = selector("apps(bytes32)")
+	topicAppend = keccak([]byte("Appended(bytes32,uint64,address,uint64,bytes)"))
+)
+
+// Client is one account on one EVM chain.
+type Client struct {
+	url      string
+	http     *http.Client
+	key      *secp256k1.PrivateKey
+	from     chain.Address
+	chainID  *big.Int
+	contract chain.Address
+
+	send sync.Mutex // one transaction at a time, so nonces do not collide
+
+	mu      sync.Mutex
+	cursors map[chain.AppID]cursor
+}
+
+// cursor remembers in which block the entry before next was, so the next read
+// does not search the chain from its first block.
+type cursor struct {
+	next  uint64
+	block uint64
+}
+
+// Dial connects to the node at url. keyHex is the account's private key as
+// hex; contract is the address of ServLog, or the zero address before Deploy.
+func Dial(ctx context.Context, url, keyHex string, contract chain.Address) (*Client, error) {
+	raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(keyHex), "0x"))
+	if err != nil || len(raw) != 32 {
+		return nil, errors.New("private key must be 64 hex characters") // never echo the key
+	}
+	key := secp256k1.PrivKeyFromBytes(raw)
+	c := &Client{
+		url:      url,
+		http:     &http.Client{Timeout: 30 * time.Second},
+		key:      key,
+		contract: contract,
+		cursors:  make(map[chain.AppID]cursor),
+	}
+	copy(c.from[:], keccak(key.PubKey().SerializeUncompressed()[1:])[12:])
+	var id string
+	if err := c.rpc(ctx, &id, "eth_chainId"); err != nil {
+		return nil, fmt.Errorf("asking the chain id: %w", err)
+	}
+	if c.chainID, err = parseQuantity(id); err != nil {
+		return nil, fmt.Errorf("chain id: %w", err)
+	}
+	return c, nil
+}
+
+// Address is the account this client signs with.
+func (c *Client) Address() chain.Address { return c.from }
+
+// Contract is the address of ServLog this client uses.
+func (c *Client) Contract() chain.Address { return c.contract }
+
+// Deploy puts a new ServLog on the chain and makes the client use it.
+func (c *Client) Deploy(ctx context.Context) (chain.Address, error) {
+	code, err := hex.DecodeString(strings.TrimSpace(servLogHex))
+	if err != nil {
+		return chain.Address{}, fmt.Errorf("embedded bytecode: %w", err)
+	}
+	r, err := c.transact(ctx, nil, code)
+	if err != nil {
+		return chain.Address{}, fmt.Errorf("deploying ServLog: %w", err)
+	}
+	addr, err := ParseAddress(r.ContractAddress)
+	if err != nil {
+		return chain.Address{}, fmt.Errorf("receipt has no contract address: %w", err)
+	}
+	c.contract = addr
+	return addr, nil
+}
+
+// Create registers app with this account as its owner and first writer.
+func (c *Client) Create(ctx context.Context, app chain.AppID) error {
+	if _, err := c.transact(ctx, &c.contract, append(slices.Clone(selCreate), app[:]...)); err != nil {
+		return fmt.Errorf("creating the app: %w", err)
+	}
+	return nil
+}
+
+// Append implements chain.Chain. The sender is always the client's account.
+func (c *Client) Append(ctx context.Context, app chain.AppID, _ chain.Address, data []byte) (chain.Entry, error) {
+	if len(data) == 0 {
+		return chain.Entry{}, chain.ErrEmptyEntry
+	}
+	if len(data) > chain.MaxEntrySize {
+		return chain.Entry{}, fmt.Errorf("%w: %d bytes, limit %d", chain.ErrEntryTooLarge, len(data), chain.MaxEntrySize)
+	}
+	call := slices.Clone(selAppend)
+	call = append(call, app[:]...)
+	call = append(call, word(0x40)...)
+	call = append(call, word(uint64(len(data)))...)
+	call = append(call, data...)
+	call = append(call, make([]byte, (32-len(data)%32)%32)...)
+	r, err := c.transact(ctx, &c.contract, call)
+	if err != nil {
+		return chain.Entry{}, err
+	}
+	for _, l := range r.Logs {
+		if e, ok := c.entryOf(l, app); ok {
+			return e, nil
+		}
+	}
+	return chain.Entry{}, errors.New("transaction succeeded without an Appended event")
+}
+
+// Read implements chain.Chain.
+func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	limit = min(limit, maxReadBatch)
+	c.mu.Lock()
+	cur := c.cursors[app]
+	c.mu.Unlock()
+	fromBlock := uint64(0)
+	if cur.next == from {
+		fromBlock = cur.block
+	}
+	seqs := make([]string, limit)
+	for i := range seqs {
+		seqs[i] = "0x" + hex.EncodeToString(word(from+uint64(i)))
+	}
+	filter := map[string]any{
+		"address":   c.contract.String(),
+		"fromBlock": "0x" + strconv.FormatUint(fromBlock, 16),
+		"toBlock":   "latest",
+		"topics":    []any{"0x" + hex.EncodeToString(topicAppend), "0x" + hex.EncodeToString(app[:]), seqs},
+	}
+	var logs []rpcLog
+	if err := c.rpc(ctx, &logs, "eth_getLogs", filter); err != nil {
+		return nil, err
+	}
+	blocks := make(map[uint64]uint64, len(logs))
+	entries := make([]chain.Entry, 0, len(logs))
+	for _, l := range logs {
+		e, ok := c.entryOf(l, app)
+		if !ok {
+			continue
+		}
+		b, err := parseQuantity(l.BlockNumber)
+		if err != nil {
+			return nil, fmt.Errorf("log block number: %w", err)
+		}
+		blocks[e.Seq] = b.Uint64()
+		entries = append(entries, e)
+	}
+	slices.SortFunc(entries, func(a, b chain.Entry) int { return int(a.Seq) - int(b.Seq) })
+	// Keep the unbroken run that starts at from; the node checks the rest.
+	n := 0
+	for n < len(entries) && entries[n].Seq == from+uint64(n) {
+		n++
+	}
+	entries = entries[:n]
+	if n > 0 {
+		last := entries[n-1].Seq
+		c.mu.Lock()
+		c.cursors[app] = cursor{next: last + 1, block: blocks[last]}
+		c.mu.Unlock()
+	}
+	return entries, nil
+}
+
+// Head implements chain.Chain.
+func (c *Client) Head(ctx context.Context, app chain.AppID) (uint64, chain.Hash, error) {
+	_, count, head, err := c.app(ctx, app)
+	return count, head, err
+}
+
+// Owner returns the account that created app; the zero address when nobody has.
+func (c *Client) Owner(ctx context.Context, app chain.AppID) (chain.Address, error) {
+	owner, _, _, err := c.app(ctx, app)
+	return owner, err
+}
+
+func (c *Client) app(ctx context.Context, app chain.AppID) (owner chain.Address, count uint64, head chain.Hash, err error) {
+	call := map[string]string{
+		"to":   c.contract.String(),
+		"data": "0x" + hex.EncodeToString(append(slices.Clone(selApps), app[:]...)),
+	}
+	var out string
+	if err := c.rpc(ctx, &out, "eth_call", call, "latest"); err != nil {
+		return owner, 0, head, err
+	}
+	raw, err := hex.DecodeString(strings.TrimPrefix(out, "0x"))
+	if err != nil || len(raw) != 96 {
+		return owner, 0, head, fmt.Errorf("apps() returned %d bytes, want 96: is %s a ServLog contract?", len(raw), c.contract)
+	}
+	return chain.Address(raw[12:32]), binary.BigEndian.Uint64(raw[56:64]), chain.Hash(raw[64:96]), nil
+}
+
+// entryOf decodes an Appended event of app from this client's contract.
+func (c *Client) entryOf(l rpcLog, app chain.AppID) (chain.Entry, bool) {
+	addr, err := ParseAddress(l.Address)
+	if err != nil || addr != c.contract || len(l.Topics) != 4 {
+		return chain.Entry{}, false
+	}
+	var topics [4][]byte
+	for i, t := range l.Topics {
+		b, err := hex.DecodeString(strings.TrimPrefix(t, "0x"))
+		if err != nil || len(b) != 32 {
+			return chain.Entry{}, false
+		}
+		topics[i] = b
+	}
+	if !bytes.Equal(topics[0], topicAppend) || !bytes.Equal(topics[1], app[:]) {
+		return chain.Entry{}, false
+	}
+	data, err := hex.DecodeString(strings.TrimPrefix(l.Data, "0x"))
+	// time, offset of the bytes (always 0x40), length, then the bytes.
+	if err != nil || len(data) < 96 {
+		return chain.Entry{}, false
+	}
+	size := binary.BigEndian.Uint64(data[88:96])
+	if size > uint64(len(data)-96) {
+		return chain.Entry{}, false
+	}
+	e := chain.Entry{
+		Seq:  binary.BigEndian.Uint64(topics[2][24:]),
+		Time: binary.BigEndian.Uint64(data[24:32]),
+		Data: bytes.Clone(data[96 : 96+size]),
+	}
+	copy(e.Sender[:], topics[3][12:])
+	return e, true
+}
+
+type receipt struct {
+	Status          string   `json:"status"`
+	ContractAddress string   `json:"contractAddress"`
+	Logs            []rpcLog `json:"logs"`
+}
+
+type rpcLog struct {
+	Address     string   `json:"address"`
+	Topics      []string `json:"topics"`
+	Data        string   `json:"data"`
+	BlockNumber string   `json:"blockNumber"`
+}
+
+// transact signs a transaction with data to the address to (nil creates a
+// contract), sends it and waits for its receipt.
+func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte) (*receipt, error) {
+	c.send.Lock()
+	defer c.send.Unlock()
+
+	call := map[string]string{"from": c.from.String(), "data": "0x" + hex.EncodeToString(data)}
+	if to != nil {
+		call["to"] = to.String()
+	}
+	var nonceHex, gasHex string
+	if err := c.rpc(ctx, &nonceHex, "eth_getTransactionCount", c.from.String(), "pending"); err != nil {
+		return nil, err
+	}
+	// The node runs the call here, so a revert is reported before any gas is spent.
+	if err := c.rpc(ctx, &gasHex, "eth_estimateGas", call); err != nil {
+		return nil, fmt.Errorf("the chain refused the call: %w", err)
+	}
+	nonce, err1 := parseQuantity(nonceHex)
+	gas, err2 := parseQuantity(gasHex)
+	if err := errors.Join(err1, err2); err != nil {
+		return nil, err
+	}
+	gas.Mul(gas, big.NewInt(12)).Div(gas, big.NewInt(10)) // margin for state that moves before inclusion
+
+	raw, err := c.price(ctx, nonce, gas, to, data)
+	if err != nil {
+		return nil, err
+	}
+	var txHash string
+	if err := c.rpc(ctx, &txHash, "eth_sendRawTransaction", "0x"+hex.EncodeToString(raw)); err != nil {
+		return nil, fmt.Errorf("sending the transaction: %w", err)
+	}
+	tick := time.NewTicker(receiptPoll)
+	defer tick.Stop()
+	for {
+		var r *receipt
+		if err := c.rpc(ctx, &r, "eth_getTransactionReceipt", txHash); err != nil {
+			return nil, err
+		}
+		if r != nil {
+			if r.Status != "0x1" {
+				return nil, fmt.Errorf("transaction %s failed on the chain", txHash)
+			}
+			return r, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("waiting for transaction %s: %w", txHash, ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
+
+// price picks the fee and returns the signed transaction.
+//
+// On a chain with a base fee (EIP-1559) the transaction names a ceiling of
+// twice the base fee and pays only what the block asks. On any other chain it
+// is a legacy transaction at the node's gas price. A legacy transaction pays
+// its whole gas price, so that price is never raised here: nodes derive their
+// next suggestion from what was paid, and a raise would feed itself.
+func (c *Client) price(ctx context.Context, nonce, gas *big.Int, to *chain.Address, data []byte) ([]byte, error) {
+	var block struct {
+		BaseFee string `json:"baseFeePerGas"`
+	}
+	if err := c.rpc(ctx, &block, "eth_getBlockByNumber", "latest", false); err != nil {
+		return nil, err
+	}
+	var toBytes []byte
+	if to != nil {
+		toBytes = to[:]
+	}
+	if block.BaseFee == "" {
+		var priceHex string
+		if err := c.rpc(ctx, &priceHex, "eth_gasPrice"); err != nil {
+			return nil, err
+		}
+		price, err := parseQuantity(priceHex)
+		if err != nil {
+			return nil, err
+		}
+		// EIP-155: the chain id is signed, so the transaction cannot be replayed elsewhere.
+		fields := [][]byte{rlpInt(nonce), rlpInt(price), rlpInt(gas), rlpBytes(toBytes), rlpBytes(nil), rlpBytes(data)}
+		recovery, r, s := c.sign(rlpList(append(slices.Clone(fields), rlpInt(c.chainID), rlpBytes(nil), rlpBytes(nil))...))
+		v := new(big.Int).Lsh(c.chainID, 1)
+		v.Add(v, big.NewInt(35+recovery))
+		return rlpList(append(fields, rlpInt(v), rlpInt(r), rlpInt(s))...), nil
+	}
+	var tipHex string
+	if err := c.rpc(ctx, &tipHex, "eth_maxPriorityFeePerGas"); err != nil {
+		return nil, err
+	}
+	base, err1 := parseQuantity(block.BaseFee)
+	tip, err2 := parseQuantity(tipHex)
+	if err := errors.Join(err1, err2); err != nil {
+		return nil, err
+	}
+	ceiling := new(big.Int).Lsh(base, 1)
+	ceiling.Add(ceiling, tip)
+	fields := [][]byte{
+		rlpInt(c.chainID), rlpInt(nonce), rlpInt(tip), rlpInt(ceiling), rlpInt(gas),
+		rlpBytes(toBytes), rlpBytes(nil), rlpBytes(data), rlpList(), // no value, no access list
+	}
+	recovery, r, s := c.sign(append([]byte{2}, rlpList(fields...)...))
+	return append([]byte{2}, rlpList(append(fields, rlpInt(big.NewInt(recovery)), rlpInt(r), rlpInt(s))...)...), nil
+}
+
+// sign signs the Keccak-256 of payload with the account's key.
+func (c *Client) sign(payload []byte) (recovery int64, r, s *big.Int) {
+	sig := ecdsa.SignCompact(c.key, keccak(payload), false) // 27+recovery id, r, s
+	return int64(sig[0] - 27), new(big.Int).SetBytes(sig[1:33]), new(big.Int).SetBytes(sig[33:65])
+}
+
+func (c *Client) rpc(ctx context.Context, out any, method string, params ...any) error {
+	if params == nil {
+		params = []any{}
+	}
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	if err != nil {
+		return fmt.Errorf("%s: reading the answer: %w", method, err)
+	}
+	var answer struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return fmt.Errorf("%s: answer is not JSON (HTTP %d)", method, resp.StatusCode)
+	}
+	if answer.Error != nil {
+		return fmt.Errorf("%s: %s (code %d)", method, answer.Error.Message, answer.Error.Code)
+	}
+	if err := json.Unmarshal(answer.Result, out); err != nil {
+		return fmt.Errorf("%s: unexpected result: %w", method, err)
+	}
+	return nil
+}
+
+// ParseAddress reads a 20-byte address written as hex.
+func ParseAddress(s string) (chain.Address, error) {
+	raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(s), "0x"))
+	if err != nil || len(raw) != 20 {
+		return chain.Address{}, fmt.Errorf("address %q is not 40 hex characters", s)
+	}
+	return chain.Address(raw), nil
+}
+
+func parseQuantity(s string) (*big.Int, error) {
+	n, ok := new(big.Int).SetString(strings.TrimPrefix(s, "0x"), 16)
+	if !ok {
+		return nil, fmt.Errorf("%q is not a hex number", s)
+	}
+	return n, nil
+}
+
+func keccak(b []byte) []byte {
+	h := sha3.NewLegacyKeccak256()
+	h.Write(b)
+	return h.Sum(nil)
+}
+
+func selector(signature string) []byte { return keccak([]byte(signature))[:4] }
+
+// word is n as a 32-byte ABI word.
+func word(n uint64) []byte {
+	w := make([]byte, 32)
+	binary.BigEndian.PutUint64(w[24:], n)
+	return w
+}
+
+func rlpInt(n *big.Int) []byte { return rlpBytes(n.Bytes()) }
+
+func rlpBytes(b []byte) []byte {
+	if len(b) == 1 && b[0] < 0x80 {
+		return []byte{b[0]}
+	}
+	return append(rlpHeader(0x80, len(b)), b...)
+}
+
+// rlpList wraps items that are already encoded.
+func rlpList(items ...[]byte) []byte {
+	body := bytes.Join(items, nil)
+	return append(rlpHeader(0xc0, len(body)), body...)
+}
+
+func rlpHeader(base byte, n int) []byte {
+	if n < 56 {
+		return []byte{base + byte(n)}
+	}
+	size := big.NewInt(int64(n)).Bytes()
+	return append([]byte{base + 55 + byte(len(size))}, size...)
+}

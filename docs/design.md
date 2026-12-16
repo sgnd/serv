@@ -1,61 +1,67 @@
 # Design
 
-serv runs apps and the services they need (database, cache, queue, object storage) on a blockchain instead of on servers you keep alive. This file says how, what works today, and what serv cannot do.
+## Goal
+
+No conventional server. Everything people run on servers today (containers and clusters of them, a compose file, dynamic sites, static sites, databases, caches, queues, object storage) runs with a blockchain as its home. EVM chains first.
+
+"No server" means: nobody rents, patches or guards a machine that holds the app. It cannot mean "no computer": an EVM chain only runs EVM bytecode, and it is far too small and costly for a database or a web app (24 KB of code per contract, gas for every step and every stored byte, no network access). Something else must do the computing. In serv that something is a **node**: any computer that runs the `serv` program. A node is disposable, because it keeps nothing the chain cannot give back.
 
 ## The idea: the chain is the log
 
-Docker did not make every OS the same. It put one small contract between the app and the OS. serv does the same with a chain.
+Think of a recipe book nobody can change, and cooks. Any cook who follows the same recipes gets the same dish. Lose a cook, and a new one reads the book.
 
-- A chain is slow and costly at computing and storing. It is very good at one thing: giving everyone the same ordered list of records that nobody can change.
-- A database, a cache, a queue and an object store are each a state machine: apply the same writes in the same order and you get the same state.
-- So serv keeps only the ordered list of writes (the log) on the chain. Nodes read the log and compute the state. The app and its services run on the nodes, not inside the EVM.
+- The **chain** is the book. It keeps one ordered list of writes (the log) per app: "store X", "push job Y", "here is the app's code", "request Z for the app".
+- A **node** is a cook. It reads the log from the start and computes the state of every service and of the app. Two nodes that read the same log hold the same state, byte for byte.
+- The app's code is in the log too. A new node needs only the chain's address to run the app.
 
-| Part | Where it lives | What it does |
+| Part | Where | What it does |
 |---|---|---|
-| Log | On the chain, one per app (`contracts/ServLog.sol`) | Orders the writes. Stores one hash and one counter per app; the data is in events |
+| Log | On the chain (`contracts/ServLog.sol`) | Orders the writes. Stores one hash and one counter per app; the data is in events. Only accounts the owner allowed may write |
 | State machine | In every node (`internal/state`) | Turns the log into the state of all services. Deterministic |
-| Node | Any machine (`internal/node`) | Follows the log, serves reads, sends writes. Holds nothing that the chain cannot rebuild |
-| Chain adapter | `internal/chain` | The only code that knows which chain it is |
+| App runtime | In every node (`internal/wasm`) | Runs the app, a WebAssembly module, for each request in the log |
+| Node | Any computer (`internal/node`) | Follows the log, answers reads, sends writes |
+| Chain adapter | `internal/evm`, `internal/chain` | The only code that knows which chain it is |
 
 What this gives:
 
-- **No server to keep.** A node is disposable. A new node replays the log and reaches the same state root as every other node.
-- **Any EVM chain.** The contract uses only `sha256`, events and two storage slots per app. Moving chains means a different adapter setting, not a different app.
-- **Reads are free and fast.** They come from a node's memory. Only writes cost gas and wait for a block.
-- **Nobody can rewrite history.** A node checks the entries it reads against the head hash on the chain.
+- **Any EVM chain.** The contract needs only `sha256`, events and two storage slots per app. This is the "Docker" part: the app does not change when the chain does.
+- **Any node replaces any other.** Checked: a second node with another account read the chain and reached the same state root.
+- **Reads are free and fast** (from a node's memory). Only writes cost gas and wait for a block.
+- **History cannot be rewritten.** A node checks every entry against the head hash in the contract.
+- **A failed request changes nothing**, on every node alike.
 
-## Services
+## What works today (v0.1.0)
 
-All services are views of one flat map inside the state machine.
+Checked on a local EVM chain (anvil), with and without a base fee:
 
-| Service | Replaces | Operations today |
+| Thing | State |
+|---|---|
+| Log contract, compiled and tested (5 tests) | works |
+| Key-value, cache with TTL, queue, blob | works |
+| An app in WebAssembly, deployed through the log, called over HTTP | works (example: `examples/guestbook`, written in Go) |
+| Two nodes with different accounts on one chain agree | works |
+| An account that is not a writer is refused by the chain | works |
+
+Not checked: a public test network or main network, more than two nodes, load.
+
+## From here to the goal
+
+| Wanted | How it maps to serv | State |
 |---|---|---|
-| Key-value | A simple database | set, get, delete |
-| Cache | Redis with TTL | set with TTL, get. Expiry is counted in block time, so every node agrees |
-| Queue | A job queue | push, pop (first in, first out; each message is given to exactly one pop), length |
-| Blob | Object storage | put, get by SHA-256 |
+| Static site | The files go into the log as blobs; a node serves them over HTTP | planned, small |
+| Dynamic site | An app answers HTTP requests; today under `/app/...` only | partly |
+| Deploy like a compose file | One `serv.yaml` names the app, its sites and services; `serv up` writes it to the chain | planned |
+| Database (SQL) | SQLite inside the state machine | planned |
+| Any container, any Linux software | A deterministic Linux virtual machine (RISC-V) as a second runtime beside WebAssembly, so an unchanged image runs the same on every node. Slower than a normal server | planned, large, the hardest part |
+| A cluster nobody owns | Node operators register and are paid on the chain; a client finds nodes through the chain and checks their answers against state roots | planned, large |
 
-## What serv cannot do, and what it costs
+## Limits, said plainly
 
-- **Every write is a transaction.** It costs gas and takes one block (about 0.2 to 2 seconds on a layer 2, 12 seconds on Ethereum). serv fits apps with modest write volume, not a high-traffic write path.
-- **Everything in the log is public.** Private data must be encrypted before it is written (planned).
-- **An app must be deterministic.** No wall clock, no random numbers, no network calls inside the state machine. Outside effects go through an outbox that nodes carry out (planned).
-- **Log data lives in events, not contract storage.** Other contracts cannot read it, and a node needs an RPC provider that keeps old logs.
-- **A reader trusts the node it asks**, until state roots are checked on the chain (planned). Running your own node removes that trust.
+- **Every write is a transaction.** Gas and one block of waiting (about 0.2 to 2 seconds on a layer 2, 12 seconds on Ethereum). The 2 MB example app took 46 transactions to deploy. A busy write path does not fit.
+- **Everything in the log is public** until encryption before writing exists.
+- **Code must be deterministic.** An app sees a fixed clock and fixed random numbers; it cannot call the network. Ordinary containers are not deterministic, which is why they need the Linux virtual machine above.
+- **Someone must run nodes.** Until the operator network exists, that is you, on any computer. That computer is replaceable; it is not yet "nobody's".
+- **A reader trusts the node it asks** until state roots are checked on the chain.
+- **An app can loop forever**: there is no metering yet, so only deploy code you trust.
+- **The HTTP API of a node has no sign-in.** It listens on a local address.
 - **Signatures are the chain's own (secp256k1), not post-quantum.** That waits on the chains.
-
-## State today
-
-Version 0.0.1, checked on a chain held in memory:
-
-- the log rules, the four services, one node with an HTTP API, `serv dev`;
-- tests: nodes on one log reach the same root, a fresh node replays to the same root, a tampered log is refused, bad entries change nothing.
-
-Not done yet: the EVM adapter, a compiled and tested contract, and the runtime for whole apps (WebAssembly). `contracts/ServLog.sol` is written but has not been compiled or run.
-
-## Next
-
-1. EVM adapter: read `Appended` events, send `append` transactions, test on a local chain.
-2. App runtime: an app is a WebAssembly module that calls the services; an image is the module plus a manifest, addressed by its hash and registered on the chain.
-3. SQL: SQLite inside the state machine.
-4. State roots on the chain, snapshots, and proofs for reads.

@@ -1,0 +1,163 @@
+// Package wasm runs app code: a WebAssembly module that exports serv_call and
+// talks to serv through the imports of module "serv". Every call gets a new
+// instance with nothing but those imports and a fixed clock and random
+// source, so the answer depends only on the code, the request and the store.
+package wasm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
+
+	"github.com/sgnd/serv/internal/state"
+)
+
+const (
+	memoryPages = 4096    // 256 MiB per call
+	maxResponse = 4 << 20 // bytes an app may answer with
+	notFound    = -1      // kv_get: no such key
+)
+
+// Runtime is a state.Runner. It is safe for concurrent use.
+type Runtime struct {
+	rt wazero.Runtime
+
+	mu       sync.Mutex
+	compiled map[[32]byte]wazero.CompiledModule
+}
+
+// call is what the host functions of one running instance work on.
+type call struct {
+	req      state.Request
+	store    state.Store
+	response []byte
+}
+
+type callKey struct{}
+
+func New(ctx context.Context) (*Runtime, error) {
+	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithMemoryLimitPages(memoryPages))
+	r := &Runtime{rt: rt, compiled: make(map[[32]byte]wazero.CompiledModule)}
+	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
+		return nil, errors.Join(fmt.Errorf("setting up WASI: %w", err), rt.Close(ctx))
+	}
+	b := rt.NewHostModuleBuilder("serv")
+	b.NewFunctionBuilder().WithFunc(hostRequest).Export("request")
+	b.NewFunctionBuilder().WithFunc(hostRespond).Export("respond")
+	b.NewFunctionBuilder().WithFunc(hostNow).Export("now")
+	b.NewFunctionBuilder().WithFunc(hostSender).Export("sender")
+	b.NewFunctionBuilder().WithFunc(hostKVGet).Export("kv_get")
+	b.NewFunctionBuilder().WithFunc(hostKVSet).Export("kv_set")
+	b.NewFunctionBuilder().WithFunc(hostKVDel).Export("kv_del")
+	if _, err := b.Instantiate(ctx); err != nil {
+		return nil, errors.Join(fmt.Errorf("setting up the serv imports: %w", err), rt.Close(ctx))
+	}
+	return r, nil
+}
+
+func (r *Runtime) Close(ctx context.Context) error { return r.rt.Close(ctx) }
+
+// Run implements state.Runner.
+func (r *Runtime) Run(codeHash [32]byte, code []byte, req state.Request, store state.Store) (out []byte, err error) {
+	compiled, err := r.compile(codeHash, code)
+	if err != nil {
+		return nil, err
+	}
+	c := &call{req: req, store: store}
+	ctx := context.WithValue(context.Background(), callKey{}, c)
+	// No name: instances of one module may run side by side. _initialize is
+	// the start function of a WASI reactor; a module without one is fine.
+	mod, err := r.rt.InstantiateModule(ctx, compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions("_initialize"))
+	if err != nil {
+		return nil, fmt.Errorf("starting the app: %w", err)
+	}
+	defer func() { err = errors.Join(err, mod.Close(ctx)) }()
+	fn := mod.ExportedFunction("serv_call")
+	if fn == nil {
+		return nil, errors.New("app does not export serv_call")
+	}
+	if _, err := fn.Call(ctx); err != nil {
+		return nil, fmt.Errorf("running the app: %w", err)
+	}
+	return c.response, nil
+}
+
+func (r *Runtime) compile(hash [32]byte, code []byte) (wazero.CompiledModule, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if m, ok := r.compiled[hash]; ok {
+		return m, nil
+	}
+	m, err := r.rt.CompileModule(context.Background(), code)
+	if err != nil {
+		return nil, fmt.Errorf("app code is not a valid WebAssembly module: %w", err)
+	}
+	r.compiled[hash] = m
+	return m, nil
+}
+
+// The host functions. A panic here stops the app; wazero turns it into the
+// error of the call, and the state machine then drops the call's writes.
+
+func current(ctx context.Context) *call { return ctx.Value(callKey{}).(*call) }
+
+func read(m api.Module, ptr, size uint32) []byte {
+	b, ok := m.Memory().Read(ptr, size)
+	if !ok {
+		panic(fmt.Sprintf("app passed memory out of range: %d bytes at %d", size, ptr))
+	}
+	return b
+}
+
+// fill copies as much of v as fits into the app's buffer and returns the
+// full length, so the app can ask again with a larger buffer.
+func fill(m api.Module, ptr, size uint32, v []byte) int64 {
+	n := min(uint32(len(v)), size)
+	if !m.Memory().Write(ptr, v[:n]) {
+		panic(fmt.Sprintf("app passed a buffer out of range: %d bytes at %d", size, ptr))
+	}
+	return int64(len(v))
+}
+
+func hostRequest(ctx context.Context, m api.Module, ptr, size uint32) int64 {
+	return fill(m, ptr, size, current(ctx).req.Payload)
+}
+
+func hostRespond(ctx context.Context, m api.Module, ptr, size uint32) {
+	if size > maxResponse {
+		panic(fmt.Sprintf("answer of %d bytes is above the limit of %d", size, maxResponse))
+	}
+	current(ctx).response = append([]byte(nil), read(m, ptr, size)...)
+}
+
+func hostNow(ctx context.Context) int64 { return int64(current(ctx).req.Time) }
+
+func hostSender(ctx context.Context, m api.Module, ptr uint32) {
+	c := current(ctx)
+	fill(m, ptr, uint32(len(c.req.Sender)), c.req.Sender[:])
+}
+
+func hostKVGet(ctx context.Context, m api.Module, kptr, klen, ptr, size uint32) int64 {
+	v, ok := current(ctx).store.Get(string(read(m, kptr, klen)))
+	if !ok {
+		return notFound
+	}
+	return fill(m, ptr, size, v)
+}
+
+func hostKVSet(ctx context.Context, m api.Module, kptr, klen, vptr, vlen uint32) {
+	if err := current(ctx).store.Set(string(read(m, kptr, klen)), read(m, vptr, vlen)); err != nil {
+		panic(err.Error())
+	}
+}
+
+func hostKVDel(ctx context.Context, m api.Module, kptr, klen uint32) {
+	if err := current(ctx).store.Del(string(read(m, kptr, klen))); err != nil {
+		panic(err.Error())
+	}
+}

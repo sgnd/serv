@@ -24,14 +24,46 @@ const (
 	OpQueuePush byte = 4 // queue name, message
 	OpQueuePop  byte = 5 // queue name
 	OpBlobPut   byte = 6 // data
+	OpAppChunk  byte = 7 // next part of the app's code
+	OpAppCommit byte = 8 // SHA-256 of the whole code; makes it the app
+	OpCall      byte = 9 // request for the app
 )
 
 const (
-	MaxKey   = 256
-	MaxValue = 48 << 10
+	MaxKey      = 256
+	MaxValue    = 48 << 10
+	MaxApp      = 16 << 20 // code of one app
+	MaxAppValue = 1 << 20  // one value an app stores
 )
 
-var ErrBadEntry = errors.New("bad entry")
+var (
+	ErrBadEntry  = errors.New("bad entry")
+	ErrBadApp    = errors.New("app code does not match its hash")
+	ErrNoApp     = errors.New("no app is deployed")
+	ErrAppFailed = errors.New("app failed")
+)
+
+// Runner runs the code of an app for one request. It must be deterministic:
+// the same code, request and stored values give the same answer and the same
+// writes on every node.
+type Runner interface {
+	Run(codeHash [32]byte, code []byte, req Request, store Store) ([]byte, error)
+}
+
+// Request is what an app is told about one call.
+type Request struct {
+	Time    uint64        // block time of the entry, or the node's clock for a query
+	Sender  chain.Address // account that sent the entry; zero for a query
+	Payload []byte
+}
+
+// Store is the key-value service as an app sees it during one call. Writes
+// take effect only when the call succeeds.
+type Store interface {
+	Get(key string) ([]byte, bool)
+	Set(key string, value []byte) error
+	Del(key string) error
+}
 
 // Prefixes of the flat map. A NUL separates the prefix from the key, and a
 // queue name from its index, so names must not contain NUL.
@@ -41,11 +73,15 @@ const (
 	pQueue = "q\x00" // key: name ‖ NUL ‖ index (8 bytes)
 	pMeta  = "m\x00" // value: head index (8 bytes) ‖ tail index (8 bytes)
 	pBlob  = "b\x00" // key: sha256 of the data
+	pApp   = "a\x00" // keys: pending, code, hash
 )
 
 // Machine holds the state of one app. The zero value is an empty machine.
 // It is not safe for concurrent use.
 type Machine struct {
+	// Runner runs app code. A machine without one refuses OpCall.
+	Runner Runner
+
 	data map[string][]byte
 }
 
@@ -72,6 +108,12 @@ func EncodeQueuePush(name string, msg []byte) []byte {
 func EncodeQueuePop(name string) []byte { return field([]byte{OpQueuePop}, []byte(name)) }
 
 func EncodeBlobPut(data []byte) []byte { return field([]byte{OpBlobPut}, data) }
+
+func EncodeAppChunk(part []byte) []byte { return field([]byte{OpAppChunk}, part) }
+
+func EncodeAppCommit(sum [32]byte) []byte { return field([]byte{OpAppCommit}, sum[:]) }
+
+func EncodeCall(payload []byte) []byte { return field([]byte{OpCall}, payload) }
 
 func field(b, f []byte) []byte {
 	return append(binary.AppendUvarint(b, uint64(len(f))), f...)
@@ -138,10 +180,125 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		sum := sha256.Sum256(data)
 		m.set(pBlob+string(sum[:]), data)
 		return Result{Value: sum[:], Found: true}, nil
+	case OpAppChunk:
+		part := r.value()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		pending := m.data[pApp+"pending"]
+		if len(pending)+len(part) > MaxApp {
+			return Result{}, fmt.Errorf("%w: app code above %d bytes", ErrBadEntry, MaxApp)
+		}
+		m.set(pApp+"pending", append(bytes.Clone(pending), part...))
+	case OpAppCommit:
+		want := r.value()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		code := m.data[pApp+"pending"]
+		delete(m.data, pApp+"pending")
+		sum := sha256.Sum256(code)
+		if len(code) == 0 || !bytes.Equal(want, sum[:]) {
+			return Result{}, ErrBadApp
+		}
+		m.set(pApp+"code", code)
+		m.set(pApp+"hash", sum[:])
+		return Result{Value: sum[:], Found: true}, nil
+	case OpCall:
+		payload := r.value()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		out, err := m.call(Request{Time: e.Time, Sender: e.Sender, Payload: payload}, true)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Value: out, Found: true}, nil
 	default:
 		return Result{}, fmt.Errorf("%w: unknown operation %d", ErrBadEntry, e.Data[0])
 	}
 	return Result{Found: true}, nil
+}
+
+// Query asks the app a question. Whatever the app writes is thrown away.
+func (m *Machine) Query(payload []byte, now uint64) ([]byte, error) {
+	return m.call(Request{Time: now, Payload: payload}, false)
+}
+
+// AppHash returns the SHA-256 of the deployed app code.
+func (m *Machine) AppHash() ([32]byte, bool) {
+	h, ok := m.data[pApp+"hash"]
+	if !ok {
+		return [32]byte{}, false
+	}
+	return [32]byte(h), true
+}
+
+// call runs the app. Its writes are kept only when commit is set and the app
+// did not fail, so a failed call leaves the state untouched on every node.
+func (m *Machine) call(req Request, commit bool) ([]byte, error) {
+	hash, ok := m.AppHash()
+	if !ok {
+		return nil, ErrNoApp
+	}
+	if m.Runner == nil {
+		return nil, fmt.Errorf("%w: this machine has no runner", ErrAppFailed)
+	}
+	tx := &overlay{m: m, writes: make(map[string][]byte)}
+	out, err := m.Runner.Run(hash, m.data[pApp+"code"], req, tx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrAppFailed, err)
+	}
+	if commit {
+		for k, v := range tx.writes {
+			if v == nil {
+				delete(m.data, k)
+			} else {
+				m.data[k] = v
+			}
+		}
+	}
+	return out, nil
+}
+
+// overlay is the Store of one call: reads fall through to the machine,
+// writes wait in a map. A nil value marks a deleted key.
+type overlay struct {
+	m      *Machine
+	writes map[string][]byte
+}
+
+func (o *overlay) Get(key string) ([]byte, bool) {
+	if v, ok := o.writes[pKV+key]; ok {
+		return bytes.Clone(v), v != nil
+	}
+	return o.m.KV(key)
+}
+
+func (o *overlay) Set(key string, value []byte) error {
+	if err := checkAppKey(key); err != nil {
+		return err
+	}
+	if len(value) > MaxAppValue {
+		return fmt.Errorf("value of %d bytes is above the limit of %d", len(value), MaxAppValue)
+	}
+	o.writes[pKV+key] = append([]byte{}, value...) // never nil: nil means deleted
+	return nil
+}
+
+func (o *overlay) Del(key string) error {
+	if err := checkAppKey(key); err != nil {
+		return err
+	}
+	o.writes[pKV+key] = nil
+	return nil
+}
+
+func checkAppKey(key string) error {
+	if len(key) == 0 || len(key) > MaxKey {
+		return fmt.Errorf("key must be 1 to %d bytes", MaxKey)
+	}
+	return nil
 }
 
 // KV returns the value stored under key.

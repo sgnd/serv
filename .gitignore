@@ -1,2 +1,4 @@
 /serv
 *.test
+/out/
+/cache/
