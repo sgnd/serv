@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -37,10 +38,12 @@ func newMachineFlags(name string, stderr io.Writer) machineFlags {
 	}
 }
 
-// program reads the program file named after the flags and its input.
+// program reads the program file named after the flags and its input. The
+// file is a Linux program for RISC-V (what follows its name are its
+// arguments), or bare machine code for RV64IM, placed at address 0x1000.
 func (f machineFlags) program() (court.Run, error) {
-	if f.fs.NArg() != 1 {
-		return nil, errors.New("name one program file: machine code for RV64IM, placed at address 0x1000")
+	if f.fs.NArg() < 1 {
+		return nil, errors.New("name a program file: a Linux program for 64-bit RISC-V, or bare machine code")
 	}
 	code, err := os.ReadFile(f.fs.Arg(0))
 	if err != nil {
@@ -51,6 +54,21 @@ func (f machineFlags) program() (court.Run, error) {
 		if input, err = os.ReadFile(*f.input); err != nil {
 			return nil, err
 		}
+	}
+	if bytes.HasPrefix(code, []byte("\x7fELF")) {
+		// The program sees a fixed name for itself: where its file is on
+		// this computer must not change the run.
+		args := append([]string{"app"}, f.fs.Args()[1:]...)
+		if _, err := rv.LoadELF(code, args, input); err != nil {
+			return nil, err
+		}
+		return func() *rv.Machine {
+			m, _ := rv.LoadELF(code, args, input) // loads: checked above
+			return m
+		}, nil
+	}
+	if f.fs.NArg() != 1 {
+		return nil, errors.New("bare machine code takes no arguments")
 	}
 	probe := &rv.Machine{}
 	if !probe.Load(programBase, code) || !probe.SetInput(input) {
@@ -67,10 +85,12 @@ func (f machineFlags) program() (court.Run, error) {
 func describe(stdout io.Writer, m *rv.Machine) {
 	hash := m.Hash()
 	fmt.Fprintf(stdout, "steps: %d\nhash:  %s\n", m.Cycles, hex.EncodeToString(hash[:]))
-	switch m.Halt {
-	case rv.Running:
+	switch {
+	case m.Halt == rv.Running:
 		fmt.Fprintln(stdout, "state: still running (the step limit was reached)")
-	case rv.Exited:
+	case m.Halt == rv.Exited && m.Linux:
+		fmt.Fprintf(stdout, "state: exited with code %d\n", m.Exit)
+	case m.Halt == rv.Exited:
 		fmt.Fprintf(stdout, "state: exited with code %d\n", m.Exit)
 		if out, ok := m.Output(); ok {
 			fmt.Fprintf(stdout, "output (%d bytes): %q\n", len(out), out)
@@ -93,7 +113,15 @@ func runMachine(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	describe(stdout, run.At(*f.limit))
+	m := run.At(*f.limit)
+	if m.Linux { // what the program printed, then the facts of the run apart from it
+		if _, err := stdout.Write(m.LinuxOutput()); err != nil {
+			return err
+		}
+		describe(stderr, m)
+		return nil
+	}
+	describe(stdout, m)
 	return nil
 }
 
@@ -103,13 +131,14 @@ func courtCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if len(args) > 0 && args[0] == "deploy" {
 		return courtDeploy(ctx, args[1:], stdout, stderr)
 	}
-	if len(args) == 0 || (args[0] != "post" && args[0] != "watch") {
-		return errors.New("use: serv court deploy|post|watch (see serv help)")
+	if len(args) == 0 || (args[0] != "post" && args[0] != "defend" && args[0] != "watch") {
+		return errors.New("use: serv court deploy|post|defend|watch (see serv help)")
 	}
 	f := newMachineFlags("serv court "+args[0], stderr)
 	rpc := f.fs.String("rpc", "", "JSON-RPC address of a node of the chain")
 	courtHex := f.fs.String("court", "", "address of the court contract")
 	from := f.fs.Uint64("from", 0, "watch: the first claim to check")
+	claimID := f.fs.Uint64("id", 0, "defend: the claim this account posted before")
 	if err := f.fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -121,6 +150,9 @@ func courtCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return errors.New("set SERV_KEY to the private key of the account that puts up the stake")
 	}
 	run, err := f.program()
+	if err == nil && run().Linux {
+		err = errors.New("a Linux program cannot go to the court yet: the judge on the chain knows bare machine code only")
+	}
 	if err != nil {
 		return err
 	}
@@ -136,13 +168,18 @@ func courtCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if err != nil {
 		return err
 	}
-	if args[0] == "post" {
-		id, end, err := ct.Post(ctx, run, *f.limit)
-		if err != nil {
-			return err
+	ct.Note = func(err error) { fmt.Fprintf(stderr, "serv: %v (trying again)\n", err) }
+	if args[0] == "post" || args[0] == "defend" {
+		id := *claimID
+		if args[0] == "post" {
+			var end *rv.Machine
+			if id, end, err = ct.Post(ctx, run, *f.limit); err != nil {
+				return err
+			}
+			describe(stdout, end)
+			fmt.Fprintf(stdout, "serv: posted as claim %d with a stake\n", id)
 		}
-		describe(stdout, end)
-		fmt.Fprintf(stdout, "serv: posted as claim %d with a stake; answering challenges until it is final (Ctrl-C stops)\n", id)
+		fmt.Fprintf(stdout, "serv: answering challenges of claim %d until it is final (Ctrl-C stops; serv court defend -id %d goes on)\n", id, id)
 		status, err := ct.Defend(ctx, id, run)
 		if errors.Is(err, context.Canceled) {
 			return nil
@@ -157,23 +194,29 @@ func courtCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return ct.Withdraw(ctx)
 	}
 	fmt.Fprintf(stdout, "serv: watching claims from %d on; a wrong result of this program is challenged (Ctrl-C stops)\n", *from)
-	for id := *from; ; {
-		count, err := ct.Count(ctx)
-		if err != nil {
-			return err
+	watcher := ct.Watch(run, *from, *f.limit)
+	for {
+		events, err := watcher.Tick(ctx)
+		if err != nil && ctx.Err() == nil {
+			ct.Note(err)
 		}
-		for ; id < count; id++ {
-			challenged, status, err := ct.Check(ctx, id, run)
-			switch {
-			case err != nil:
-				return err
-			case challenged && status == court.Rejected:
-				fmt.Fprintf(stdout, "serv: claim %d was wrong; the chain rejected it and its stake is ours\n", id)
+		for _, e := range events {
+			switch e.Kind {
+			case court.Challenged:
+				fmt.Fprintf(stdout, "serv: claim %d is wrong; challenged with a stake\n", e.ID)
+			case court.Won:
+				fmt.Fprintf(stdout, "serv: claim %d was wrong; the chain rejected it and its stake is ours\n", e.ID)
 				if err := ct.Withdraw(ctx); err != nil {
-					return err
+					ct.Note(err)
 				}
-			case challenged:
-				fmt.Fprintf(stdout, "serv: claim %d was challenged and stands: this node was wrong and lost its stake\n", id)
+			case court.Lost:
+				fmt.Fprintf(stdout, "serv: claim %d was challenged and stands: this node was wrong or too slow, and lost its stake\n", e.ID)
+			case court.WrongFinal:
+				fmt.Fprintf(stdout, "serv: ALARM: claim %d is wrong and became final; nobody stopped it in time\n", e.ID)
+			case court.Unchecked:
+				fmt.Fprintf(stdout, "serv: claim %d has more steps than -limit lets this node run; not checked\n", e.ID)
+			case court.Trouble:
+				ct.Note(e.Err)
 			}
 		}
 		select {

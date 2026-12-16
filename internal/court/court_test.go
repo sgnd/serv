@@ -131,11 +131,11 @@ func TestNodesSettleByThemselves(t *testing.T) {
 	if end.Exit != 820 {
 		t.Fatalf("the program exited with %d, want 820", end.Exit)
 	}
-	if challenged, status, err := watcher.Check(ctx, id, program); err != nil || challenged || status != Open {
+	if challenged, status, err := watcher.Check(ctx, id, program, 100_000); err != nil || challenged || status != Open {
 		t.Errorf("a right claim: challenged %v, status %d, %v", challenged, status, err)
 	}
 	// A claim about another program is not this watcher's to judge.
-	if challenged, _, err := watcher.Check(ctx, id, sum(41)); err != nil || challenged {
+	if challenged, _, err := watcher.Check(ctx, id, sum(41), 100_000); err != nil || challenged {
 		t.Errorf("a claim about another program: challenged %v, %v", challenged, err)
 	}
 
@@ -150,7 +150,7 @@ func TestNodesSettleByThemselves(t *testing.T) {
 			nodeStatus, _ = node.Defend(defending, id, nodeTrace) // ends by status, or when the watcher is done
 		}()
 		var err error
-		challenged, watcherStatus, err = watcher.Check(ctx, id, watcherTrace)
+		challenged, watcherStatus, err = watcher.Check(ctx, id, watcherTrace, 100_000)
 		if err != nil {
 			t.Error(err)
 		}
@@ -191,5 +191,66 @@ func TestNodesSettleByThemselves(t *testing.T) {
 	}
 	if got := new(big.Int).Sub(owed(node, nodeClient), before); got.Cmp(stake) != 0 {
 		t.Errorf("the right node won %s, want the watcher's stake", got)
+	}
+
+	// 4. A program that ends in a fault: the faulting step is a step, the
+	// claim is right and the watcher leaves it alone.
+	broken := Run(func() *rv.Machine {
+		m := &rv.Machine{PC: 0x1000}
+		m.Load(0x1000, []byte{0x13, 0x05, 0x70, 0x00, 0, 0, 0, 0}) // addi a0, zero, 7; then no instruction
+		return m
+	})
+	id, end, err = node.Post(ctx, broken, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end.Halt != rv.FaultInstr || Steps(end) != 2 {
+		t.Fatalf("the broken program: halt %d after %d steps, want a fault in step 2", end.Halt, Steps(end))
+	}
+	if challenged, status, err := watcher.Check(ctx, id, broken, 100_000); err != nil || challenged || status != Open {
+		t.Errorf("a right claim about a program that faults: challenged %v, status %d, %v", challenged, status, err)
+	}
+	// And a node that lies about where it faulted loses.
+	id, err = node.PostHashes(ctx, broken().Hash(), broken.At(1).Hash(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, watcherStatus, challenged = play(id, broken, broken); !challenged || watcherStatus != Rejected {
+		t.Errorf("a wrong claim about a program that faults: challenged %v, status %d, want rejected", challenged, watcherStatus)
+	}
+
+	// 5. Two wrong claims at the same time, one of them already in a game
+	// with a challenger that never answers: the watcher loses sight of neither.
+	first, err := node.PostHashes(ctx, program().Hash(), liar.At(end.Cycles).Hash(), 124)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := node.PostHashes(ctx, program().Hash(), cheat{run: program, at: 9}.At(124).Hash(), 124)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := watcher.Watch(program, first, 10_000)
+	won := map[uint64]bool{}
+	for len(won) < 2 {
+		if ctx.Err() != nil {
+			t.Fatalf("the watcher won %v of claims %d and %d", won, first, second)
+		}
+		for _, claim := range []uint64{first, second} {
+			if _, err := node.defend(ctx, claim, liar); err != nil {
+				t.Log(err) // the liar's proof is refused: expected
+			}
+		}
+		events, err := all.Tick(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range events {
+			switch e.Kind {
+			case Won:
+				won[e.ID] = true
+			case Lost, WrongFinal, Unchecked:
+				t.Fatalf("claim %d: event %d", e.ID, e.Kind)
+			}
+		}
 	}
 }

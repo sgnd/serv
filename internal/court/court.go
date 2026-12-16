@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,6 +79,8 @@ type Court struct {
 
 	// Poll is how long to wait for the other side before looking again.
 	Poll time.Duration
+	// Note, when set, is told of failures that are tried again.
+	Note func(error)
 }
 
 // The creation code of contracts/ServStep.sol and contracts/ServCourt.sol.
@@ -215,8 +218,18 @@ func (ct *Court) Post(ctx context.Context, run Run, limit uint64) (uint64, *rv.M
 	if end.Halt == rv.Running {
 		return 0, nil, fmt.Errorf("the program did not halt in %d steps", limit)
 	}
-	id, err := ct.PostHashes(ctx, run().Hash(), end.Hash(), end.Cycles)
+	id, err := ct.PostHashes(ctx, run().Hash(), end.Hash(), Steps(end))
 	return id, end, err
+}
+
+// Steps is the number of steps that took a halted machine to where it is.
+// The step that ends in a fault is a step, although the machine does not
+// count it.
+func Steps(end *rv.Machine) uint64 {
+	if end.Halt > rv.Exited && end.Halt != rv.FaultDeadlock { // a deadlock is found after a counted step
+		return end.Cycles + 1
+	}
+	return end.Cycles
 }
 
 // PostHashes posts a claim from its hashes and returns its id.
@@ -264,100 +277,270 @@ func (ct *Court) timeout(ctx context.Context, id uint64) error {
 // Defend makes the claimer's moves for a claim this account posted: it
 // answers every challenge with the machine it really ran, and makes the
 // claim final when its time is up. It returns the last status of the claim:
-// Final, or Rejected when this node was wrong.
+// Final, or Rejected when this node was wrong. A read or a move that fails
+// is tried again, because a node that stops answering loses its stake; the
+// failure goes to Note. Defend ends early only with the context.
 func (ct *Court) Defend(ctx context.Context, id uint64, run Trace) (Status, error) {
+	last := None
 	for {
-		c, err := ct.Claim(ctx, id)
-		if err != nil {
-			return None, err
-		}
-		switch c.Status {
-		case Final, Rejected:
-			return c.Status, nil
-		case Open:
-			if uint64(time.Now().Unix()) > c.Deadline {
-				if err := ct.timeout(ctx, id); err == nil {
-					continue
-				} // the chain's clock may be behind ours: look again later
-			}
-		case Disputed:
-			g, err := ct.Game(ctx, id)
-			if err != nil {
-				return None, err
-			}
-			if g.ClaimerMoves {
-				if g.DifferStep-g.AgreeStep == 1 {
-					err = ct.prove(ctx, id, run, g)
-				} else {
-					hash := run.At(g.MiddleStep).Hash()
-					err = ct.c.Send(ctx, ct.addr, evm.CallData("bisect(uint256,bytes32)", number(id), evm.Bytes32(hash)))
-				}
-				if err != nil && !ct.moved(ctx, id, c, g) {
-					return None, fmt.Errorf("defending claim %d: %w", id, err)
-				}
-				continue
-			}
-			if uint64(time.Now().Unix()) > c.Deadline {
-				if err := ct.timeout(ctx, id); err == nil {
-					continue
-				}
-			}
+		status, err := ct.defend(ctx, id, run)
+		switch {
+		case err != nil:
+			ct.note(fmt.Errorf("defending claim %d: %w", id, err))
+		case status == Final || status == Rejected:
+			return status, nil
+		case status == None:
+			return None, fmt.Errorf("claim %d does not exist", id)
 		default:
-			return c.Status, fmt.Errorf("claim %d does not exist", id)
+			last = status
 		}
 		if err := ct.wait(ctx); err != nil {
-			return c.Status, err
+			return last, err
 		}
 	}
 }
 
-// Check is the watcher: it compares a claim with the machine this node ran.
-// A right claim, and a claim about another program, are left alone. A wrong
-// claim is challenged and the game is played to its end. It reports whether
-// it challenged, and the status of the claim when it stopped.
-func (ct *Court) Check(ctx context.Context, id uint64, run Trace) (challenged bool, status Status, err error) {
+// defend makes at most one move.
+func (ct *Court) defend(ctx context.Context, id uint64, run Trace) (Status, error) {
 	c, err := ct.Claim(ctx, id)
 	if err != nil {
-		return false, None, err
+		return None, err
 	}
-	if c.Status != Open || c.Start != run.At(0).Hash() || c.End == run.At(c.Steps).Hash() {
-		return false, c.Status, nil
-	}
-	if err := ct.c.SendValue(ctx, ct.addr, evm.CallData("challenge(uint256)", number(id)), ct.stake); err != nil {
-		return false, c.Status, fmt.Errorf("challenging claim %d: %w", id, err)
-	}
-	for {
-		if c, err = ct.Claim(ctx, id); err != nil {
-			return true, None, err
+	late := uint64(time.Now().Unix()) > c.Deadline
+	switch c.Status {
+	case Open:
+		if late {
+			_ = ct.timeout(ctx, id) // refused while the chain's clock is behind ours: tried again
 		}
-		if c.Status != Disputed {
-			return true, c.Status, nil // settled: rejected, or open again because this watcher was wrong
-		}
+	case Disputed:
 		g, err := ct.Game(ctx, id)
 		if err != nil {
-			return true, c.Status, err
+			return c.Status, err
+		}
+		switch {
+		case g.ClaimerMoves && g.DifferStep-g.AgreeStep == 1:
+			err = ct.prove(ctx, id, run, g)
+		case g.ClaimerMoves:
+			hash := run.At(g.MiddleStep).Hash()
+			err = ct.c.Send(ctx, ct.addr, evm.CallData("bisect(uint256,bytes32)", number(id), evm.Bytes32(hash)))
+		case late:
+			_ = ct.timeout(ctx, id)
+		}
+		if err != nil && !ct.moved(ctx, id, c, g) {
+			return c.Status, err
+		}
+	}
+	return c.Status, nil
+}
+
+func (ct *Court) note(err error) {
+	if ct.Note != nil {
+		ct.Note(err)
+	}
+}
+
+// What a Watcher reports.
+const (
+	Challenged = iota + 1 // a wrong claim was challenged with a stake
+	Won                   // the chain rejected a claim this watcher challenged
+	Lost                  // a claim this watcher challenged stands: the watcher was wrong, or too slow
+	WrongFinal            // a wrong claim became final: nobody stopped it in time
+	Unchecked             // a claim of more steps than this watcher may run
+	Trouble               // a move failed; it is tried again
+)
+
+// Event is one thing a Watcher did or saw.
+type Event struct {
+	ID   uint64
+	Kind int
+	Err  error // for Trouble
+}
+
+// Watcher checks every claim about one program against the machine this
+// node ran, and plays the games of all wrong claims at the same time: one
+// move a claim on every Tick, so that a slow game cannot hide another claim.
+type Watcher struct {
+	ct    *Court
+	run   Trace
+	limit uint64
+	next  uint64 // the first claim not looked at yet
+	end   uint64 // claims from here on are not looked at
+
+	// wrong holds the wrong claims that are not settled, with what this
+	// account did about each.
+	wrong map[uint64]int
+	// ends holds the hash of this node's machine after a number of steps,
+	// so that many claims about one run cost one run.
+	ends map[uint64][32]byte
+}
+
+// What a watcher did about a wrong claim.
+const (
+	seen       = iota // nothing yet
+	challenged        // this account is, or was, in a game about it
+	lost              // the game is over and the claim stands; only watched now
+)
+
+// newClaims is the most new claims looked at in one Tick, so that checking
+// them cannot make the watcher late in a game.
+const newClaims = 8
+
+// Watch makes a watcher for the claims from an id on. It runs the program
+// for at most limit steps to check a claim.
+func (ct *Court) Watch(run Trace, from, limit uint64) *Watcher {
+	return &Watcher{ct: ct, run: run, limit: limit, next: from, end: ^uint64(0), wrong: map[uint64]int{}, ends: map[uint64][32]byte{}}
+}
+
+// Tick looks at the claims posted since the last Tick and makes one move in
+// every game. An error is a failure to read the chain; calling Tick again is
+// the way to go on.
+func (w *Watcher) Tick(ctx context.Context) ([]Event, error) {
+	count, err := w.ct.Count(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var events []Event
+	// The games first: a move must not wait for the check of new claims.
+	ids := make([]uint64, 0, len(w.wrong))
+	for id := range w.wrong {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		kind, err := w.move(ctx, id)
+		if kind != 0 {
+			events = append(events, Event{ID: id, Kind: kind, Err: err})
+		} else if err != nil {
+			return events, err
+		}
+	}
+	start := w.run.At(0).Hash()
+	for looked := 0; w.next < min(count, w.end) && looked < newClaims; w.next++ {
+		looked++
+		c, err := w.ct.Claim(ctx, w.next)
+		if err != nil {
+			return events, err
+		}
+		if c.Start != start || c.Status == Final || c.Status == Rejected {
+			continue // another program, or settled before this watcher came
+		}
+		steps := min(c.Steps, w.limit)
+		mine, known := w.ends[steps]
+		if !known {
+			m := w.run.At(steps)
+			if m.Halt == rv.Running && c.Steps > w.limit {
+				events = append(events, Event{ID: w.next, Kind: Unchecked})
+				continue
+			}
+			mine = m.Hash()
+			if len(w.ends) < 1024 {
+				w.ends[steps] = mine
+			}
+		}
+		if mine != c.End {
+			w.wrong[w.next] = seen
+		}
+	}
+	return events, nil
+}
+
+// move makes at most one move for a wrong claim.
+func (w *Watcher) move(ctx context.Context, id uint64) (kind int, err error) {
+	ct := w.ct
+	c, err := ct.Claim(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	late := uint64(time.Now().Unix()) > c.Deadline
+	switch c.Status {
+	case Final:
+		delete(w.wrong, id)
+		return WrongFinal, nil
+	case Rejected:
+		state := w.wrong[id]
+		delete(w.wrong, id)
+		if state == challenged {
+			return Won, nil
+		}
+	case Open:
+		switch w.wrong[id] {
+		case lost: // another watcher may still stop it
+			return 0, nil
+		case challenged: // this watcher's game is over and the claim stands
+			w.wrong[id] = lost
+			return Lost, nil
+		}
+		call := evm.CallData("challenge(uint256)", number(id))
+		if err := ct.c.SendValue(ctx, ct.addr, call, ct.stake); err != nil {
+			return Trouble, fmt.Errorf("challenging claim %d: %w", id, err) // someone may have been first: looked at again
+		}
+		w.wrong[id] = challenged
+		return Challenged, nil
+	case Disputed:
+		g, err := ct.Game(ctx, id)
+		if err != nil {
+			return 0, err
 		}
 		if g.Challenger != ct.c.Address() {
-			return true, c.Status, nil // our game ended and another challenger began one
+			if w.wrong[id] == challenged { // this watcher's game is over and another began
+				w.wrong[id] = lost
+				return Lost, nil
+			}
+			if late { // end a game that stalls, so that the claim can be challenged
+				_ = ct.timeout(ctx, id)
+			}
+			return 0, nil
 		}
+		w.wrong[id] = challenged // also after a restart of this watcher
 		switch {
 		case !g.ClaimerMoves:
 			flag := []byte{0}
-			if g.MiddleHash == run.At(g.MiddleStep).Hash() {
+			if g.MiddleHash == w.run.At(g.MiddleStep).Hash() {
 				flag[0] = 1
 			}
 			err = ct.c.Send(ctx, ct.addr, evm.CallData("answer(uint256,bool)", number(id), evm.Word(flag)))
-		case g.DifferStep-g.AgreeStep == 1:
-			err = ct.prove(ctx, id, run, g) // anyone may ask for the judgment; do not wait for the claimer
-		case uint64(time.Now().Unix()) > c.Deadline:
-			if ct.timeout(ctx, id) != nil { // the chain's clock may be behind ours
-				err = ct.wait(ctx)
+			if err != nil && !ct.moved(ctx, id, c, g) {
+				return Trouble, fmt.Errorf("answering in the game of claim %d: %w", id, err)
 			}
-		default:
-			err = ct.wait(ctx)
+		case late: // the claimer did not move in time
+			_ = ct.timeout(ctx, id)
+		case g.DifferStep-g.AgreeStep == 1:
+			_ = ct.prove(ctx, id, w.run, g) // anyone may ask for the judgment; refused when this watcher is the one that is wrong
 		}
-		if err != nil && !ct.moved(ctx, id, c, g) {
-			return true, c.Status, fmt.Errorf("challenging claim %d: %w", id, err)
+	}
+	return 0, nil
+}
+
+// Check watches one claim to its end: a right claim, and a claim about
+// another program, are left alone; a wrong claim is challenged and the game
+// is played. It reports whether it challenged, and the status of the claim
+// when it stopped.
+func (ct *Court) Check(ctx context.Context, id uint64, run Trace, limit uint64) (didChallenge bool, status Status, err error) {
+	w := ct.Watch(run, id, limit)
+	w.end = id + 1
+	for {
+		events, err := w.Tick(ctx)
+		if err != nil {
+			return didChallenge, None, err
+		}
+		for _, e := range events {
+			switch e.Kind {
+			case Challenged:
+				didChallenge = true
+			case Trouble:
+				ct.note(e.Err)
+			}
+		}
+		settled := w.next > id
+		for _, state := range w.wrong {
+			settled = settled && state == lost
+		}
+		if settled {
+			c, err := ct.Claim(ctx, id)
+			return didChallenge, c.Status, err
+		}
+		if err := ct.wait(ctx); err != nil {
+			return didChallenge, None, err
 		}
 	}
 }

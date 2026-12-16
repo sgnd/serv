@@ -30,7 +30,7 @@ What this gives:
 - **History cannot be rewritten.** A node checks every entry against the head hash in the contract.
 - **A failed request changes nothing**, on every node alike.
 
-## What works today (v0.4.0)
+## What works today (v0.5.0)
 
 Checked on a local EVM chain (anvil), with and without a base fee:
 
@@ -106,10 +106,39 @@ posts the result and answers challenges; `serv court watch` runs the same
 program and challenges a node that posted another result. On a local chain
 the two settle a wrong result by themselves, with no person involved.
 
-Not there yet: a claim bound to an app's log (today the two sides are given
-the same program by hand), who may be a node for which app, payment (billing), the rest of what Linux needs (compressed and atomic instructions,
-floating point, privileged mode, devices), a loader for compiled programs,
-and the official RISC-V tests.
+The watcher follows all claims about its program at once and makes one move
+a claim each round, so a slow game cannot hide another claim; it also ends
+a game of others that stalls. A step that ends in a fault counts as a step.
+Known and open: a contract that challenges its own claim again and again
+keeps it from being rejected (it never becomes final either).
+
+### Linux mode
+
+`internal/rv/linux.go` lets the machine run an ordinary Linux program: a
+statically linked ELF file for 64-bit RISC-V. There is no kernel in the
+machine. The machine answers the system calls itself, which keeps it small
+and leaves nothing a node could answer differently:
+
+| A program asks for | The machine gives |
+|---|---|
+| Input and output | Standard input is the input of the run; standard output and error are its output |
+| Memory | Addresses handed out upward from a fixed base |
+| Threads | Each thread has its own registers; they take turns after a fixed number of steps, or when one sleeps |
+| Waiting and waking (futex, poll, event file) | Kept by the machine; no real time involved |
+| The clock | One nanosecond a step; when every thread sleeps it jumps to the first alarm |
+| Random bytes at start | The same 16 bytes in every run |
+| Files, network, anything else | "not there", the same answer on every node |
+
+Linux mode adds to the instruction set what compiled programs use: the
+short (compressed) instructions, atomics, and floating point with one
+canonical NaN and the default rounding only. The hash of a machine in Linux
+mode covers the float registers, every thread and the clock.
+
+Not there yet: the judge on the chain does not know Linux mode (a result of
+a Linux program cannot be disputed), files and network for programs, the
+official RISC-V tests, a claim bound to an app's log (today the two sides
+are given the same program by hand), who may be a node for which app, and
+payment.
 
 ## From here to the goal
 
@@ -119,7 +148,7 @@ and the official RISC-V tests.
 | Dynamic site | An app answers HTTP requests | done, without headers and cookies |
 | Deploy like a compose file | One file names the app, its code and its site; `serv up` writes it to the chain | done: `serv.yaml` with several apps. Services of other kinds (SQL, containers) cannot be named in it yet |
 | Database (SQL) | SQLite inside the state machine | planned |
-| Any container, any Linux software | A deterministic Linux virtual machine (RISC-V) as a second runtime beside WebAssembly, so an unchanged image runs the same on every node. Slower than a normal server | planned, large, the hardest part |
+| Any container, any Linux software | serv's own RISC-V machine answers Linux system calls itself, so an unchanged program runs the same on every node. Slower than a normal server | started: statically linked programs with threads run (`serv run`). Not yet: files, network, a whole container image, disputes on the chain |
 | A cluster nobody owns | Node operators register and are paid on the chain; a client finds nodes through the chain and checks their answers against state roots | planned, large |
 
 ## Limits, said plainly

@@ -48,6 +48,9 @@ const (
 	FaultMemory = 3 // an address outside the address space
 	FaultPC     = 4 // a program counter that is not a multiple of 4
 	FaultCall   = 5 // an environment call the machine does not have
+
+	// FaultDeadlock is for Linux mode: every thread waits for another.
+	FaultDeadlock = 6
 )
 
 // CallExit is the only environment call: a7 = 0, a0 = exit code, and the
@@ -62,6 +65,22 @@ type Machine struct {
 	Cycles uint64     // steps taken
 	Halt   uint64     // Running, or why the machine halted
 	Exit   uint64     // exit code when Halt is Exited
+
+	// Linux turns on Linux mode (see linux.go). It is set by LoadELF.
+	Linux bool
+	F     [32]uint64 // floating point registers, in Linux mode
+	FCSR  uint64     // floating point control register, in Linux mode
+
+	threads  []thread // Linux mode: all threads; the running one's registers are above
+	current  int      // index of the running thread
+	ran      uint64   // steps the running thread took in this turn
+	skipped  uint64   // nanoseconds the clock jumped while every thread slept
+	resched  bool     // the running thread gives up its turn after this step
+	reserved uint64   // address of the last load-reserved plus one, or 0
+	// OnUnknownCall, when set, is told of system calls the machine does not
+	// know. It is for finding out what a program needs; it must not change
+	// the machine.
+	OnUnknownCall func(number uint64)
 
 	pages map[uint64]*[PageSize]byte
 }
@@ -213,7 +232,37 @@ func (m *Machine) State() []byte {
 }
 
 // Hash is the hash of the whole machine. Equal hashes mean equal machines.
-func (m *Machine) Hash() [32]byte { return sha256.Sum256(m.State()) }
+func (m *Machine) Hash() [32]byte {
+	state := m.State()
+	if m.Linux { // what Linux mode adds to the machine
+		for _, f := range m.F {
+			state = binary.BigEndian.AppendUint64(state, f)
+		}
+		state = binary.BigEndian.AppendUint64(state, m.FCSR)
+		for _, v := range []uint64{uint64(m.current), m.ran, m.skipped, m.reserved, uint64(len(m.threads))} {
+			state = binary.BigEndian.AppendUint64(state, v)
+		}
+		for i := range m.threads {
+			t := &m.threads[i]
+			if i == m.current { // its registers are the machine's, hashed above
+				state = binary.BigEndian.AppendUint64(state, t.clearTID)
+				continue
+			}
+			state = binary.BigEndian.AppendUint64(state, t.pc)
+			for _, v := range t.x {
+				state = binary.BigEndian.AppendUint64(state, v)
+			}
+			for _, v := range t.f {
+				state = binary.BigEndian.AppendUint64(state, v)
+			}
+			for _, v := range []uint64{t.fcsr, b2u(t.dead), b2u(t.blocked), t.futex, t.deadline, t.clearTID} {
+				state = binary.BigEndian.AppendUint64(state, v)
+			}
+		}
+		state = append(state, "linux"...)
+	}
+	return sha256.Sum256(state)
+}
 
 // Witness is what a judge needs to take the next step without the memory:
 // the state, and proofs of the leaves of memory the step touches, in the
@@ -221,6 +270,9 @@ func (m *Machine) Hash() [32]byte { return sha256.Sum256(m.State()) }
 // a later leaf is against the memory as the earlier writes of the same step
 // left it.
 func (m *Machine) Witness() (state, proof []byte) {
+	if m.Linux { // the judge on the chain does not know Linux mode
+		panic("rv: no witness for a machine in Linux mode")
+	}
 	state = m.State()
 	if m.Halt != Running || m.PC%4 != 0 || m.PC >= 1<<AddrBits {
 		return state, nil
@@ -309,16 +361,31 @@ func (m *Machine) Step() {
 	if m.Halt != Running {
 		return
 	}
-	if m.PC%4 != 0 {
+	// In Linux mode an instruction may be 16 bits long (the C extension).
+	align, length := uint64(4), uint64(4)
+	if m.Linux {
+		align = 2
+	}
+	if m.PC%align != 0 {
 		m.fault(FaultPC)
 		return
 	}
-	word, ok := m.read(m.PC, 4)
+	word, ok := m.read(m.PC, 2)
+	if ok && (!m.Linux || word&3 == 3) {
+		word, ok = m.read(m.PC, 4)
+	}
 	if !ok {
 		m.fault(FaultMemory)
 		return
 	}
 	in := uint32(word)
+	if m.Linux && in&3 != 3 {
+		if in, ok = expand(uint16(in)); !ok {
+			m.fault(FaultInstr)
+			return
+		}
+		length = 2
+	}
 	var (
 		opcode = in & 0x7f
 		rd     = in >> 7 & 0x1f
@@ -332,7 +399,7 @@ func (m *Machine) Step() {
 		immU   = sext32(uint64(in &^ 0xfff))
 		immJ   = sext(uint64(in>>31<<20|in>>12&0xff<<12|in>>20&1<<11|in>>21&0x3ff<<1), 21)
 	)
-	next := m.PC + 4
+	next := m.PC + length
 	var result uint64
 	writes := true // whether rd takes result
 
@@ -443,20 +510,55 @@ func (m *Machine) Step() {
 			return
 		}
 		writes = false
-	case 0x73: // ECALL is the only system instruction
+	case 0x2f: // atomics, in Linux mode only
+		if !m.Linux {
+			m.fault(FaultInstr)
+			return
+		}
+		v, why := m.atomic(in, rs1, rs2)
+		if why != Running {
+			m.fault(why)
+			return
+		}
+		result = v
+	case 0x07, 0x27, 0x43, 0x47, 0x4b, 0x4f, 0x53: // floating point, in Linux mode only
+		if !m.Linux {
+			m.fault(FaultInstr)
+			return
+		}
+		v, toX, why := m.float(in, rs1)
+		if why != Running {
+			m.fault(why)
+			return
+		}
+		result, writes = v, toX
+	case 0x73: // ECALL, and in Linux mode the control registers
+		if m.Linux && f3 != 0 && f3 != 4 {
+			v, why := m.csr(in, rs1)
+			if why != Running {
+				m.fault(why)
+				return
+			}
+			result = v
+			break
+		}
 		if in != 0x73 {
 			m.fault(FaultInstr)
 			return
 		}
 		writes = false
-		if !m.call() {
+		if m.Linux {
+			if !m.syscall() {
+				return
+			}
+		} else if !m.call() {
 			return
 		}
 	default:
 		m.fault(FaultInstr)
 		return
 	}
-	if next%4 != 0 { // a jump to the middle of an instruction: nothing is written
+	if next%align != 0 { // a jump to the middle of an instruction: nothing is written
 		m.fault(FaultPC)
 		return
 	}
@@ -465,6 +567,11 @@ func (m *Machine) Step() {
 	}
 	m.PC = next
 	m.Cycles++
+	if m.Linux {
+		if m.ran++; m.resched || (m.ran >= quantum && len(m.threads) > 1) {
+			m.schedule()
+		}
+	}
 }
 
 // alu runs the base integer operations. With a constant operand there is no

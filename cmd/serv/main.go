@@ -36,7 +36,7 @@ import (
 	"github.com/sgnd/serv/internal/wasm"
 )
 
-const version = "0.4.0"
+const version = "0.5.0"
 
 const usage = `serv runs apps and their services on a blockchain.
 
@@ -61,12 +61,15 @@ Usage:
         to your browser at a local address. With SERV_KEY set it can also
         send the writes you allow with -allow, signed with your account.
 
-  serv run [-input file] [-limit steps] program
-        Run a program in serv's own machine (RISC-V, RV64IM). Every computer
-        takes the same steps and prints the same hash.
+  serv run [-input file] [-limit steps] program [arguments]
+        Run a program in serv's own machine (RISC-V). The program is an
+        ordinary Linux program for 64-bit RISC-V, statically linked (build a
+        Go program with GOOS=linux GOARCH=riscv64), or bare machine code.
+        Every computer takes the same steps and prints the same hash.
 
   serv court deploy -rpc url -stake wei [-window seconds]
   serv court post  -rpc url -court 0x... [-input file] program
+  serv court defend -rpc url -court 0x... -id claim [-input file] program
   serv court watch -rpc url -court 0x... [-input file] [-from id] program
         deploy: put a new court on the chain; it has no owner.
         post: run the program, post the hash of the result on the chain with

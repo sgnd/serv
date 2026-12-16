@@ -71,8 +71,10 @@ contract ServCourt {
     error NotOneStep();
     error NotTheAgreedState();
     error PayFailed();
+    error NoStakeOrNoWindow();
 
     constructor(IStepJudge judge_, uint256 stake_, uint64 window_) {
+        if (stake_ == 0 || window_ == 0) revert NoStakeOrNoWindow();
         judge = judge_;
         stake = stake_;
         window = window_;
@@ -152,6 +154,7 @@ contract ServCourt {
         Claim storage c = claims[id];
         if (c.status != Status.Disputed) revert WrongStatus();
         if (c.turn != Turn.Claimer || c.differStep - c.agreeStep != 1) revert NotOneStep();
+        if (block.timestamp > c.deadline) revert TooLate();
         (bytes32 before, bytes32 next) = judge.step(state, proof);
         if (before != c.agreeHash) revert NotTheAgreedState();
         _settle(id, c, next == c.differHash);

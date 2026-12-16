@@ -4,7 +4,7 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.4.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**State: v0.5.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
 
 ## Try it
 
@@ -166,14 +166,32 @@ statement may run.
 
 ## The machine and the court
 
-serv has its own computer: a RISC-V machine (RV64IM) written from scratch
-in `internal/rv`. It has no clock, no random source and no devices, so the
+serv has its own computer: a RISC-V machine written from scratch in
+`internal/rv`. It has no clock, no random source and no devices, so the
 same program with the same input takes the same steps on every computer,
 and the whole machine has one hash.
 
+It runs ordinary Linux programs, unchanged. There is no Linux kernel
+inside: the machine answers the program's system calls itself. Threads take
+turns in an order fixed by the count of steps, and the clock counts steps,
+so a program with threads and timers still runs the same everywhere.
+
 ```sh
-serv run program.bin                      # steps, exit code, output and the hash
+GOOS=linux GOARCH=riscv64 CGO_ENABLED=0 go build -o app .   # any Go program
+serv run -input request.txt app arg1 arg2   # prints what the program prints;
+                                            # steps, exit code and hash go to stderr
 ```
+
+Standard input is the input of the run; standard output and standard error
+are its output. In the tests a Go program with goroutines, locks, SHA-256,
+JSON, floating point and the garbage collector prints the same in the
+machine as on a real computer, and two runs are the same machine at every
+point compared.
+
+Not there yet for Linux programs: files, the network, programs that are not
+statically linked, vector instructions, and a float rounding mode other
+than the default. A system call the machine does not know answers "not
+there". About 10 million steps a second: far slower than a real processor.
 
 A node answers for its results on the chain. It posts the hash of the
 result with a stake; any other node that ran the same program and got
@@ -184,10 +202,15 @@ and a contract takes that step itself. The wrong side loses its stake.
 SERV_KEY=<key> serv court deploy -rpc <url> -stake <wei>
 SERV_KEY=<key> serv court post   -rpc <url> -court <address> program.bin
 SERV_KEY=<key> serv court watch  -rpc <url> -court <address> program.bin
+SERV_KEY=<key> serv court defend -rpc <url> -court <address> -id <claim> program.bin
 ```
+
+`watch` follows every claim about the program at the same time, and
+`defend` goes on answering for a claim after `post` was stopped.
 
 The court has no owner, and its rules cannot change after it is deployed.
 
-Early: a program is raw machine code for now (there is no loader for
-compiled programs yet), the machine does not run Linux, and all of this is
-checked on a local chain only.
+Early: the court judges bare machine code only (RV64IM). A Linux program
+runs in the machine, but the contract that takes one step does not know
+Linux mode yet, so its result cannot be disputed on the chain. All of this
+is checked on a local chain only.
