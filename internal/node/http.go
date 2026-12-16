@@ -61,7 +61,8 @@ func (n *Node) Handler() http.Handler {
 	mux.HandleFunc("GET /_serv/cache/{key}", func(w http.ResponseWriter, r *http.Request) {
 		var v []byte
 		var ok bool
-		n.View(func(m *state.Machine) { v, ok = m.Cache(r.PathValue("key"), uint64(time.Now().Unix())) })
+		now := n.Now()
+		n.View(func(m *state.Machine) { v, ok = m.Cache(r.PathValue("key"), now) })
 		reply(w, v, ok)
 	})
 	mux.HandleFunc("PUT /_serv/cache/{key}", func(w http.ResponseWriter, r *http.Request) {

@@ -268,6 +268,13 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("%s: apps %q and %q listen on the same address", *file, other, name)
 		}
 		listens[app.Listen] = name
+		if app.Redis == "" {
+			continue
+		}
+		if other, taken := listens[app.Redis]; taken {
+			return fmt.Errorf("%s: apps %q and %q listen on the same address", *file, other, name)
+		}
+		listens[app.Redis] = name
 	}
 	root, err := os.OpenRoot(filepath.Dir(*file)) // code and site cannot point outside the file's folder
 	if err != nil {
@@ -400,6 +407,8 @@ func serve(ctx context.Context, n *node.Node, addr, redis string, follow time.Du
 	if err != nil {
 		return fmt.Errorf("listening on %s: %w", addr, err)
 	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	var redisLn net.Listener
 	if redis != "" {
 		// The Redis protocol has no passwords here, and every write spends the node's money.
@@ -457,6 +466,7 @@ func serve(ctx context.Context, n *node.Node, addr, redis string, follow time.Du
 		err = srv.Shutdown(shutdown)
 		<-failed // Serve has returned http.ErrServerClosed
 	}
+	stop() // also when the web server failed: what else runs here ends with it
 	wg.Wait()
 	return err
 }

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/sqldb"
@@ -33,6 +34,16 @@ type Node struct {
 	machine state.Machine
 	next    uint64     // seq of the next entry to apply
 	head    chain.Hash // head of the applied entries
+	clock   uint64     // time of the newest applied entry
+}
+
+// Now is the second by which this node reads what runs out: its own clock,
+// or the time of the newest entry when the chain is ahead of it. Without
+// that a value removed a moment ago would still be there.
+func (n *Node) Now() uint64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return max(uint64(time.Now().Unix()), n.clock)
 }
 
 // New returns a node for app on c. runner runs the app's code; nil gives a
@@ -199,6 +210,7 @@ func (n *Node) syncLocked(ctx context.Context, want uint64, capture bool) (res s
 				res, applyErr = r, aerr
 			}
 			n.head = chain.Link(n.head, e)
+			n.clock = max(n.clock, e.Time)
 			n.next++
 		}
 	}

@@ -2,6 +2,7 @@ package node
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -44,6 +45,7 @@ func (n *Node) ServeRedis(ctx context.Context, ln net.Listener) error {
 		mu    sync.Mutex
 		conns = map[net.Conn]struct{}{}
 	)
+	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(ctx, func() {
 		_ = ln.Close() // ends Accept below
 		mu.Lock()
@@ -54,6 +56,7 @@ func (n *Node) ServeRedis(ctx context.Context, ln net.Listener) error {
 	})
 	defer stop()
 	defer wg.Wait()
+	defer cancel() // before the wait: on an error the connections are closed, not waited for
 	slots := make(chan struct{}, redisConns)
 	for {
 		c, err := ln.Accept()
@@ -61,7 +64,16 @@ func (n *Node) ServeRedis(ctx context.Context, ln net.Listener) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("redis: %w", err)
+			if errors.Is(err, net.ErrClosed) {
+				return fmt.Errorf("redis: %w", err)
+			}
+			// Out of file handles, most likely: it passes when a connection ends.
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(100 * time.Millisecond):
+			}
+			continue
 		}
 		select {
 		case slots <- struct{}{}:
@@ -80,7 +92,7 @@ func (n *Node) ServeRedis(ctx context.Context, ln net.Listener) error {
 				mu.Unlock()
 				<-slots
 			}()
-			if ctx.Err() == nil { // else the close above may have missed this one
+			if ctx.Err() == nil { // else the close may have missed this one
 				n.redis(ctx, c)
 			}
 		})
@@ -100,11 +112,12 @@ func (n *Node) redis(ctx context.Context, c net.Conn) {
 			}
 			return
 		}
+		// Set for every command: an answer larger than the buffer is sent while it is written.
+		_ = c.SetWriteDeadline(time.Now().Add(2 * redisTimeout))
 		cmdCtx, cancel := context.WithTimeout(ctx, redisTimeout)
 		quit := n.redisDo(cmdCtx, out, args)
 		cancel()
 		if in.Buffered() == 0 || quit { // answers of commands sent together go out together
-			_ = c.SetWriteDeadline(time.Now().Add(redisTimeout))
 			if out.Flush() != nil || quit {
 				return
 			}
@@ -188,7 +201,7 @@ func (n *Node) redisDo(ctx context.Context, w *bufio.Writer, args [][]byte) (qui
 	r := resp{w}
 	name := strings.ToUpper(string(args[0]))
 	args = args[1:]
-	now := uint64(time.Now().Unix())
+	now := n.Now()
 
 	arity := map[string][2]int{ // fewest and most words after the name; -1: any number
 		"PING": {0, 1}, "ECHO": {1, 1}, "QUIT": {0, 0}, "SELECT": {1, 1}, "HELLO": {0, -1},
@@ -208,8 +221,8 @@ func (n *Node) redisDo(ctx context.Context, w *bufio.Writer, args [][]byte) (qui
 		return false
 	}
 	for _, key := range keysOf(name, args) {
-		if len(key) == 0 || len(key) > state.MaxKey {
-			r.fail("a key is 1 to %d bytes", state.MaxKey)
+		if len(key) == 0 || len(key) > state.MaxKey || bytes.IndexByte(key, 0) >= 0 {
+			r.fail("a key is 1 to %d bytes, none of them 0", state.MaxKey)
 			return false
 		}
 	}
@@ -366,6 +379,12 @@ func (n *Node) redisDo(ctx context.Context, w *bufio.Writer, args [][]byte) (qui
 		n.View(func(m *state.Machine) { length = m.QueueLen(string(args[0])) })
 		r.int(int64(min(length, math.MaxInt64)))
 	case "LPOP":
+		var waiting uint64
+		n.View(func(m *state.Machine) { waiting = m.QueueLen(string(args[0])) })
+		if waiting == 0 { // a worker asking an empty queue again and again pays nothing
+			r.null()
+			return false
+		}
 		res, ok := write(state.EncodeQueuePop(string(args[0])))
 		switch {
 		case !ok:
