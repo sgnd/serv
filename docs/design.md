@@ -44,25 +44,29 @@ Checked on a local EVM chain (anvil), with and without a base fee:
 | One file and one command (`serv.yaml`, `serv up`), several apps in one file; a second run writes only what changed | works |
 | Two nodes with different accounts on one chain agree | works |
 | An account that is not a writer is refused by the chain | works |
-| An app that lives in contracts only: pages stored as contract code, logic in a contract, `serv up` deploys and exits, `serv open` reads it from the chain on the user's device | works (example: `examples/guestbook-onchain`). The client trusts the RPC node it is given |
 
 Not checked: a public test network or main network, more than two nodes, load.
 
-## Two layers, one deploy file
+## One layer on top of an EVM chain
 
-The goal is an app with no machine that someone owns and an attacker can take.
-Two layers reach it, and `serv.yaml` names apps of both:
+The goal is an app with no machine that someone owns and an attacker can
+take. Every app, small or large, runs on serv; serv is a second layer on an
+EVM chain. Nothing of an app runs inside the EVM itself: its nodes only run
+small contracts within tight limits, which is too little for a database, a
+container or a long computation, and one way to deploy is simpler than two.
 
-| Layer | Where the app runs | Fits | State |
-|---|---|---|---|
-| Contract layer | Inside the EVM chain itself. Reads are free calls answered by the chain's nodes; writes are transactions | Sites, small apps, anything whose logic and data fit contracts | works on a local chain |
-| Machine layer | On the serv network: nodes anyone may join with a stake. They run the app in a deterministic machine and post the hash of its state to the EVM chain. A node that posts a wrong hash is proven wrong on the chain, one machine step at a time, and loses its stake | SQL, containers, long computations, anything the EVM cannot do | the node and its log work; stake, hashes on the chain and disputes are not built |
+| Who | Does what |
+|---|---|
+| serv nodes | Anyone may be one, with a stake. They run the app in a deterministic machine, serve its pages, and post the hash of its state to the chain |
+| The EVM chain | Keeps the log, holds the rent and the stakes, and judges: a node that posts a wrong hash is proven wrong on the chain, one machine step at a time, and loses its stake |
 
-The machine layer is not a server beside the chain. Its nodes hold no
-authority: the EVM chain orders the writes and settles every dispute, and
-any node can be replaced by another that replays the log.
+A node is not a server beside the chain. It holds no authority: the chain
+settles every dispute, and any node can be replaced by another that replays
+the log. Until other operators join, the first nodes are run by the project
+itself: results are still judged by the chain, but the service is only as
+available as those nodes.
 
-The hardest part of the machine layer is that unchanged Linux software must
+The hardest part is that unchanged Linux software must
 give the same result on every node. A probe on 2026-12-17 showed it can:
 ordinary Ubuntu RISC-V programs, run twice in a deterministic RISC-V
 machine, ended in the same hash of the whole machine, with the clock and

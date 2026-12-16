@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
-	"math/big"
 	"mime"
 	"net"
 	"net/http"
@@ -32,7 +31,6 @@ import (
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/evm"
 	"github.com/sgnd/serv/internal/node"
-	"github.com/sgnd/serv/internal/onchain"
 	"github.com/sgnd/serv/internal/wasm"
 )
 
@@ -54,12 +52,6 @@ Usage:
         Bring up everything one file describes: for each app, build it, start
         a node, put its code and its static site on the chain, and serve.
         Run it again after a change: only what changed is written.
-
-  serv open   -rpc url -contract 0x... [-allow "call(types)"] [-chain-id n] [-max-cost wei] [-addr host:port]
-        Open an app that lives in a contract. This is a client on your own
-        device, like a browser: it reads the app from the chain and serves it
-        to your browser at a local address. With SERV_KEY set it can also
-        send the writes you allow with -allow, signed with your account.
 
   serv run [-input file] [-limit steps] program [arguments]
         Run a program in serv's own machine (RISC-V). The program is an
@@ -111,8 +103,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runNode(ctx, args[1:], stdout, stderr)
 	case "up":
 		return up(ctx, args[1:], stdout, stderr)
-	case "open":
-		return open(ctx, args[1:], stdout, stderr)
 	case "run":
 		return runMachine(args[1:], stdout, stderr)
 	case "court":
@@ -161,7 +151,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
-	client, err := dialEVM(ctx, *rpc, *contractHex, true, stdout)
+	client, err := dialEVM(ctx, *rpc, *contractHex, stdout)
 	if err != nil {
 		return err
 	}
@@ -173,8 +163,8 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 }
 
 // dialEVM connects to the EVM chain at rpc with the account of SERV_KEY.
-// With needLog, an empty contractHex puts a new log contract on the chain.
-func dialEVM(ctx context.Context, rpc, contractHex string, needLog bool, stdout io.Writer) (*evm.Client, error) {
+// An empty contractHex puts a new log contract on the chain.
+func dialEVM(ctx context.Context, rpc, contractHex string, stdout io.Writer) (*evm.Client, error) {
 	key := os.Getenv("SERV_KEY")
 	if key == "" {
 		return nil, errors.New("set SERV_KEY to the private key of the account that pays for writes")
@@ -190,7 +180,7 @@ func dialEVM(ctx context.Context, rpc, contractHex string, needLog bool, stdout 
 	if err != nil {
 		return nil, err
 	}
-	if contractHex == "" && needLog {
+	if contractHex == "" {
 		if contract, err = client.Deploy(ctx); err != nil {
 			return nil, err
 		}
@@ -236,10 +226,6 @@ type appConfig struct {
 	BuildEnv []string `yaml:"build_env"` // extra environment for it
 	Code     string   `yaml:"code"`      // WebAssembly file of the app
 	Site     string   `yaml:"site"`      // folder of the static site
-
-	// An app with "contract" lives in that contract only: no node runs for it.
-	Contract string `yaml:"contract"` // build artifact of a contract that extends ServSite
-	Address  string `yaml:"address"`  // where it is deployed; empty deploys it
 }
 
 func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -264,12 +250,6 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	listens := make(map[string]string)
 	for name, app := range cfg.Apps {
-		if app.Contract != "" {
-			if cfg.Chain == nil || app.Code != "" || app.Listen != "" {
-				return fmt.Errorf("%s: app %q has \"contract\": it needs \"chain\" and takes no \"code\" or \"listen\"", *file, name)
-			}
-			continue
-		}
 		if app.Listen == "" {
 			return fmt.Errorf("%s: app %q has no \"listen\"", *file, name)
 		}
@@ -292,11 +272,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var client *evm.Client               // one account for all apps, so their transactions queue behind each other
 	follow := time.Duration(0)
 	if cfg.Chain != nil {
-		needLog := false // only apps that run on nodes use the log contract
-		for _, app := range cfg.Apps {
-			needLog = needLog || app.Contract == ""
-		}
-		if client, err = dialEVM(ctx, cfg.Chain.RPC, cfg.Chain.Contract, needLog, stdout); err != nil {
+		if client, err = dialEVM(ctx, cfg.Chain.RPC, cfg.Chain.Contract, stdout); err != nil {
 			return err
 		}
 		follow = 2 * time.Second
@@ -318,12 +294,6 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			if err := cmd.Run(); err != nil {
 				return fmt.Errorf("building %q: %w", name, err)
 			}
-		}
-		if app.Contract != "" {
-			if err := upContract(ctx, client, root, name, app, cfg.Chain.RPC, stdout); err != nil {
-				return fmt.Errorf("%s: %w", name, err)
-			}
-			continue
 		}
 		var n *node.Node
 		banner := fmt.Sprintf("app %q, chain in memory (lost on exit)", name)
@@ -361,9 +331,6 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		nodes = append(nodes, running{n, app.Listen, banner})
 	}
 
-	if len(nodes) == 0 {
-		return nil // every app lives in a contract: nothing is left to run
-	}
 	// Serve every app; the first one that fails stops the others.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -377,122 +344,6 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	wg.Wait()
 	return errors.Join(errs...)
-}
-
-// upContract brings up an app that lives in a contract: deploy the contract
-// unless it has an address, then publish the site into it.
-func upContract(ctx context.Context, client *evm.Client, root *os.Root, name string, app appConfig, rpc string, stdout io.Writer) error {
-	var target *onchain.App
-	if app.Address != "" {
-		addr, err := evm.ParseAddress(app.Address)
-		if err != nil {
-			return err
-		}
-		target = onchain.New(client, addr)
-	} else {
-		artifact, err := root.ReadFile(app.Contract)
-		if err != nil {
-			return err
-		}
-		if target, err = onchain.Deploy(ctx, client, artifact); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "serv: %s: contract deployed at %s; write it into \"address\"\n", name, target.Address())
-	}
-	if app.Site != "" {
-		read, err := readSite(root, app.Site)
-		if err != nil {
-			return err
-		}
-		files := make(map[string]onchain.File, len(read))
-		for p, f := range read {
-			files[p] = onchain.File{ContentType: f.ContentType, Data: f.Data}
-		}
-		sent, err := target.Publish(ctx, files)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "serv: %s: site of %d files, %d transactions sent\n", name, len(files), sent)
-	}
-	fmt.Fprintf(stdout, "serv: %s lives on the chain. Open it with: serv open -rpc %s -contract %s\n", name, rpc, target.Address())
-	return nil
-}
-
-// open runs the local client for an app that lives in a contract.
-func open(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("serv open", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	rpc := fs.String("rpc", "", "JSON-RPC address of a node of the chain")
-	contractHex := fs.String("contract", "", "address of the app's contract")
-	addr := fs.String("addr", "127.0.0.1:7379", "local address to open in your browser")
-	chainID := fs.Uint64("chain-id", 0, "refuse to start unless the node serves this chain (0: do not check)")
-	maxCost := fs.String("max-cost", "10000000000000000", "most one transaction may cost, in wei")
-	var allow []string
-	fs.Func("allow", "a call the page may ask you to sign, like \"sign(string)\"; repeat for more", func(v string) error {
-		allow = append(allow, v)
-		return nil
-	})
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if *rpc == "" || *contractHex == "" {
-		return errors.New("-rpc and -contract are required")
-	}
-	contract, err := evm.ParseAddress(*contractHex)
-	if err != nil {
-		return err
-	}
-	limit, ok := new(big.Int).SetString(*maxCost, 10)
-	if !ok || limit.Sign() <= 0 {
-		return errors.New("-max-cost must be a positive number of wei")
-	}
-	key := os.Getenv("SERV_KEY") // no key: read only
-	if host, _, err := net.SplitHostPort(*addr); key != "" && (err != nil || !isLoopback(host)) {
-		return errors.New("with SERV_KEY set, -addr must be a loopback address such as 127.0.0.1: anyone who reaches the address can send your transactions")
-	}
-	client, err := evm.Dial(ctx, *rpc, key, chain.Address{})
-	if err != nil {
-		return err
-	}
-	if got := client.ChainID(); *chainID != 0 && got.Cmp(new(big.Int).SetUint64(*chainID)) != 0 {
-		return fmt.Errorf("the node serves chain %s, not chain %d", got, *chainID)
-	}
-	client.LimitCost(limit)
-	ln, err := net.Listen("tcp", *addr)
-	if err != nil {
-		return fmt.Errorf("listening on %s: %w", *addr, err)
-	}
-	srv := &http.Server{
-		Handler:           onchain.New(client, contract).Handler(allow...),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      2 * time.Minute,
-		IdleTimeout:       2 * time.Minute,
-	}
-	mode := "read only (set SERV_KEY to write with your account)"
-	if client.Address() != (chain.Address{}) {
-		mode = fmt.Sprintf("signs as %s on chain %s, only these calls: %s", client.Address(), client.ChainID(), strings.Join(allow, " "))
-		if len(allow) == 0 {
-			mode = "no call is allowed, so nothing is signed (name calls with -allow)"
-		}
-	}
-	fmt.Fprintf(stdout, "serv: http://%s shows the app at %s, read from the chain; %s\n", ln.Addr(), contract, mode)
-	failed := make(chan error, 1)
-	go func() { failed <- srv.Serve(ln) }()
-	select {
-	case err = <-failed:
-	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		err = srv.Shutdown(shutdown)
-		<-failed // Serve has returned http.ErrServerClosed
-	}
-	return err
-}
-
-func isLoopback(host string) bool {
-	ip := net.ParseIP(host)
-	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
 // readSite reads every file under dir. Paths use "/" and are relative to dir.
