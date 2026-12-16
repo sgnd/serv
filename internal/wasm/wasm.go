@@ -48,6 +48,7 @@ func New(ctx context.Context) (*Runtime, error) {
 	}
 	b := rt.NewHostModuleBuilder("serv")
 	b.NewFunctionBuilder().WithFunc(hostRequest).Export("request")
+	b.NewFunctionBuilder().WithFunc(hostHeaders).Export("headers")
 	b.NewFunctionBuilder().WithFunc(hostRespond).Export("respond")
 	b.NewFunctionBuilder().WithFunc(hostNow).Export("now")
 	b.NewFunctionBuilder().WithFunc(hostSender).Export("sender")
@@ -126,6 +127,11 @@ func fill(m api.Module, ptr, size uint32, v []byte) int64 {
 
 func hostRequest(ctx context.Context, m api.Module, ptr, size uint32) int64 {
 	return fill(m, ptr, size, current(ctx).req.Payload)
+}
+
+// hostHeaders gives the headers of the request: "name: value" lines.
+func hostHeaders(ctx context.Context, m api.Module, ptr, size uint32) int64 {
+	return fill(m, ptr, size, current(ctx).req.Headers)
 }
 
 func hostRespond(ctx context.Context, m api.Module, ptr, size uint32) {

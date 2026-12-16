@@ -45,7 +45,7 @@ func query(t *testing.T, n *node.Node, payload string) string {
 	t.Helper()
 	var out []byte
 	var err error
-	n.View(func(m *state.Machine) { out, err = m.Query([]byte(payload), 0) })
+	n.View(func(m *state.Machine) { out, err = m.Query([]byte(payload), nil, 0) })
 	if err != nil {
 		t.Fatalf("query %q: %v", payload, err)
 	}
@@ -60,14 +60,14 @@ func TestAppRunsFromTheLog(t *testing.T) {
 	c := &chain.Mem{Now: func() uint64 { return 1700000000 }}
 	a := newNode(t, c, chain.Address{0xaa})
 
-	if _, err := a.Write(ctx, state.EncodeCall([]byte("GET /count\n"))); !errors.Is(err, state.ErrNoApp) {
+	if _, err := a.Write(ctx, state.EncodeCall([]byte("GET /count\n"), nil)); !errors.Is(err, state.ErrNoApp) {
 		t.Fatalf("call before deploy: error = %v, want ErrNoApp", err)
 	}
 	if _, err := a.Deploy(ctx, buildGuestbook(t)); err != nil {
 		t.Fatal(err)
 	}
 	for i, msg := range []string{"halo dari Jakarta", "second"} {
-		res, err := a.Write(ctx, state.EncodeCall([]byte("POST /sign\n"+msg)))
+		res, err := a.Write(ctx, state.EncodeCall([]byte("POST /sign\n"+msg), nil))
 		if err != nil || string(res.Value) != "200 text/plain; charset=utf-8\n"+string(rune('1'+i)) {
 			t.Fatalf("sign %d = %q, %v", i+1, res.Value, err)
 		}
@@ -75,7 +75,7 @@ func TestAppRunsFromTheLog(t *testing.T) {
 
 	// A failing call must leave nothing behind, although it wrote before it failed.
 	before := a.Status().Root
-	if _, err := a.Write(ctx, state.EncodeCall([]byte("POST /crash\n"))); !errors.Is(err, state.ErrAppFailed) {
+	if _, err := a.Write(ctx, state.EncodeCall([]byte("POST /crash\n"), nil)); !errors.Is(err, state.ErrAppFailed) {
 		t.Fatalf("crash: error = %v, want ErrAppFailed", err)
 	}
 	if a.Status().Root != before {
@@ -116,7 +116,7 @@ func TestCodeThatDoesNotMatchItsHashIsRefused(t *testing.T) {
 	if _, err := n.Write(ctx, state.EncodeAppCommit([32]byte{1})); !errors.Is(err, state.ErrBadApp) {
 		t.Fatalf("commit error = %v, want ErrBadApp", err)
 	}
-	if _, err := n.Write(ctx, state.EncodeCall([]byte("GET /count\n"))); !errors.Is(err, state.ErrNoApp) {
+	if _, err := n.Write(ctx, state.EncodeCall([]byte("GET /count\n"), nil)); !errors.Is(err, state.ErrNoApp) {
 		t.Fatalf("call error = %v, want ErrNoApp", err)
 	}
 }
@@ -127,8 +127,31 @@ func TestCodeThatIsNotWebAssemblyFailsTheCall(t *testing.T) {
 	if _, err := n.Deploy(ctx, []byte("plain text")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := n.Write(ctx, state.EncodeCall([]byte("GET /count\n")))
+	_, err := n.Write(ctx, state.EncodeCall([]byte("GET /count\n"), nil))
 	if !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), "not a valid WebAssembly module") {
 		t.Fatalf("call error = %v, want ErrAppFailed naming the module", err)
+	}
+}
+
+// An app in WebAssembly is given the headers of the request and sets its own.
+func TestAnAppSeesHeadersAndSetsThem(t *testing.T) {
+	n := newNode(t, &chain.Mem{}, chain.Address{1})
+	if _, err := n.Deploy(context.Background(), buildGuestbook(t)); err != nil {
+		t.Fatal(err)
+	}
+	visit := func(headers string) string {
+		var out []byte
+		var err error
+		n.View(func(m *state.Machine) { out, err = m.Query([]byte("GET /visit"), []byte(headers), 0) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if got := visit(""); got != "200\ncontent-type: text/plain; charset=utf-8\nset-cookie: seen=1; Path=/\n\nwelcome\n" {
+		t.Errorf("the first visit: %q", got)
+	}
+	if got := visit("host: example.org\ncookie: seen=1\n"); got != "200 text/plain; charset=utf-8\nwelcome back\n" {
+		t.Errorf("the second visit: %q", got)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgnd/serv/internal/rv"
 	"github.com/sgnd/serv/internal/state"
 )
 
@@ -81,10 +82,10 @@ func TestAnOrdinaryWebProgramIsAnApp(t *testing.T) {
 	if got := string(store["file/data/guestbook.txt"]); got != want {
 		t.Errorf("the stored file: %q", got)
 	}
-	if got := ask("POST /sign\n"); !strings.HasPrefix(got, "400 ") {
+	if got := ask("POST /sign\n"); !strings.HasPrefix(got, "400") {
 		t.Errorf("an empty message: %q", got)
 	}
-	if got := ask("GET /nothing"); !strings.HasPrefix(got, "404 ") {
+	if got := ask("GET /nothing"); !strings.HasPrefix(got, "404") {
 		t.Errorf("an unknown path: %q", got)
 	}
 
@@ -109,9 +110,10 @@ func TestAnswerForms(t *testing.T) {
 	for _, c := range []struct{ name, out, want string }{
 		{"status and type", "Status: 201 Created\r\nContent-Type: text/plain\r\n\r\nhi", "201 text/plain\nhi"},
 		{"plain line ends", "Content-Type: a/b\n\nbody\n\nmore", "200 a/b\nbody\n\nmore"},
-		{"no type", "X-Other: 1\n\n", "200 application/octet-stream\n"},
+		{"no type, another header", "X-Other: 1\n\n", "200\ncontent-type: application/octet-stream\nx-other: 1\n\n"},
+		{"nothing but an empty line", "\nx", "200 application/octet-stream\nx"},
 		{"an empty type", "Content-Type:\n\nx", "200 application/octet-stream\nx"},
-		{"the first empty line ends the head", "Content-Type: t/p\r\nX: y\n\nStatus: 500\r\n\r\nz", "200 t/p\nStatus: 500\r\n\r\nz"},
+		{"the first empty line ends the head", "Content-Type: t/p\r\nX: y\n\nStatus: 500\r\n\r\nz", "200\ncontent-type: t/p\nx: y\n\nStatus: 500\r\n\r\nz"},
 	} {
 		got, err := answer([]byte(c.out))
 		if err != nil || string(got) != c.want {
@@ -145,5 +147,20 @@ func TestBrokenProgramsFail(t *testing.T) {
 		if out, err := (Either{Program: started(code, 0)}).Run([32]byte{}, code, state.Request{Payload: []byte("GET /")}, memory{}); err == nil {
 			t.Errorf("answered %q", out)
 		}
+	}
+}
+
+// A program that is started for every request finds the headers in its
+// environment, as CGI says.
+func TestAProgramSeesHeaders(t *testing.T) {
+	code := guestbook(t)
+	m, err := rv.LoadELF(code, []string{"app"}, nil, nil)
+	if err != nil || m == nil {
+		t.Fatal(err)
+	}
+	r := started(code, 0)
+	out, err := r.Run([32]byte{}, code, state.Request{Time: 5, Payload: []byte("GET /count"), Headers: []byte("host: example.org\ncontent-type: text/plain\ncookie: a=b\n")}, memory{})
+	if err != nil || !strings.HasPrefix(string(out), "200 ") {
+		t.Errorf("with headers: %q, %v", out, err)
 	}
 }

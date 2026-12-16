@@ -87,26 +87,34 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 	if method == "" || target == "" || strings.ContainsFunc(method+target, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
 		return nil, errors.New("the request line is not a method and a target")
 	}
+	headers := headerLines(req.Headers)
 	if r.server != nil {
-		return r.serve(method, target, body, req, store)
+		return r.serve(method, target, headers, body, req, store)
 	}
-	env := []string{
+	env := []string{"HTTP_HOST=app"} // a request without a Host; one that has it follows and wins
+	for _, h := range headers {
+		name := "HTTP_" + strings.ToUpper(strings.ReplaceAll(h[0], "-", "_"))
+		if h[0] == "content-type" {
+			name = "CONTENT_TYPE"
+		}
+		env = append(env, name+"="+h[1])
+	}
+	env = append(env,
 		"GATEWAY_INTERFACE=CGI/1.1",
 		"SERVER_PROTOCOL=HTTP/1.1",
 		"SERVER_SOFTWARE=serv",
 		"SERVER_NAME=app",
 		"SERVER_PORT=80",
-		"HTTP_HOST=app",
 		"REMOTE_ADDR=0.0.0.0",
 		"SCRIPT_NAME=",
-		"REQUEST_METHOD=" + method,
-		"REQUEST_URI=" + target,
-		"PATH_INFO=" + path,
-		"QUERY_STRING=" + query,
-		"CONTENT_LENGTH=" + strconv.Itoa(len(body)),
-		"SERV_TIME=" + strconv.FormatUint(req.Time, 10),
-		"SERV_SENDER=" + hex.EncodeToString(req.Sender[:]),
-	}
+		"REQUEST_METHOD="+method,
+		"REQUEST_URI="+target,
+		"PATH_INFO="+path,
+		"QUERY_STRING="+query,
+		"CONTENT_LENGTH="+strconv.Itoa(len(body)),
+		"SERV_TIME="+strconv.FormatUint(req.Time, 10),
+		"SERV_SENDER="+hex.EncodeToString(req.Sender[:]),
+	)
 	m, err := rv.LoadELF(code, []string{"app"}, env, body)
 	if err != nil {
 		return nil, err
@@ -145,6 +153,7 @@ func tail(b []byte) string {
 // return before it is dropped.
 func answer(out []byte) ([]byte, error) {
 	status, kind := 200, ""
+	var extra [][2]string
 	for {
 		line, rest, found := bytes.Cut(out, []byte("\n"))
 		if !found {
@@ -170,20 +179,49 @@ func answer(out []byte) ([]byte, error) {
 			status = n
 		case "content-type":
 			kind = value
+		default:
+			extra = append(extra, [2]string{strings.ToLower(strings.TrimSpace(name)), value})
 		}
 	}
-	return form(status, kind, out)
+	return form(status, kind, extra, out)
 }
 
-// form is an answer the way the node serves it.
-func form(status int, kind string, body []byte) ([]byte, error) {
+// headerLines takes apart the headers of a request ("name: value" lines).
+func headerLines(headers []byte) [][2]string {
+	var out [][2]string
+	for line := range strings.SplitSeq(string(headers), "\n") {
+		if name, value, ok := strings.Cut(line, ": "); ok {
+			out = append(out, [2]string{name, value})
+		}
+	}
+	return out
+}
+
+// form is an answer the way the node serves it: the short form when the
+// program set nothing but a status and a content type, the full form with
+// its other headers (a cookie, a place to go to) otherwise.
+func form(status int, kind string, extra [][2]string, body []byte) ([]byte, error) {
 	if strings.ContainsFunc(kind, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 		return nil, errors.New("the program wrote a content type with a control character")
 	}
 	if kind == "" {
 		kind = "application/octet-stream"
 	}
-	return append([]byte(strconv.Itoa(status)+" "+kind+"\n"), body...), nil
+	if len(extra) == 0 {
+		return append([]byte(strconv.Itoa(status)+" "+kind+"\n"), body...), nil
+	}
+	out := []byte(strconv.Itoa(status) + "\ncontent-type: " + kind + "\n")
+	for _, h := range extra {
+		line := []byte(h[0] + ": " + h[1] + "\n")
+		if !state.ValidHeaders(line) || bytes.Count(line, []byte("\n")) != 1 { // one header, not two in the clothes of one
+			return nil, fmt.Errorf("the program wrote a header the node cannot pass on: %q", h[0])
+		}
+		out = append(out, line...)
+	}
+	if len(out) > state.MaxHeaders {
+		return nil, fmt.Errorf("the program wrote more than %d bytes of headers", state.MaxHeaders)
+	}
+	return append(append(out, '\n'), body...), nil
 }
 
 // Either runs a Linux program with Program and any other code with Other.

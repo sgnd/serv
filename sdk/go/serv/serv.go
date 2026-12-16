@@ -27,6 +27,9 @@ import (
 //go:wasmimport serv request
 func hostRequest(ptr unsafe.Pointer, size uint32) int64
 
+//go:wasmimport serv headers
+func hostHeaders(ptr unsafe.Pointer, size uint32) int64
+
 //go:wasmimport serv respond
 func hostRespond(ptr unsafe.Pointer, size uint32)
 
@@ -58,6 +61,10 @@ type Request struct {
 	Path   string // without the query
 	Query  string // after the "?", not decoded
 	Body   []byte
+	// Header holds the headers the node passes on, by name in lower case:
+	// host, accept, authorization, content-type, cookie, if-none-match,
+	// origin, x-csrf-token, x-requested-with.
+	Header map[string]string
 }
 
 // Response is the app's answer to an HTTP request.
@@ -65,6 +72,9 @@ type Response struct {
 	Status int
 	Type   string // content type
 	Body   []byte
+	// Header are more headers of the answer, such as {"location", "/"} or
+	// {"set-cookie", "a=b"}: a name in lower case and a value on one line.
+	Header [][2]string
 }
 
 // Text is a plain text answer.
@@ -80,11 +90,25 @@ func ServeHTTP(handle func(Request) Response) {
 		line, body, _ := bytes.Cut(raw, []byte("\n"))
 		method, target, _ := strings.Cut(string(line), " ")
 		path, query, _ := strings.Cut(target, "?")
-		r := handle(Request{Method: method, Path: path, Query: query, Body: body})
+		header := map[string]string{}
+		lines := fetch(func(buf []byte) int64 { return hostHeaders(ptr(buf), uint32(len(buf))) })
+		for line := range strings.SplitSeq(string(lines), "\n") {
+			if name, value, ok := strings.Cut(line, ": "); ok {
+				header[name] = value
+			}
+		}
+		r := handle(Request{Method: method, Path: path, Query: query, Body: body, Header: header})
 		if r.Status < 200 || r.Status > 599 {
 			r.Status = 500
 		}
-		return append([]byte(strconv.Itoa(r.Status)+" "+r.Type+"\n"), r.Body...)
+		if len(r.Header) == 0 {
+			return append([]byte(strconv.Itoa(r.Status)+" "+r.Type+"\n"), r.Body...)
+		}
+		out := []byte(strconv.Itoa(r.Status) + "\ncontent-type: " + r.Type + "\n")
+		for _, h := range r.Header {
+			out = append(out, h[0]+": "+h[1]+"\n"...)
+		}
+		return append(append(out, '\n'), r.Body...)
 	})
 }
 

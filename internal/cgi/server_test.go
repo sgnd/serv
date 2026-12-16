@@ -3,6 +3,10 @@ package cgi
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -54,7 +58,7 @@ func TestAServerStaysRunning(t *testing.T) {
 		t.Errorf("slow: %q", got)
 	}
 	// What is not there is the server's own 404.
-	if got := ask(r, store, true, "GET /none"); !strings.HasPrefix(got, "404 ") {
+	if got := ask(r, store, true, "GET /none"); !strings.HasPrefix(got, "404") {
 		t.Errorf("none: %q", got)
 	}
 
@@ -176,7 +180,7 @@ func TestAnswersOfAServer(t *testing.T) {
 		"a control byte":    {"HTTP/1.0 200 OK\r\nX: a\x00b\r\n\r\n", ""},
 		"nothing":           {"", ""},
 	} {
-		status, kind, body, err := parseAnswer([]byte(c.raw))
+		status, kind, _, body, err := parseAnswer([]byte(c.raw))
 		got := ""
 		if err == nil {
 			got = fmt.Sprintf("%d %s|%s", status, kind, body)
@@ -208,14 +212,14 @@ func TestANodeThatReplaysTheLogHasTheSameServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		if _, err := first.Write(ctx, state.EncodeCall([]byte("POST /hit\n"))); err != nil {
+		if _, err := first.Write(ctx, state.EncodeCall([]byte("POST /hit\n"), nil)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	hits := func(n *node.Node) string {
 		var out []byte
 		var err error
-		n.View(func(m *state.Machine) { out, err = m.Query([]byte("GET /hits"), 1_700_000_000) })
+		n.View(func(m *state.Machine) { out, err = m.Query([]byte("GET /hits"), nil, 1_700_000_000) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,5 +246,82 @@ func TestANodeThatReplaysTheLogHasTheSameServer(t *testing.T) {
 	}
 	if got := hits(first); !strings.Contains(got, "0 hits") || first.Status().Root != late.Status().Root {
 		t.Errorf("after a deploy: %q, roots equal: %v", got, first.Status().Root == late.Status().Root)
+	}
+}
+
+// A server is given the headers of the request, and its own headers reach
+// the client: a cookie, and a place to go to.
+func TestAServerSeesHeadersAndSetsThem(t *testing.T) {
+	code := program(t, "counter-server")
+	hash := [32]byte{1}
+	r, store := &Runner{}, memory{}
+	r.Start(hash, code, store)
+	out, err := r.Run(hash, code, state.Request{Payload: []byte("GET /login?name=ana"), Headers: []byte("host: example.org\n"), Query: true}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _, _ := strings.Cut(string(out), "\n\n")
+	for _, want := range []string{"303\n", "\nlocation: /me", "\nset-cookie: name=ana; Path=/; HttpOnly"} {
+		if !strings.Contains(head+"\n", want) {
+			t.Errorf("the answer lacks %q:\n%s", want, head)
+		}
+	}
+	out, err = r.Run(hash, code, state.Request{Payload: []byte("GET /me"), Headers: []byte("host: example.org\ncookie: name=ana\n"), Query: true}, store)
+	if err != nil || !strings.HasSuffix(string(out), "\nhello ana\n") {
+		t.Errorf("with the cookie: %q, %v", out, err)
+	}
+	if out, _ := r.Run(hash, code, state.Request{Payload: []byte("GET /me"), Query: true}, store); !strings.HasPrefix(string(out), "401") {
+		t.Errorf("without the cookie: %q", out)
+	}
+}
+
+func TestFormsOfAnAnswer(t *testing.T) {
+	short, err := form(200, "text/plain", nil, []byte("hi"))
+	if err != nil || string(short) != "200 text/plain\nhi" {
+		t.Errorf("short: %q, %v", short, err)
+	}
+	full, err := form(302, "", [][2]string{{"location", "/x"}, {"set-cookie", "a=b"}, {"set-cookie", "c=d"}}, []byte("hi"))
+	if err != nil || string(full) != "302\ncontent-type: application/octet-stream\nlocation: /x\nset-cookie: a=b\nset-cookie: c=d\n\nhi" {
+		t.Errorf("full: %q, %v", full, err)
+	}
+	for name, h := range map[string][2]string{
+		"a name with a space":      {"x y", "v"},
+		"a name in capitals":       {"Location", "/x"},
+		"a value with a line":      {"location", "/x\nset-cookie: a=b"},
+		"an empty name":            {"", "v"},
+		"a value that is too long": {"x", strings.Repeat("v", state.MaxHeaders)},
+	} {
+		if out, err := form(200, "a/b", [][2]string{h}, nil); err == nil {
+			t.Errorf("%s was accepted: %q", name, out)
+		}
+	}
+}
+
+// The whole way through a node: a client logs in, is sent on, and is known
+// by its cookie; what the app must not set is not passed on.
+func TestHeadersThroughANode(t *testing.T) {
+	code := program(t, "counter-server")
+	n := node.New(&chain.Mem{}, chain.AppID{9}, chain.Address{1}, &Runner{})
+	if _, err := n.Deploy(context.Background(), code); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(n.Handler())
+	defer srv.Close()
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	res, err := client.Get(srv.URL + "/login?name=budi") // follows the redirect to /me
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != 200 || string(text) != "hello budi\n" || res.Request.URL.Path != "/me" {
+		t.Errorf("after the login: %d %q at %s", res.StatusCode, text, res.Request.URL.Path)
+	}
+	if res.Header.Get("X-Content-Type-Options") != "nosniff" || len(res.Header.Values("X-Content-Type-Options")) != 1 {
+		t.Errorf("nosniff: %v", res.Header.Values("X-Content-Type-Options"))
+	}
+	if res, err := http.Get(srv.URL + "/me"); err != nil || res.StatusCode != 401 {
+		t.Errorf("without the cookie: %v, %v", res, err)
 	}
 }

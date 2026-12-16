@@ -8,7 +8,7 @@ The aim: people move from an ordinary server without rewriting. So serv is
 to speak what popular tools already speak (the S3 API, the Redis protocol,
 the Postgres protocol, container images), not only an API of its own.
 
-State: v0.10.0, checked on a local chain only.
+State: v0.11.0, checked on a local chain only.
 
 ## Apps
 
@@ -18,7 +18,7 @@ State: v0.10.0, checked on a local chain only.
 | Go program compiled to WebAssembly with the serv SDK | works | `examples/guestbook` |
 | Rust, C, C++, Zig (statically linked) | not yet | Expected to need little: not tried, no test |
 | Python, Node.js, PHP, Ruby, Java, .NET | not yet | Need the interpreter and its files in the machine: a file tree from an image, and more system calls |
-| A program that stays running (a server that listens on a TCP port) | works, in part | Started once, when it is deployed; what it keeps in memory stays from one request to the next and is the same on every node. A request reaches it as one HTTP connection. The program runs only while it answers: between requests it stands still, so a timer or a background worker moves only then. Its memory starts anew with every deploy and may be 64 MiB at most; a program has 100 million steps to start listening, and what it does after it first sleeps while listening waits for the first request. The wall clock is the time of the request, so it can step back a little between two requests of one block. The answer must be plain HTTP/1.0 (no `Transfer-Encoding`). Standard output holds 1 MiB over the life of the server. Not yet: `writev`, `readv`, `ppoll` and `MSG_PEEK` on a socket, level-triggered polling, more than one connection at a time, WebSocket and other long connections, the request's own headers, connections out, a program that blocks in `accept` instead of using a poller |
+| A program that stays running (a server that listens on a TCP port) | works, in part | Started once, when it is deployed; what it keeps in memory stays from one request to the next and is the same on every node. A request reaches it as one HTTP connection. The program runs only while it answers: between requests it stands still, so a timer or a background worker moves only then. Its memory starts anew with every deploy and may be 64 MiB at most; a program has 100 million steps to start listening, and what it does after it first sleeps while listening waits for the first request. The wall clock is the time of the request, so it can step back a little between two requests of one block. The answer must be plain HTTP/1.0 (no `Transfer-Encoding`). Standard output holds 1 MiB over the life of the server. Not yet: `writev`, `readv`, `ppoll` and `MSG_PEEK` on a socket, level-triggered polling, more than one connection at a time, WebSocket and other long connections, connections out, a program that blocks in `accept` instead of using a poller |
 | Container image (Dockerfile, OCI image) | not yet | |
 | Outgoing network calls from an app | not yet | Every node must see the same answer: needs a design |
 
@@ -45,7 +45,7 @@ State: v0.10.0, checked on a local chain only.
 |---|---|---|
 | Static site | works | Files as blobs in the log, served by any node |
 | Two nodes with different accounts on one chain agree; an account that is not a writer is refused | works | |
-| Dynamic site (HTTP requests to an app) | works | Request headers and cookies do not reach the app yet |
+| Dynamic site (HTTP requests to an app) | works | The app is given these headers of the request: `Host`, `Accept`, `Authorization`, `Content-Type`, `Cookie`, `If-None-Match`, `Origin`, `X-CSRF-Token`, `X-Requested-With`. Its own headers reach the client (a cookie, a redirect), except those of the connection. **A request that changes something is written to the log with its body and these headers, for everyone to read and for good**: a password, a session cookie or a token sent with a `POST` is public until private data is there |
 | `serv.yaml` with several apps, `serv up` | works | |
 | `docker-compose.yml` | not yet | |
 | Custom domain, TLS | not yet | |

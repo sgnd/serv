@@ -36,6 +36,19 @@ func main() {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		fmt.Fprintf(w, "%d hits %v at %s\n", hits, names, time.Now().UTC().Format(time.RFC3339))
 	})
+	// A visitor says who they are; the server remembers it in a cookie.
+	http.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "name", Value: r.URL.Query().Get("name"), Path: "/", HttpOnly: true})
+		http.Redirect(w, r, "/me", http.StatusSeeOther)
+	})
+	http.HandleFunc("/me", func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie("name")
+		if err != nil {
+			http.Error(w, "not logged in", http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprintf(w, "hello %s\n", c.Value)
+	})
 	// Writes the count to a file: a file of a program on serv is kept on the chain.
 	http.HandleFunc("/save", func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()

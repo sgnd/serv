@@ -170,7 +170,7 @@ payment.
 | Wanted | How it maps to serv | State |
 |---|---|---|
 | Static site | The files go into the log as blobs; a node serves them over HTTP | done |
-| Dynamic site | An app answers HTTP requests | done, without headers and cookies |
+| Dynamic site | An app answers HTTP requests | done, with a short list of request headers and the app's own answer headers |
 | Deploy like a compose file | One file names the app, its code and its site; `serv up` writes it to the chain | done: `serv.yaml` with several apps. Services of other kinds (SQL, containers) cannot be named in it yet |
 | Database (SQL) | SQLite inside the state machine | planned |
 | Any container, any Linux software | serv's own RISC-V machine answers Linux system calls itself, so an unchanged program runs the same on every node. Slower than a normal server | started: a statically linked program with threads and files is an app of a node, one run a request (`examples/guestbook-linux`). Not yet: a program that stays running, network, a whole container image, disputes on the chain |

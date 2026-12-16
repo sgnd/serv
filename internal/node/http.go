@@ -198,13 +198,18 @@ func jsonAnswer(w http.ResponseWriter, v []byte) {
 
 func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.RequestURI()
+	headers, ok := requestHeaders(r)
+	if !ok {
+		http.Error(w, "the headers of the request are larger than "+strconv.Itoa(state.MaxHeaders)+" bytes", http.StatusRequestHeaderFieldsTooLarge)
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		n.write(w, r, func(body []byte) []byte {
 			payload := append([]byte(r.Method+" "+target+"\n"), body...)
 			if len(payload) > state.MaxValue {
 				return nil
 			}
-			return state.EncodeCall(payload)
+			return state.EncodeCall(payload, headers)
 		}, appAnswer)
 		return
 	}
@@ -225,7 +230,7 @@ func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		out, err = m.Query([]byte(http.MethodGet+" "+target+"\n"), uint64(time.Now().Unix()))
+		out, err = m.Query([]byte(http.MethodGet+" "+target+"\n"), headers, uint64(time.Now().Unix()))
 	})
 	switch {
 	case found:
@@ -241,18 +246,77 @@ func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// appAnswer writes what the app answered. An answer that starts with a line
-// "<status> <content type>" sets both; anything else is sent as it is.
+// passedOn are the headers of a request an app is given. The list is short
+// on purpose: a request that changes something is written to the log with
+// its headers, for everyone to read and for good.
+var passedOn = []string{"Accept", "Authorization", "Content-Type", "Cookie", "If-None-Match", "Origin", "X-Csrf-Token", "X-Requested-With"}
+
+// requestHeaders returns the headers the app is given, in the form of
+// state.ValidHeaders: lower-case names in a fixed order, a header sent
+// more than once joined into one line. It reports false when they are too
+// many bytes.
+func requestHeaders(r *http.Request) ([]byte, bool) {
+	var b []byte
+	add := func(name, value string) {
+		if value == "" || strings.ContainsFunc(value, func(c rune) bool { return c < ' ' || c == 0x7f }) {
+			return
+		}
+		b = append(b, strings.ToLower(name)+": "+value+"\n"...)
+	}
+	add("host", r.Host)
+	for _, name := range passedOn {
+		separator := ", "
+		if name == "Cookie" {
+			separator = "; "
+		}
+		add(name, strings.Join(r.Header.Values(name), separator))
+	}
+	return b, len(b) <= state.MaxHeaders
+}
+
+// notFromApp are headers an app cannot set: they describe the connection,
+// which is the node's.
+var notFromApp = map[string]bool{
+	"connection": true, "content-length": true, "date": true, "keep-alive": true, "proxy-authenticate": true,
+	"proxy-authorization": true, "te": true, "trailer": true, "transfer-encoding": true, "upgrade": true,
+	"x-content-type-options": true,
+}
+
+// appAnswer writes what the app answered. There are two forms. The short
+// one starts with a line "<status> <content type>". The full one starts
+// with a line "<status>", then header lines "name: value", then an empty
+// line. The body follows. Anything else is sent as it is.
 func appAnswer(w http.ResponseWriter, out []byte) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	head, body, ok := bytes.Cut(out, []byte("\n"))
-	if ok && len(head) > 4 && head[3] == ' ' {
-		if status, err := strconv.Atoi(string(head[:3])); err == nil && status >= 200 && status < 600 {
-			w.Header().Set("Content-Type", string(head[4:]))
-			w.WriteHeader(status)
-			_, _ = w.Write(body)
+	status, err := strconv.Atoi(string(head[:min(3, len(head))]))
+	switch {
+	case !ok || len(head) < 3 || err != nil || status < 200 || status > 599:
+	case len(head) > 4 && head[3] == ' ':
+		w.Header().Set("Content-Type", string(head[4:]))
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+		return
+	case len(head) == 3:
+		lines, rest, found := bytes.Cut(body, []byte("\n\n"))
+		if bytes.HasPrefix(body, []byte("\n")) { // no header lines at all
+			lines, rest, found = nil, body[1:], true
+		}
+		if !found || !state.ValidHeaders(append(bytes.Clone(lines), '\n')) && len(lines) > 0 {
+			http.Error(w, "the app's answer has header lines the node cannot pass on", http.StatusBadGateway)
 			return
 		}
+		for line := range bytes.SplitSeq(lines, []byte("\n")) {
+			if name, value, ok := strings.Cut(string(line), ": "); ok && !notFromApp[name] {
+				w.Header().Add(name, value)
+			}
+		}
+		if w.Header().Get("Content-Type") == "" {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(rest)
+		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	_, _ = w.Write(out)

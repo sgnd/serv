@@ -43,6 +43,13 @@ func handle(r serv.Request) serv.Response {
 		return serv.Response{Status: 200, Type: "text/plain; charset=utf-8", Body: out}
 	case "GET /count":
 		return serv.Text(200, strconv.Itoa(count()))
+	case "GET /visit": // remembers a visitor by a cookie
+		if r.Header["cookie"] == "seen=1" {
+			return serv.Text(200, "welcome back\n")
+		}
+		answer := serv.Text(200, "welcome\n")
+		answer.Header = [][2]string{{"set-cookie", "seen=1; Path=/"}}
+		return answer
 	case "POST /crash":
 		serv.Set("count", []byte("999")) // must never be kept: the call fails
 		panic("crash requested")

@@ -67,6 +67,9 @@ type Request struct {
 	Time    uint64        // block time of the entry, or the node's clock for a query
 	Sender  chain.Address // account that sent the entry; zero for a query
 	Payload []byte
+	// Headers are the headers of the request the node passes on, one
+	// "name: value" line each, names in lower case (see ValidHeaders).
+	Headers []byte
 	// Query is set for a question: what the app changes while it answers
 	// is not kept, in its stored values or anywhere else.
 	Query bool
@@ -147,7 +150,40 @@ func EncodeAppChunk(part []byte) []byte { return field([]byte{OpAppChunk}, part)
 
 func EncodeAppCommit(sum [32]byte) []byte { return field([]byte{OpAppCommit}, sum[:]) }
 
-func EncodeCall(payload []byte) []byte { return field([]byte{OpCall}, payload) }
+func EncodeCall(payload, headers []byte) []byte {
+	return field(field([]byte{OpCall}, payload), headers)
+}
+
+// MaxHeaders is the most bytes of headers a request carries.
+const MaxHeaders = 8 << 10
+
+// ValidHeaders reports whether headers are lines "name: value\n", with a
+// name of lower-case letters, digits and hyphens and a value without
+// control characters. An app is only ever given headers of this form.
+func ValidHeaders(headers []byte) bool {
+	if len(headers) > MaxHeaders {
+		return false
+	}
+	for len(headers) > 0 {
+		line, rest, found := bytes.Cut(headers, []byte("\n"))
+		name, value, ok := bytes.Cut(line, []byte(": "))
+		if !found || !ok || len(name) == 0 {
+			return false
+		}
+		for _, c := range name {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+		for _, c := range value {
+			if c < ' ' || c == 0x7f {
+				return false
+			}
+		}
+		headers = rest
+	}
+	return true
+}
 
 // EncodeSitePut makes path a file of the site. The file is the blobs named
 // by parts, one after another; they must be in the blob store already.
@@ -295,11 +331,14 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		}
 		return Result{Value: sum[:], Found: true}, nil
 	case OpCall:
-		payload := r.value()
+		payload, headers := r.value(), r.value()
 		if !r.done() {
 			return Result{}, r.fail()
 		}
-		out, err := m.call(Request{Time: e.Time, Sender: e.Sender, Payload: payload}, true)
+		if !ValidHeaders(headers) {
+			return Result{}, fmt.Errorf("%w: headers are not lines of a name and a value", ErrBadEntry)
+		}
+		out, err := m.call(Request{Time: e.Time, Sender: e.Sender, Payload: payload, Headers: headers}, true)
 		if err != nil {
 			return Result{}, err
 		}
@@ -361,8 +400,11 @@ func (m *Machine) HasBlob(sum [32]byte) bool {
 }
 
 // Query asks the app a question. Whatever the app writes is thrown away.
-func (m *Machine) Query(payload []byte, now uint64) ([]byte, error) {
-	return m.call(Request{Time: now, Payload: payload}, false)
+func (m *Machine) Query(payload, headers []byte, now uint64) ([]byte, error) {
+	if !ValidHeaders(headers) {
+		return nil, fmt.Errorf("%w: headers are not lines of a name and a value", ErrBadEntry)
+	}
+	return m.call(Request{Time: now, Payload: payload, Headers: headers}, false)
 }
 
 // SQLQuery answers a SQL question as JSON. It cannot change the database.

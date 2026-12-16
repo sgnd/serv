@@ -76,7 +76,7 @@ func (r *Runner) Process() []byte {
 // serve hands the server one request and returns its answer. The server
 // works on a copy of itself; the copy takes its place when the request is
 // one that counts and was answered.
-func (r *Runner) serve(method, target string, body []byte, req state.Request, store state.Store) ([]byte, error) {
+func (r *Runner) serve(method, target string, headers [][2]string, body []byte, req state.Request, store state.Store) ([]byte, error) {
 	limit := r.Limit
 	if limit == 0 {
 		limit = DefaultLimit
@@ -90,8 +90,14 @@ func (r *Runner) serve(method, target string, body []byte, req state.Request, st
 	m.Files = files{store}
 	lost := m.FilesLost
 	var text bytes.Buffer
-	fmt.Fprintf(&text, "%s %s HTTP/1.0\r\nHost: app\r\nContent-Length: %d\r\nServ-Time: %d\r\nServ-Sender: %x\r\n\r\n",
-		method, target, len(body), req.Time, req.Sender[:])
+	fmt.Fprintf(&text, "%s %s HTTP/1.0\r\n", method, target)
+	if len(headers) == 0 || headers[0][0] != "host" {
+		text.WriteString("Host: app\r\n")
+	}
+	for _, h := range headers { // of the form of state.ValidHeaders: no line ends in them
+		text.WriteString(h[0] + ": " + h[1] + "\r\n")
+	}
+	fmt.Fprintf(&text, "Content-Length: %d\r\nServ-Time: %d\r\nServ-Sender: %x\r\n\r\n", len(body), req.Time, req.Sender[:])
 	text.Write(body)
 	if !m.Deliver(text.Bytes(), req.Time) {
 		return nil, errors.New("the request is too large for the program")
@@ -111,11 +117,11 @@ func (r *Runner) serve(method, target string, body []byte, req state.Request, st
 	if m.Pages() > r.pages() {
 		return nil, fmt.Errorf("the program holds more than %d MiB of memory", r.pages()>>8)
 	}
-	status, kind, answer, err := parseAnswer(m.Response())
+	status, kind, extra, answer, err := parseAnswer(m.Response())
 	if err != nil {
 		return nil, err
 	}
-	out, err := form(status, kind, answer)
+	out, err := form(status, kind, extra, answer)
 	if err != nil || req.Query {
 		return out, err
 	}
@@ -131,38 +137,38 @@ func (r *Runner) serve(method, target string, body []byte, req state.Request, st
 // follows. It is read here by rules of our own: whether an answer is
 // accepted decides whether a request counts, so every node must decide the
 // same, whatever version of Go it was built with.
-func parseAnswer(raw []byte) (status int, kind string, body []byte, err error) {
+func parseAnswer(raw []byte) (status int, kind string, extra [][2]string, body []byte, err error) {
 	head, body, found := bytes.Cut(raw, []byte("\r\n\r\n"))
 	if !found || len(head) > 64<<10 {
-		return 0, "", nil, errors.New("the program's answer has no header lines followed by an empty line")
+		return 0, "", nil, nil, errors.New("the program's answer has no header lines followed by an empty line")
 	}
 	lines := strings.Split(string(head), "\r\n")
 	first := lines[0]
 	if len(first) < 12 || first[:7] != "HTTP/1." || first[7] != '0' && first[7] != '1' || first[8] != ' ' || len(first) > 12 && first[12] != ' ' {
-		return 0, "", nil, errors.New("the program's answer does not start with an HTTP status line")
+		return 0, "", nil, nil, errors.New("the program's answer does not start with an HTTP status line")
 	}
 	status, err = strconv.Atoi(first[9:12])
 	if err != nil || status < 200 || status > 599 {
-		return 0, "", nil, fmt.Errorf("the program answered with status %q", first[9:12])
+		return 0, "", nil, nil, fmt.Errorf("the program answered with status %q", first[9:12])
 	}
 	length, seen := -1, map[string]bool{}
 	for _, line := range lines {
 		if strings.ContainsFunc(line, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
-			return 0, "", nil, errors.New("the program's answer has a control character in its header")
+			return 0, "", nil, nil, errors.New("the program's answer has a control character in its header")
 		}
 	}
 	for _, line := range lines[1:] {
 		name, value, ok := strings.Cut(line, ":")
 		if !ok || name == "" || strings.ContainsAny(name, " \t") {
-			return 0, "", nil, fmt.Errorf("the program wrote a header line without a name and a colon: %q", line)
+			return 0, "", nil, nil, fmt.Errorf("the program wrote a header line without a name and a colon: %q", line)
 		}
 		name, value = strings.ToLower(name), strings.Trim(value, " \t")
 		switch name {
 		case "transfer-encoding":
-			return 0, "", nil, errors.New("the program answered in pieces (Transfer-Encoding), which HTTP/1.0 does not have")
+			return 0, "", nil, nil, errors.New("the program answered in pieces (Transfer-Encoding), which HTTP/1.0 does not have")
 		case "content-length", "content-type":
 			if seen[name] {
-				return 0, "", nil, fmt.Errorf("the program wrote %s twice", name)
+				return 0, "", nil, nil, fmt.Errorf("the program wrote %s twice", name)
 			}
 			seen[name] = true
 		}
@@ -171,13 +177,16 @@ func parseAnswer(raw []byte) (status int, kind string, body []byte, err error) {
 			kind = value
 		case "content-length":
 			if value == "" || len(value) > 8 || strings.Trim(value, "0123456789") != "" {
-				return 0, "", nil, fmt.Errorf("the program wrote the length %q", value)
+				return 0, "", nil, nil, fmt.Errorf("the program wrote the length %q", value)
 			}
 			length, _ = strconv.Atoi(value)
+		case "date", "connection": // of the connection, which is not the client's
+		default:
+			extra = append(extra, [2]string{name, value})
 		}
 	}
 	if length >= 0 && length != len(body) {
-		return 0, "", nil, fmt.Errorf("the program said its answer is %d bytes and wrote %d", length, len(body))
+		return 0, "", nil, nil, fmt.Errorf("the program said its answer is %d bytes and wrote %d", length, len(body))
 	}
-	return status, kind, body, nil
+	return status, kind, extra, body, nil
 }
