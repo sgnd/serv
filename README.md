@@ -4,7 +4,7 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.11.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**State: v0.12.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
 
 What runs on serv today, and what does not yet: [docs/compatibility.md](docs/compatibility.md).
 
@@ -102,7 +102,7 @@ An app is a WebAssembly module. In Go it uses [the SDK](sdk/go/serv/serv.go): a 
 | `internal/node` | A node: follows the log, serves reads, sends writes |
 | `sdk/go/serv` | What an app written in Go imports |
 | `examples/guestbook` | A small app: static page, dynamic site, `serv.yaml` |
-| `contracts/` | The log contract and its tests |
+| `contracts/` | The contracts (the log, the court, the rent) and their tests |
 | `docs/design.md` | The design |
 
 ## Checks
@@ -119,7 +119,7 @@ anvil &
 SERV_TEST_RPC=http://127.0.0.1:8545 go test ./internal/evm
 ```
 
-After a change to `contracts/ServLog.sol`, run `forge build` and copy the new bytecode into `internal/evm/servlog.hex`; `TestBytecodeMatchesTheBuild` fails until you do.
+After a change to `contracts/ServLog.sol`, run `forge build` and copy the new bytecode into `internal/evm/servlog.hex`; `TestBytecodeMatchesTheBuild` fails until you do. The same holds for `contracts/ServRent.sol` and `internal/evm/servrent.hex`.
 
 ## License
 
@@ -218,3 +218,16 @@ Early: the court judges bare machine code only (RV64IM). A Linux program
 runs in the machine, but the contract that takes one step does not know
 Linux mode yet, so its result cannot be disputed on the chain. All of this
 is checked on a local chain only.
+
+## Rent
+
+An app is rented by the hour and paid for in advance, as a server is. The owner of the app pays, in a token of the chain (a stablecoin); the people who use the app pay nothing and need no wallet. Amounts are in the smallest unit of the token.
+
+```sh
+serv rent deploy -rpc <url> -token 0x... -floor 1000 -rate 2500   # once: a rent contract
+serv rent pay    -rpc <url> -rent 0x... -app shop -months 1        # a month is 30 days
+serv rent status -rpc <url> -rent 0x... -app shop
+serv node -rpc <url> -contract 0x... -rent 0x... -app shop         # serves while the rent is paid
+```
+
+In `serv.yaml` the rent contract is `rent:` under `chain:`. A node that asks rent answers `402 Payment Required` once the paid hours are over; `/_serv/status` still says until when the rent was paid. The rate can never be set below the floor the contract was created with. What is not there yet is in [the list of what works](docs/compatibility.md).

@@ -8,7 +8,7 @@ The aim: people move from an ordinary server without rewriting. So serv is
 to speak what popular tools already speak (the S3 API, the Redis protocol,
 the Postgres protocol, container images), not only an API of its own.
 
-State: v0.11.0, checked on a local chain only.
+State: v0.12.0, checked on a local chain only.
 
 ## Apps
 
@@ -56,7 +56,8 @@ State: v0.11.0, checked on a local chain only.
 |---|---|---|
 | A wrong result of bare machine code is proven wrong on the chain | works | Local chain |
 | The same for a Linux program | not yet | The judge on the chain does not know Linux mode |
-| A network of nodes with stakes, rent | not yet | |
+| Rent: an app is paid for by the hour, in advance, in a token of the chain (a stablecoin); the people who use the app pay nothing | works, in part | `contracts/ServRent.sol`, `serv rent deploy`, `pay`, `status`. One rate for every app, set by one account (the keeper) and never below a floor fixed when the contract is put on the chain. A node started with a rent contract serves an app only while its rent is paid; `/_serv/status` is always served. Not there yet: a rate by size (memory, storage, traffic), a floor computed from real costs, paying the nodes that did the work (the keeper collects), money back for hours not used, and a node that stops replaying a log nobody pays for. Checked on a local chain with a test token only, never with a real stablecoin |
+| A network of nodes with stakes | not yet | |
 | Private data | not yet | |
 | A public test network | not yet | |
 

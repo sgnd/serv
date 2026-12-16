@@ -220,6 +220,10 @@ func (n *Node) redisDo(ctx context.Context, w *bufio.Writer, args [][]byte) (qui
 		r.fail("wrong number of arguments for '%s'", strings.ToLower(name))
 		return false
 	}
+	if until, paid := n.Paid(); !paid && name != "PING" && name != "QUIT" {
+		r.fail("%s", unpaid(until))
+		return false
+	}
 	for _, key := range keysOf(name, args) {
 		if len(key) == 0 || len(key) > state.MaxKey || bytes.IndexByte(key, 0) >= 0 {
 			r.fail("a key is 1 to %d bytes, none of them 0", state.MaxKey)

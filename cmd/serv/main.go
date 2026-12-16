@@ -36,7 +36,7 @@ import (
 	"github.com/sgnd/serv/internal/wasm"
 )
 
-const version = "0.11.0"
+const version = "0.12.0"
 
 const usage = `serv runs apps and their services on a blockchain.
 
@@ -44,7 +44,7 @@ Usage:
   serv dev    [-addr host:port] [-app name]
         Run one node on a chain held in memory. Everything is lost on exit.
 
-  serv node   -rpc url [-contract 0x...] [-app name] [-addr host:port]
+  serv node   -rpc url [-contract 0x...] [-rent 0x...] [-app name] [-addr host:port]
         Run one node on an EVM chain. The account's private key is read from
         the environment variable SERV_KEY. Without -contract a new log
         contract is put on the chain and its address is printed. An app that
@@ -70,6 +70,16 @@ Usage:
         a stake, and answer challenges. watch: run the same program, and
         challenge a node that posted another result. The chain judges the
         one step the two differ on; the wrong side loses its stake.
+
+  serv rent deploy -rpc url -token 0x... -floor n -rate n
+  serv rent pay    -rpc url -rent 0x... [-app name] -hours n | -months n [-max n]
+  serv rent status -rpc url -rent 0x... [-app name]
+        An app is rented by the hour and paid in advance, in a token of the
+        chain (a stablecoin); the people who use the app pay nothing.
+        deploy: put a new rent contract on the chain; this account sets the
+        rate, never below the floor. pay: buy hours (a month is 30 days).
+        Amounts are in the smallest unit of the token. A node started with
+        -rent serves an app only while its rent is paid.
 
   serv deploy [-node url] app.wasm
         Give a running node the code of the app. The node writes it to the
@@ -109,6 +119,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runMachine(args[1:], stdout, stderr)
 	case "court":
 		return courtCommand(ctx, args[1:], stdout, stderr)
+	case "rent":
+		return rentCommand(ctx, args[1:], stdout, stderr)
 	case "deploy":
 		return deploy(ctx, args[1:], stdout, stderr)
 	default:
@@ -144,6 +156,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	app := fs.String("app", "app", "app name")
 	addr := fs.String("addr", "127.0.0.1:7378", "address to listen on")
 	redis := fs.String("redis", "", "local address for Redis clients, such as 127.0.0.1:6379; empty: none")
+	rent := fs.String("rent", "", "address of the rent contract; empty: the node asks no rent")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -162,6 +175,11 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	n, banner, err := openApp(ctx, client, *app, runner(rt), stdout)
 	if err != nil {
 		return err
+	}
+	if *rent != "" {
+		if err := askRent(ctx, n, client, *rent, *app, stdout); err != nil {
+			return err
+		}
 	}
 	return serve(ctx, n, *addr, *redis, 2*time.Second, stdout, banner)
 }
@@ -226,6 +244,7 @@ type config struct {
 	Chain *struct {
 		RPC      string `yaml:"rpc"`
 		Contract string `yaml:"contract"`
+		Rent     string `yaml:"rent"` // address of the rent contract; absent: the nodes ask no rent
 	} `yaml:"chain"` // absent: a chain held in memory
 	Apps map[string]appConfig `yaml:"apps"`
 }
@@ -319,6 +338,10 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			n = node.New(&chain.Mem{}, appID(name), chain.Address{}, runner(rt))
 		} else if n, banner, err = openApp(ctx, client, name, runner(rt), stdout); err != nil {
 			return err
+		} else if cfg.Chain.Rent != "" {
+			if err := askRent(ctx, n, client, cfg.Chain.Rent, name, stdout); err != nil {
+				return err
+			}
 		}
 		if app.Code != "" {
 			code, err := root.ReadFile(app.Code)

@@ -40,11 +40,15 @@ func (n *Node) Handler() http.Handler {
 	mux.HandleFunc("GET /_serv/status", func(w http.ResponseWriter, _ *http.Request) {
 		s := n.Status()
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{ // a failed write to the client has no one to report to
+		status := map[string]any{
 			"applied": s.Applied,
 			"head":    hex.EncodeToString(s.Head[:]),
 			"root":    hex.EncodeToString(s.Root[:]),
-		})
+		}
+		if until, paid := n.Paid(); until != 0 || !paid {
+			status["paid_until"], status["paid"] = until, paid
+		}
+		_ = json.NewEncoder(w).Encode(status) // a failed write to the client has no one to report to
 	})
 	mux.HandleFunc("GET /_serv/kv/{key}", func(w http.ResponseWriter, r *http.Request) {
 		var v []byte
@@ -139,7 +143,7 @@ func (n *Node) Handler() http.Handler {
 	mux.HandleFunc(strings.TrimSuffix(s3Root, "/"), n.serveS3) // the list of buckets, without the slash
 	mux.HandleFunc(s3Root, n.serveS3)
 	mux.HandleFunc("/", n.serveApp)
-	return Guard(mux)
+	return Guard(n.rented(mux))
 }
 
 // Guard keeps other web pages away from a handler on the user's machine. A page in the operator's
@@ -251,6 +255,26 @@ func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 	default:
 		appAnswer(w, out)
 	}
+}
+
+// rented serves the app while its rent is paid. The status of the node is
+// always served: it is how one sees that the rent ran out.
+func (n *Node) rented(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if until, paid := n.Paid(); !paid && r.URL.Path != "/_serv/status" {
+			http.Error(w, unpaid(until), http.StatusPaymentRequired)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// unpaid says that the rent ran out, for whoever asked.
+func unpaid(until uint64) string {
+	if until == 0 {
+		return "the rent of this app was never paid; its owner pays it with: serv rent pay"
+	}
+	return "the rent of this app ran out at " + time.Unix(int64(until), 0).UTC().Format(time.RFC3339) + "; its owner pays it with: serv rent pay"
 }
 
 // passedOn are the headers of a request an app is given. The list is short

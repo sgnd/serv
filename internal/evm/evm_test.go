@@ -80,6 +80,128 @@ func TestBytecodeMatchesTheBuild(t *testing.T) {
 	}
 }
 
+func TestRentBytecodeMatchesTheBuild(t *testing.T) {
+	for file, have := range map[string]string{"ServRent.sol/ServRent": servRentHex, "TestToken.sol/TestToken": testToken(t)} {
+		raw, err := os.ReadFile("../../out/" + file + ".json")
+		if err != nil {
+			t.Skip("no forge build output; run forge build to check the embedded bytecode")
+		}
+		var artifact struct {
+			Bytecode struct {
+				Object string `json:"object"`
+			} `json:"bytecode"`
+		}
+		if err := json.Unmarshal(raw, &artifact); err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimPrefix(artifact.Bytecode.Object, "0x") != strings.TrimSpace(have) {
+			t.Errorf("the embedded bytecode of %s is not that of the current build", file)
+		}
+	}
+}
+
+func testToken(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/testtoken.hex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// TestRentOnAChain pays the rent of an app with a token on a real EVM node.
+func TestRentOnAChain(t *testing.T) {
+	url := os.Getenv("SERV_TEST_RPC")
+	if url == "" {
+		t.Skip("SERV_TEST_RPC is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	keeper, err := Dial(ctx, url, anvilKey0, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := hex.DecodeString(strings.TrimSpace(testToken(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := keeper.Create(ctx, code) // the keeper holds all of it
+	if err != nil {
+		t.Fatal(err)
+	}
+	floor, rate := big.NewInt(1000), big.NewInt(2500)
+	if _, err := keeper.DeployRent(ctx, token, floor, big.NewInt(999)); err == nil {
+		t.Error("a rate below the floor was deployed")
+	}
+	if _, err := keeper.DeployRent(ctx, keeper.Address(), floor, rate); err == nil {
+		t.Error("a rent without a token was deployed")
+	}
+	rent, err := keeper.DeployRent(ctx, token, floor, rate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := chain.AppID{4}
+	if until, err := keeper.PaidUntil(ctx, rent, app); err != nil || until != 0 {
+		t.Fatalf("before any payment: %d, %v", until, err)
+	}
+	if _, err := keeper.PaidUntil(ctx, keeper.Address(), app); err == nil {
+		t.Error("an address without a contract answered as a rent")
+	}
+	gotToken, gotRate, err := keeper.RentTerms(ctx, rent)
+	if err != nil || gotToken != token || gotRate.Cmp(rate) != 0 {
+		t.Fatalf("terms: %s %v, %v", gotToken, gotRate, err)
+	}
+
+	// More than the payer allows: nothing is sent.
+	if _, _, err := keeper.PayRent(ctx, rent, app, 2, big.NewInt(4999)); err == nil {
+		t.Error("paid more than the most allowed")
+	}
+	if _, _, err := keeper.PayRent(ctx, rent, app, 0, nil); err == nil {
+		t.Error("paid for no hours")
+	}
+	now := uint64(time.Now().Unix())
+	cost, until, err := keeper.PayRent(ctx, rent, app, 2, big.NewInt(5000))
+	if err != nil || cost.Cmp(big.NewInt(5000)) != 0 {
+		t.Fatalf("paying: %v, %v", cost, err)
+	}
+	if until < now+7200-60 || until > now+7200+600 {
+		t.Errorf("paid until %d, want about %d", until, now+7200)
+	}
+	_, more, err := keeper.PayRent(ctx, rent, app, 1, nil)
+	if err != nil || more != until+3600 {
+		t.Errorf("a third hour: %d, %v; want %d", more, err, until+3600)
+	}
+	balance, err := keeper.Call(ctx, token, CallData("balanceOf(address)", Word(rent[:])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, err := balance.Big(0); err != nil || held.Cmp(big.NewInt(7500)) != 0 {
+		t.Errorf("the rent contract holds %v, %v; want 7500", held, err)
+	}
+
+	// An account without the token cannot pay, and gets no hours.
+	poor, err := Dial(ctx, url, anvilKey1, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := chain.AppID{5}
+	if _, _, err := poor.PayRent(ctx, rent, other, 1, nil); err == nil {
+		t.Error("an account without the token paid")
+	}
+	if until, err := poor.PaidUntil(ctx, rent, other); err != nil || until != 0 {
+		t.Errorf("hours without payment: %d, %v", until, err)
+	}
+
+	// A client without a key reads the rent.
+	reader, err := Dial(ctx, url, "", chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reader.PaidUntil(ctx, rent, app); err != nil || got != more {
+		t.Errorf("read without a key: %d, %v", got, err)
+	}
+}
+
 // TestOnAChain runs against a real EVM node. Start one with
 // `anvil` and set SERV_TEST_RPC=http://127.0.0.1:8545.
 func TestOnAChain(t *testing.T) {

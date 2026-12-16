@@ -35,6 +35,36 @@ type Node struct {
 	next    uint64     // seq of the next entry to apply
 	head    chain.Hash // head of the applied entries
 	clock   uint64     // time of the newest applied entry
+
+	rent      Rent   // nil: this node asks no rent
+	paidUntil uint64 // what rent answered last
+}
+
+// Rent tells the second up to which the rent of the node's app is paid.
+type Rent func(ctx context.Context) (uint64, error)
+
+// SetRent makes the node serve its app only while the rent is paid. It
+// reads the rent once; Sync reads it again.
+func (n *Node) SetRent(ctx context.Context, rent Rent) error {
+	until, err := rent(ctx)
+	if err != nil {
+		return err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.rent, n.paidUntil = rent, until
+	return nil
+}
+
+// Paid reports whether the node serves its app now, and the second up to
+// which the rent is paid (0 for a node that asks no rent).
+func (n *Node) Paid() (until uint64, paid bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.rent == nil {
+		return 0, true
+	}
+	return n.paidUntil, n.paidUntil > max(uint64(time.Now().Unix()), n.clock)
 }
 
 // Now is the second by which this node reads what runs out: its own clock,
@@ -158,6 +188,15 @@ func (n *Node) Sync(ctx context.Context) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	_, _, err := n.syncLocked(ctx, 0, false)
+	if n.rent != nil {
+		// A rent that cannot be read stays what it was: paid hours do not
+		// end because the chain was out of reach for a moment.
+		until, rentErr := n.rent(ctx)
+		if rentErr == nil {
+			n.paidUntil = until
+		}
+		err = errors.Join(err, rentErr)
+	}
 	return err
 }
 
