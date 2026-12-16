@@ -30,7 +30,7 @@ What this gives:
 - **History cannot be rewritten.** A node checks every entry against the head hash in the contract.
 - **A failed request changes nothing**, on every node alike.
 
-## What works today (v0.2.0)
+## What works today (v0.3.0)
 
 Checked on a local EVM chain (anvil), with and without a base fee:
 

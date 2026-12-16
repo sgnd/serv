@@ -1,5 +1,5 @@
 /serv
 *.test
 *.wasm
-/out/
-/cache/
+out/
+cache/

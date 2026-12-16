@@ -102,10 +102,10 @@ func TestOnAChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := chain.AppID{7}
-	if err := writer.Create(ctx, app); err != nil {
+	if err := writer.CreateApp(ctx, app); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.Create(ctx, app); err == nil {
+	if err := writer.CreateApp(ctx, app); err == nil {
 		t.Fatal("creating the same app twice succeeded")
 	}
 

@@ -39,6 +39,9 @@ const (
 	receiptPoll  = 200 * time.Millisecond
 )
 
+// ErrNoKey means a write was asked of a client that has no account.
+var ErrNoKey = errors.New("no private key: this client can only read")
+
 var (
 	selCreate   = selector("create(bytes32)")
 	selAppend   = selector("append(bytes32,bytes)")
@@ -69,21 +72,23 @@ type cursor struct {
 }
 
 // Dial connects to the node at url. keyHex is the account's private key as
-// hex; contract is the address of ServLog, or the zero address before Deploy.
+// hex, or empty for a client that only reads; contract is the address of ServLog, or the zero address before Deploy.
 func Dial(ctx context.Context, url, keyHex string, contract chain.Address) (*Client, error) {
-	raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(keyHex), "0x"))
-	if err != nil || len(raw) != 32 {
-		return nil, errors.New("private key must be 64 hex characters") // never echo the key
-	}
-	key := secp256k1.PrivKeyFromBytes(raw)
 	c := &Client{
 		url:      url,
 		http:     &http.Client{Timeout: 30 * time.Second},
-		key:      key,
 		contract: contract,
 		cursors:  make(map[chain.AppID]cursor),
 	}
-	copy(c.from[:], keccak(key.PubKey().SerializeUncompressed()[1:])[12:])
+	if keyHex != "" { // without a key the client can read but not send
+		raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(keyHex), "0x"))
+		if err != nil || len(raw) != 32 {
+			return nil, errors.New("private key must be 64 hex characters") // never echo the key
+		}
+		c.key = secp256k1.PrivKeyFromBytes(raw)
+		copy(c.from[:], keccak(c.key.PubKey().SerializeUncompressed()[1:])[12:])
+	}
+	var err error
 	var id string
 	if err := c.rpc(ctx, &id, "eth_chainId"); err != nil {
 		return nil, fmt.Errorf("asking the chain id: %w", err)
@@ -118,8 +123,8 @@ func (c *Client) Deploy(ctx context.Context) (chain.Address, error) {
 	return addr, nil
 }
 
-// Create registers app with this account as its owner and first writer.
-func (c *Client) Create(ctx context.Context, app chain.AppID) error {
+// CreateApp registers app with this account as its owner and first writer.
+func (c *Client) CreateApp(ctx context.Context, app chain.AppID) error {
 	if _, err := c.transact(ctx, &c.contract, append(slices.Clone(selCreate), app[:]...)); err != nil {
 		return fmt.Errorf("creating the app: %w", err)
 	}
@@ -288,6 +293,9 @@ type rpcLog struct {
 // transact signs a transaction with data to the address to (nil creates a
 // contract), sends it and waits for its receipt.
 func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte) (*receipt, error) {
+	if c.key == nil {
+		return nil, ErrNoKey
+	}
 	c.send.Lock()
 	defer c.send.Unlock()
 

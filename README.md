@@ -4,7 +4,7 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.2.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**State: v0.3.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
 
 ## Try it
 
@@ -122,3 +122,25 @@ After a change to `contracts/ServLog.sol`, run `forge build` and copy the new by
 ## License
 
 AGPL-3.0. See [LICENSE](LICENSE).
+
+## An app that lives in contracts only
+
+An app can also live on the chain with no node of its own. Its pages are
+stored as contract code, its logic is a contract, and a read is a free call
+answered by the chain's own nodes.
+
+```sh
+forge build examples/guestbook-onchain/Guestbook.sol -o examples/guestbook-onchain/out
+cd examples/guestbook-onchain
+SERV_KEY=<private key> serv up        # deploys the contract, publishes the site, then exits
+serv open -rpc <url> -contract <address>
+```
+
+`serv up` leaves nothing running. `serv open` is a client on your own device,
+as a browser is: it reads the app from the chain and shows it at a local
+address. With `SERV_KEY` set it sends your writes, signed with your account.
+
+What this mode cannot do yet: check the chain's answers with a light client
+(it trusts the RPC node you name), and anything the EVM itself cannot do,
+such as long computations or private data. `docs/design.md` says which mode
+fits which app.

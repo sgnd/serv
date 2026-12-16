@@ -114,10 +114,10 @@ func (n *Node) Handler() http.Handler {
 	})
 	mux.HandleFunc("/_serv/", http.NotFound)
 	mux.HandleFunc("/", n.serveApp)
-	return guard(mux)
+	return Guard(mux)
 }
 
-// guard keeps other web pages away from the node. A page in the operator's
+// Guard keeps other web pages away from a handler on the user's machine. A page in the operator's
 // browser can send requests to a local address; without this it could deploy
 // code and spend gas with the node's account.
 //
@@ -125,7 +125,7 @@ func (n *Node) Handler() http.Handler {
 //     foreign name pointed at 127.0.0.1 (DNS rebinding) is refused.
 //   - A request that changes something must come from the node's own pages:
 //     an Origin that is not this host, or a browser saying "cross-site", is refused.
-func guard(next http.Handler) http.Handler {
+func Guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := r.Host
 		if h, _, err := net.SplitHostPort(r.Host); err == nil {
