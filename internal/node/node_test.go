@@ -1,0 +1,150 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/state"
+)
+
+var app = chain.AppID{1}
+
+// Two nodes that write to one log, and a third that only replays it, must
+// hold the same state: that is what lets any node replace any other.
+func TestNodesOnOneLogAgree(t *testing.T) {
+	ctx := context.Background()
+	c := &chain.Mem{Now: func() uint64 { return 1000 }}
+	a, b := New(c, app, chain.Address{0xa}), New(c, app, chain.Address{0xb})
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range 500 {
+		n := a
+		if rng.IntN(2) == 0 {
+			n = b
+		}
+		key := fmt.Sprintf("k%d", rng.IntN(20))
+		var data []byte
+		switch rng.IntN(7) {
+		case 0:
+			data = state.EncodeKVSet(key, []byte{byte(i)})
+		case 1:
+			data = state.EncodeKVDel(key)
+		case 2:
+			data = state.EncodeCacheSet(key, []byte{byte(i)}, uint64(rng.IntN(50)))
+		case 3:
+			data = state.EncodeQueuePush("q", []byte{byte(i)})
+		case 4:
+			data = state.EncodeQueuePop("q")
+		case 5:
+			data = state.EncodeBlobPut([]byte{byte(i % 5)})
+		case 6:
+			data = []byte{200, byte(i)} // garbage is part of a real log
+		}
+		if _, err := n.Write(ctx, data); err != nil && !errors.Is(err, state.ErrBadEntry) {
+			t.Fatalf("Write %d: %v", i, err)
+		}
+	}
+	fresh := New(c, app, chain.Address{})
+	for name, n := range map[string]*Node{"a": a, "b": b, "fresh": fresh} {
+		if err := n.Sync(ctx); err != nil {
+			t.Fatalf("Sync %s: %v", name, err)
+		}
+	}
+	want := a.Status()
+	if want.Applied != 500 {
+		t.Fatalf("applied = %d, want 500", want.Applied)
+	}
+	if got := b.Status(); got != want {
+		t.Fatalf("node b = %+v, node a = %+v", got, want)
+	}
+	if got := fresh.Status(); got != want {
+		t.Fatalf("fresh node = %+v, node a = %+v", got, want)
+	}
+}
+
+// tampered serves a log whose entry 1 was changed after the chain hashed it.
+type tampered struct{ chain.Chain }
+
+func (c tampered) Read(ctx context.Context, id chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
+	entries, err := c.Chain.Read(ctx, id, from, limit)
+	for i := range entries {
+		if entries[i].Seq == 1 {
+			entries[i].Data = state.EncodeKVSet("a", []byte("forged"))
+		}
+	}
+	return entries, err
+}
+
+func TestSyncRejectsATamperedLog(t *testing.T) {
+	ctx := context.Background()
+	c := &chain.Mem{}
+	w := New(c, app, chain.Address{})
+	for _, v := range []string{"1", "2", "3"} {
+		if _, err := w.Write(ctx, state.EncodeKVSet("a", []byte(v))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := New(tampered{c}, app, chain.Address{}).Sync(ctx); !errors.Is(err, ErrDiverged) {
+		t.Fatalf("Sync error = %v, want ErrDiverged", err)
+	}
+}
+
+func TestHTTP(t *testing.T) {
+	srv := httptest.NewServer(New(&chain.Mem{}, app, chain.Address{}).Handler())
+	t.Cleanup(srv.Close)
+	do := func(method, path, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(context.Background(), method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, strings.TrimSpace(string(b))
+	}
+	steps := []struct {
+		method, path, body string
+		code               int
+		want               string
+	}{
+		{"GET", "/kv/user", "", 404, "not found"},
+		{"PUT", "/kv/user", "guest", 200, ""},
+		{"GET", "/kv/user", "", 200, "guest"},
+		{"DELETE", "/kv/user", "", 200, ""},
+		{"GET", "/kv/user", "", 404, "not found"},
+		{"PUT", "/cache/session?ttl=60", "tok", 200, ""},
+		{"GET", "/cache/session", "", 200, "tok"},
+		{"PUT", "/cache/session", "tok", 400, "ttl must be a number of seconds above 0"},
+		{"POST", "/queue/mail", "hello", 200, ""},
+		{"GET", "/queue/mail", "", 200, "1"},
+		{"POST", "/queue/mail/pop", "", 200, "hello"},
+		{"POST", "/queue/mail/pop", "", 204, ""},
+		{"POST", "/blob", "file", 200, "3b9c358f36f0a31b6ad3e14f309c7cf198ac9246e8316f9ce543d5b19ac02b80"},
+		{"GET", "/blob/3b9c358f36f0a31b6ad3e14f309c7cf198ac9246e8316f9ce543d5b19ac02b80", "", 200, "file"},
+		{"GET", "/blob/zz", "", 400, "blob address must be 64 hex characters"},
+		{"PUT", "/kv/big", strings.Repeat("x", state.MaxValue+1), 413, fmt.Sprintf("body is larger than %d bytes", state.MaxValue)},
+	}
+	for _, s := range steps {
+		code, got := do(s.method, s.path, s.body)
+		if code != s.code || got != s.want {
+			t.Fatalf("%s %s = %d %q; want %d %q", s.method, s.path, code, got, s.code, s.want)
+		}
+	}
+	if code, got := do("GET", "/status", ""); code != 200 || !strings.Contains(got, `"applied":7`) {
+		t.Fatalf("GET /status = %d %s; want 7 applied entries", code, got)
+	}
+}
