@@ -36,7 +36,7 @@ import (
 	"github.com/sgnd/serv/internal/wasm"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 const usage = `serv runs apps and their services on a blockchain.
 
@@ -60,6 +60,19 @@ Usage:
         device, like a browser: it reads the app from the chain and serves it
         to your browser at a local address. With SERV_KEY set it can also
         send the writes you allow with -allow, signed with your account.
+
+  serv run [-input file] [-limit steps] program
+        Run a program in serv's own machine (RISC-V, RV64IM). Every computer
+        takes the same steps and prints the same hash.
+
+  serv court deploy -rpc url -stake wei [-window seconds]
+  serv court post  -rpc url -court 0x... [-input file] program
+  serv court watch -rpc url -court 0x... [-input file] [-from id] program
+        deploy: put a new court on the chain; it has no owner.
+        post: run the program, post the hash of the result on the chain with
+        a stake, and answer challenges. watch: run the same program, and
+        challenge a node that posted another result. The chain judges the
+        one step the two differ on; the wrong side loses its stake.
 
   serv deploy [-node url] app.wasm
         Give a running node the code of the app. The node writes it to the
@@ -97,6 +110,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return up(ctx, args[1:], stdout, stderr)
 	case "open":
 		return open(ctx, args[1:], stdout, stderr)
+	case "run":
+		return runMachine(args[1:], stdout, stderr)
+	case "court":
+		return courtCommand(ctx, args[1:], stdout, stderr)
 	case "deploy":
 		return deploy(ctx, args[1:], stdout, stderr)
 	default:

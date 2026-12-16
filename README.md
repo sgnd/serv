@@ -4,7 +4,7 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.3.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**State: v0.4.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
 
 ## Try it
 
@@ -163,3 +163,31 @@ SQL whose result would differ between nodes is refused: `random()`, the date
 and time functions (use `now()`, the time of the block), `PRAGMA`, `ATTACH`.
 Not there yet: SQL from inside an app's code, and a limit on how long one
 statement may run.
+
+## The machine and the court
+
+serv has its own computer: a RISC-V machine (RV64IM) written from scratch
+in `internal/rv`. It has no clock, no random source and no devices, so the
+same program with the same input takes the same steps on every computer,
+and the whole machine has one hash.
+
+```sh
+serv run program.bin                      # steps, exit code, output and the hash
+```
+
+A node answers for its results on the chain. It posts the hash of the
+result with a stake; any other node that ran the same program and got
+another result challenges it. The two halve the run until one step is left,
+and a contract takes that step itself. The wrong side loses its stake.
+
+```sh
+SERV_KEY=<key> serv court deploy -rpc <url> -stake <wei>
+SERV_KEY=<key> serv court post   -rpc <url> -court <address> program.bin
+SERV_KEY=<key> serv court watch  -rpc <url> -court <address> program.bin
+```
+
+The court has no owner, and its rules cannot change after it is deployed.
+
+Early: a program is raw machine code for now (there is no loader for
+compiled programs yet), the machine does not run Linux, and all of this is
+checked on a local chain only.

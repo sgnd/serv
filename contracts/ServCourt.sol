@@ -206,6 +206,13 @@ contract ServCourt {
         return (c.challenger, c.turn, c.agreeStep, c.differStep, c.agreeHash, c.differHash);
     }
 
+    /// The step in the middle of what is still in dispute, and the hash the
+    /// claimer gave for it (meaningful while the challenger is to answer).
+    function middleOf(uint256 id) external view returns (uint64 step, bytes32 hash) {
+        Claim storage c = claims[id];
+        return (_middle(c), c.middleHash);
+    }
+
     /// Whether a claim stands: nobody proved it wrong in time.
     function isFinal(uint256 id) external view returns (bool) {
         return claims[id].status == Status.Final;

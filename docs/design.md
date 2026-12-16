@@ -30,7 +30,7 @@ What this gives:
 - **History cannot be rewritten.** A node checks every entry against the head hash in the contract.
 - **A failed request changes nothing**, on every node alike.
 
-## What works today (v0.3.0)
+## What works today (v0.4.0)
 
 Checked on a local EVM chain (anvil), with and without a base fee:
 
@@ -101,8 +101,13 @@ is not final yet (the challenger may have been a friend who lost on
 purpose): it is final only after a whole window with no challenge. The
 court has no owner and no way to change its rules.
 
-Not there yet: the node that posts and watches claims by itself, who may be
-a node for which app, payment (billing), the rest of what Linux needs (compressed and atomic instructions,
+`internal/court` is the node's side of it: `serv court post` runs a program,
+posts the result and answers challenges; `serv court watch` runs the same
+program and challenges a node that posted another result. On a local chain
+the two settle a wrong result by themselves, with no person involved.
+
+Not there yet: a claim bound to an app's log (today the two sides are given
+the same program by hand), who may be a node for which app, payment (billing), the rest of what Linux needs (compressed and atomic instructions,
 floating point, privileged mode, devices), a loader for compiled programs,
 and the official RISC-V tests.
 
