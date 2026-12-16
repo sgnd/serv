@@ -74,9 +74,9 @@ func TestOnAChain(t *testing.T) {
 		t.Error("a stranger changed the site")
 	}
 
-	reader := httptest.NewServer(New(dial(""), app.Address()).Handler())
+	reader := httptest.NewServer(New(dial(""), app.Address()).Handler("sign(string)"))
 	defer reader.Close()
-	writer := httptest.NewServer(stranger.Handler())
+	writer := httptest.NewServer(stranger.Handler("sign(string)"))
 	defer writer.Close()
 
 	get := func(base, path string) (int, string, string) {
@@ -132,6 +132,10 @@ func TestOnAChain(t *testing.T) {
 	}
 	if code, _, body := get(reader.URL, "/count"); code != 200 || body != "0" {
 		t.Errorf("count after refused writes = %d %q, want 0", code, body)
+	}
+	// The page may only ask for the calls the user allowed.
+	if code := post(writer.URL, "", `{"call":"seal()","args":[]}`); code != http.StatusForbidden {
+		t.Errorf("a call that is not allowed = %d, want 403", code)
 	}
 	if code := post(writer.URL, "", sign); code != http.StatusNoContent {
 		t.Errorf("write with an account = %d, want 204", code)

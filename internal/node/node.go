@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/state"
 )
 
@@ -36,7 +37,7 @@ type Node struct {
 // New returns a node for app on c. runner runs the app's code; nil gives a
 // node that serves the built-in services only and refuses calls to an app.
 func New(c chain.Chain, app chain.AppID, sender chain.Address, runner state.Runner) *Node {
-	return &Node{chain: c, app: app, sender: sender, machine: state.Machine{Runner: runner}}
+	return &Node{chain: c, app: app, sender: sender, machine: state.Machine{Runner: runner, SQL: sqldb.Engine{}}}
 }
 
 // Deploy writes code to the log in parts and makes it the app. Every node

@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math/big"
 	"mime"
 	"net"
 	"net/http"
@@ -54,11 +55,11 @@ Usage:
         a node, put its code and its static site on the chain, and serve.
         Run it again after a change: only what changed is written.
 
-  serv open   -rpc url -contract 0x... [-addr host:port]
+  serv open   -rpc url -contract 0x... [-allow "call(types)"] [-chain-id n] [-max-cost wei] [-addr host:port]
         Open an app that lives in a contract. This is a client on your own
         device, like a browser: it reads the app from the chain and serves it
         to your browser at a local address. With SERV_KEY set it can also
-        send your writes, signed with your account.
+        send the writes you allow with -allow, signed with your account.
 
   serv deploy [-node url] app.wasm
         Give a running node the code of the app. The node writes it to the
@@ -404,6 +405,13 @@ func open(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	rpc := fs.String("rpc", "", "JSON-RPC address of a node of the chain")
 	contractHex := fs.String("contract", "", "address of the app's contract")
 	addr := fs.String("addr", "127.0.0.1:7379", "local address to open in your browser")
+	chainID := fs.Uint64("chain-id", 0, "refuse to start unless the node serves this chain (0: do not check)")
+	maxCost := fs.String("max-cost", "10000000000000000", "most one transaction may cost, in wei")
+	var allow []string
+	fs.Func("allow", "a call the page may ask you to sign, like \"sign(string)\"; repeat for more", func(v string) error {
+		allow = append(allow, v)
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -414,16 +422,28 @@ func open(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	client, err := evm.Dial(ctx, *rpc, os.Getenv("SERV_KEY"), chain.Address{}) // no key: read only
+	limit, ok := new(big.Int).SetString(*maxCost, 10)
+	if !ok || limit.Sign() <= 0 {
+		return errors.New("-max-cost must be a positive number of wei")
+	}
+	key := os.Getenv("SERV_KEY") // no key: read only
+	if host, _, err := net.SplitHostPort(*addr); key != "" && (err != nil || !isLoopback(host)) {
+		return errors.New("with SERV_KEY set, -addr must be a loopback address such as 127.0.0.1: anyone who reaches the address can send your transactions")
+	}
+	client, err := evm.Dial(ctx, *rpc, key, chain.Address{})
 	if err != nil {
 		return err
 	}
+	if got := client.ChainID(); *chainID != 0 && got.Cmp(new(big.Int).SetUint64(*chainID)) != 0 {
+		return fmt.Errorf("the node serves chain %s, not chain %d", got, *chainID)
+	}
+	client.LimitCost(limit)
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		return fmt.Errorf("listening on %s: %w", *addr, err)
 	}
 	srv := &http.Server{
-		Handler:           onchain.New(client, contract).Handler(),
+		Handler:           onchain.New(client, contract).Handler(allow...),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      2 * time.Minute,
@@ -431,7 +451,10 @@ func open(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	mode := "read only (set SERV_KEY to write with your account)"
 	if client.Address() != (chain.Address{}) {
-		mode = "writes are signed as " + client.Address().String()
+		mode = fmt.Sprintf("signs as %s on chain %s, only these calls: %s", client.Address(), client.ChainID(), strings.Join(allow, " "))
+		if len(allow) == 0 {
+			mode = "no call is allowed, so nothing is signed (name calls with -allow)"
+		}
 	}
 	fmt.Fprintf(stdout, "serv: http://%s shows the app at %s, read from the chain; %s\n", ln.Addr(), contract, mode)
 	failed := make(chan error, 1)
@@ -445,6 +468,11 @@ func open(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		<-failed // Serve has returned http.ErrServerClosed
 	}
 	return err
+}
+
+func isLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
 // readSite reads every file under dir. Paths use "/" and are relative to dir.

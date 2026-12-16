@@ -27,7 +27,12 @@ contract Guestbook is ServSite {
         emit Signed(number, msg.sender);
     }
 
-    /// The dynamic paths: /list and /count.
+    /// The most messages one read of /list returns, so that a long guestbook
+    /// can never make the read too large for a node to answer.
+    uint256 public constant LIST_MAX = 50;
+
+    /// The dynamic paths: /list (the newest LIST_MAX messages, oldest first)
+    /// and /count.
     function _dynamic(string[] memory resource, KeyValue[] memory)
         internal
         view
@@ -41,7 +46,8 @@ contract Guestbook is ServSite {
         }
         if (name == keccak256("list")) {
             string memory out;
-            for (uint256 i = 0; i < messages.length; i++) {
+            uint256 from = messages.length > LIST_MAX ? messages.length - LIST_MAX : 0;
+            for (uint256 i = from; i < messages.length; i++) {
                 Message storage m = messages[i];
                 out = string.concat(out, _decimal(m.time), " ", _hex(m.sender), " ", m.text, "\n");
             }

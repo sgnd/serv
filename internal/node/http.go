@@ -98,6 +98,27 @@ func (n *Node) Handler() http.Handler {
 		n.View(func(m *state.Machine) { v, ok = m.Blob([32]byte(raw)) })
 		reply(w, v, ok)
 	})
+	// SQL: the body is {"sql":"...","args":[...]}. A write goes to the log;
+	// a query is answered from this node's copy and cannot change anything.
+	mux.HandleFunc("POST /_serv/sql", func(w http.ResponseWriter, r *http.Request) {
+		if req, ok := readSQL(w, r); ok {
+			n.commit(w, r, state.EncodeSQL(req.SQL, req.Args), jsonAnswer)
+		}
+	})
+	mux.HandleFunc("POST /_serv/sql/query", func(w http.ResponseWriter, r *http.Request) {
+		req, ok := readSQL(w, r)
+		if !ok {
+			return
+		}
+		var err error
+		var out []byte
+		n.View(func(m *state.Machine) { out, err = m.SQLQuery(req.SQL, req.Args, uint64(time.Now().Unix())) })
+		if err != nil {
+			appError(w, err)
+			return
+		}
+		jsonAnswer(w, out)
+	})
 	mux.HandleFunc("POST /_serv/deploy", func(w http.ResponseWriter, r *http.Request) {
 		code, err := io.ReadAll(http.MaxBytesReader(w, r.Body, state.MaxApp))
 		if err != nil {
@@ -149,6 +170,28 @@ func Guard(next http.Handler) http.Handler {
 }
 
 // serveApp answers a request for the app: from the site, or from its code.
+type sqlBody struct {
+	SQL  string          `json:"sql"`
+	Args json.RawMessage `json:"args"`
+}
+
+// readSQL reads the JSON body of a SQL request, or answers 400.
+func readSQL(w http.ResponseWriter, r *http.Request) (sqlBody, bool) {
+	var req sqlBody
+	// The SQL and its arguments must fit one log entry with room for framing.
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, state.MaxValue-64)).Decode(&req)
+	if err != nil || req.SQL == "" {
+		http.Error(w, `send JSON like {"sql":"SELECT ...","args":[]}, below `+strconv.Itoa(state.MaxValue-64)+" bytes", http.StatusBadRequest)
+		return req, false
+	}
+	return req, true
+}
+
+func jsonAnswer(w http.ResponseWriter, v []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(v) // nothing to do when the client went away
+}
+
 func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.RequestURI()
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -245,9 +288,14 @@ func (n *Node) write(w http.ResponseWriter, r *http.Request, encode func(body []
 		http.Error(w, "request is larger than "+strconv.Itoa(state.MaxValue)+" bytes", http.StatusRequestEntityTooLarge)
 		return
 	}
+	n.commit(w, r, entry, answer)
+}
+
+// commit writes one entry to the log and answers with what it gave back.
+func (n *Node) commit(w http.ResponseWriter, r *http.Request, entry []byte, answer func(http.ResponseWriter, []byte)) {
 	res, err := n.Write(r.Context(), entry)
 	switch {
-	case errors.Is(err, state.ErrBadEntry), errors.Is(err, state.ErrNoApp), errors.Is(err, state.ErrAppFailed):
+	case errors.Is(err, state.ErrBadEntry), errors.Is(err, state.ErrNoApp), errors.Is(err, state.ErrAppFailed), errors.Is(err, state.ErrSQL):
 		appError(w, err)
 	case err != nil:
 		slog.Error("write failed", "err", err)

@@ -37,6 +37,7 @@ abstract contract ServSite {
     error SiteIsSealed();
     error BadPartSize();
     error UnknownPart(bytes32 sum);
+    error NoContentType();
     error StoreFailed();
 
     modifier onlyOwner() {
@@ -67,6 +68,7 @@ abstract contract ServSite {
 
     /// Makes `path` the file made of `sums`, in order.
     function setFile(string calldata path, string calldata contentType, bytes32[] calldata sums) external onlyOwner {
+        if (bytes(contentType).length == 0) revert NoContentType();
         for (uint256 i = 0; i < sums.length; i++) {
             if (parts[sums[i]] == address(0)) revert UnknownPart(sums[i]);
         }

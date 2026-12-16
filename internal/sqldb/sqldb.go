@@ -27,6 +27,7 @@ const (
 // denied are the SQL functions whose result depends on the node, not the log.
 var denied = map[string]bool{
 	"random": true, "randomblob": true, "load_extension": true,
+	"sqlite_version": true, "sqlite_source_id": true, // differ between builds of a node
 	"date": true, "time": true, "datetime": true, "julianday": true, "unixepoch": true,
 	"strftime": true, "timediff": true,
 	"current_date": true, "current_time": true, "current_timestamp": true,

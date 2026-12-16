@@ -30,6 +30,7 @@ const (
 	OpCall      byte = 9  // request for the app
 	OpSitePut   byte = 10 // path, content type, SHA-256 of each blob the file is made of
 	OpSiteDel   byte = 11 // path
+	OpSQL       byte = 12 // SQL statements, arguments as a JSON array (may be empty)
 )
 
 const (
@@ -44,7 +45,15 @@ var (
 	ErrBadApp    = errors.New("app code does not match its hash")
 	ErrNoApp     = errors.New("no app is deployed")
 	ErrAppFailed = errors.New("app failed")
+	ErrSQL       = errors.New("SQL failed")
 )
+
+// SQLEngine is the SQL service: a database that is one image of bytes. Like
+// a Runner it must be deterministic. On an error Exec changes nothing.
+type SQLEngine interface {
+	Exec(image []byte, now uint64, sql string, args []byte) (newImage, answer []byte, err error)
+	Query(image []byte, now uint64, sql string, args []byte) (answer []byte, err error)
+}
 
 // Runner runs the code of an app for one request. It must be deterministic:
 // the same code, request and stored values give the same answer and the same
@@ -78,6 +87,7 @@ const (
 	pBlob  = "b\x00" // key: sha256 of the data
 	pApp   = "a\x00" // keys: pending, code, hash
 	pSite  = "s\x00" // key: path; value: length of the content type (1 byte) ‖ content type ‖ blob hashes
+	pSQL   = "d\x00" // key: "main"; value: the image of the database
 )
 
 // Machine holds the state of one app. The zero value is an empty machine.
@@ -85,6 +95,8 @@ const (
 type Machine struct {
 	// Runner runs app code. A machine without one refuses OpCall.
 	Runner Runner
+	// SQL is the SQL service. A machine without one refuses OpSQL.
+	SQL SQLEngine
 
 	data map[string][]byte
 }
@@ -127,6 +139,12 @@ func EncodeSitePut(path, contentType string, parts [][32]byte) []byte {
 		hashes = append(hashes, p[:]...)
 	}
 	return field(field(field([]byte{OpSitePut}, []byte(path)), []byte(contentType)), hashes)
+}
+
+// EncodeSQL runs SQL statements that may write. args is a JSON array bound to
+// the parameters of the statement, or empty.
+func EncodeSQL(sql string, args []byte) []byte {
+	return field(field([]byte{OpSQL}, []byte(sql)), args)
 }
 
 func EncodeSiteDel(path string) []byte { return field([]byte{OpSiteDel}, []byte(path)) }
@@ -216,6 +234,20 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 			return Result{}, r.fail()
 		}
 		delete(m.data, pSite+path)
+	case OpSQL:
+		sql, args := r.value(), r.value()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		if m.SQL == nil {
+			return Result{}, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
+		}
+		image, answer, err := m.SQL.Exec(m.data[pSQL+"main"], e.Time, string(sql), args)
+		if err != nil {
+			return Result{}, fmt.Errorf("%w: %v", ErrSQL, err)
+		}
+		m.set(pSQL+"main", image)
+		return Result{Value: answer, Found: true}, nil
 	case OpAppChunk:
 		part := r.value()
 		if !r.done() {
@@ -309,6 +341,18 @@ func (m *Machine) HasBlob(sum [32]byte) bool {
 // Query asks the app a question. Whatever the app writes is thrown away.
 func (m *Machine) Query(payload []byte, now uint64) ([]byte, error) {
 	return m.call(Request{Time: now, Payload: payload}, false)
+}
+
+// SQLQuery answers a SQL question as JSON. It cannot change the database.
+func (m *Machine) SQLQuery(sql string, args []byte, now uint64) ([]byte, error) {
+	if m.SQL == nil {
+		return nil, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
+	}
+	out, err := m.SQL.Query(m.data[pSQL+"main"], now, sql, args)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrSQL, err)
+	}
+	return out, nil
 }
 
 // AppHash returns the SHA-256 of the deployed app code.

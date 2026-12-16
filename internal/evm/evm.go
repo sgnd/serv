@@ -39,6 +39,18 @@ const (
 	receiptPoll  = 200 * time.Millisecond
 )
 
+// ErrTooCostly means a transaction was not sent because it could cost more
+// than the limit set with LimitCost.
+var ErrTooCostly = errors.New("transaction not sent: it could cost too much")
+
+// LimitCost makes the client refuse to send a transaction that could take
+// more than max wei from the account.
+func (c *Client) LimitCost(max *big.Int) { c.maxCost = max }
+
+// ChainID is the id of the chain the node says it serves. Transactions are
+// signed for this chain only.
+func (c *Client) ChainID() *big.Int { return new(big.Int).Set(c.chainID) }
+
 // ErrNoKey means a write was asked of a client that has no account.
 var ErrNoKey = errors.New("no private key: this client can only read")
 
@@ -56,6 +68,7 @@ type Client struct {
 	key      *secp256k1.PrivateKey
 	from     chain.Address
 	chainID  *big.Int
+	maxCost  *big.Int // nil: no limit
 	contract chain.Address
 
 	send sync.Mutex // one transaction at a time, so nonces do not collide
@@ -318,9 +331,13 @@ func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte) (
 	}
 	gas.Mul(gas, big.NewInt(12)).Div(gas, big.NewInt(10)) // margin for state that moves before inclusion
 
-	raw, err := c.price(ctx, nonce, gas, to, data)
+	raw, cost, err := c.price(ctx, nonce, gas, to, data)
 	if err != nil {
 		return nil, err
+	}
+	// The gas and the price come from the RPC node, which may lie.
+	if c.maxCost != nil && cost.Cmp(c.maxCost) > 0 {
+		return nil, fmt.Errorf("%w: up to %s wei, the limit is %s wei", ErrTooCostly, cost, c.maxCost)
 	}
 	var txHash string
 	if err := c.rpc(ctx, &txHash, "eth_sendRawTransaction", "0x"+hex.EncodeToString(raw)); err != nil {
@@ -354,12 +371,14 @@ func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte) (
 // is a legacy transaction at the node's gas price. A legacy transaction pays
 // its whole gas price, so that price is never raised here: nodes derive their
 // next suggestion from what was paid, and a raise would feed itself.
-func (c *Client) price(ctx context.Context, nonce, gas *big.Int, to *chain.Address, data []byte) ([]byte, error) {
+// price builds and signs the transaction. cost is the most it can take from
+// the account.
+func (c *Client) price(ctx context.Context, nonce, gas *big.Int, to *chain.Address, data []byte) (raw []byte, cost *big.Int, err error) {
 	var block struct {
 		BaseFee string `json:"baseFeePerGas"`
 	}
 	if err := c.rpc(ctx, &block, "eth_getBlockByNumber", "latest", false); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var toBytes []byte
 	if to != nil {
@@ -368,27 +387,27 @@ func (c *Client) price(ctx context.Context, nonce, gas *big.Int, to *chain.Addre
 	if block.BaseFee == "" {
 		var priceHex string
 		if err := c.rpc(ctx, &priceHex, "eth_gasPrice"); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		price, err := parseQuantity(priceHex)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// EIP-155: the chain id is signed, so the transaction cannot be replayed elsewhere.
 		fields := [][]byte{rlpInt(nonce), rlpInt(price), rlpInt(gas), rlpBytes(toBytes), rlpBytes(nil), rlpBytes(data)}
 		recovery, r, s := c.sign(rlpList(append(slices.Clone(fields), rlpInt(c.chainID), rlpBytes(nil), rlpBytes(nil))...))
 		v := new(big.Int).Lsh(c.chainID, 1)
 		v.Add(v, big.NewInt(35+recovery))
-		return rlpList(append(fields, rlpInt(v), rlpInt(r), rlpInt(s))...), nil
+		return rlpList(append(fields, rlpInt(v), rlpInt(r), rlpInt(s))...), new(big.Int).Mul(gas, price), nil
 	}
 	var tipHex string
 	if err := c.rpc(ctx, &tipHex, "eth_maxPriorityFeePerGas"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	base, err1 := parseQuantity(block.BaseFee)
 	tip, err2 := parseQuantity(tipHex)
 	if err := errors.Join(err1, err2); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ceiling := new(big.Int).Lsh(base, 1)
 	ceiling.Add(ceiling, tip)
@@ -397,7 +416,7 @@ func (c *Client) price(ctx context.Context, nonce, gas *big.Int, to *chain.Addre
 		rlpBytes(toBytes), rlpBytes(nil), rlpBytes(data), rlpList(), // no value, no access list
 	}
 	recovery, r, s := c.sign(append([]byte{2}, rlpList(fields...)...))
-	return append([]byte{2}, rlpList(append(fields, rlpInt(big.NewInt(recovery)), rlpInt(r), rlpInt(s))...)...), nil
+	return append([]byte{2}, rlpList(append(fields, rlpInt(big.NewInt(recovery)), rlpInt(r), rlpInt(s))...)...), new(big.Int).Mul(gas, ceiling), nil
 }
 
 // sign signs the Keccak-256 of payload with the account's key.

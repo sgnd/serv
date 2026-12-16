@@ -16,6 +16,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sgnd/serv/internal/chain"
@@ -203,8 +204,9 @@ func (a *App) Send(ctx context.Context, signature string, args []string) error {
 //	POST /_serv/send   {"call":"sign(string)","args":["hello"]}
 //
 // and is signed with the user's own account, when the client was started
-// with one.
-func (a *App) Handler() http.Handler {
+// with one. The page is code from the chain and is not trusted with that
+// account: only the calls named in allow are signed.
+func (a *App) Handler(allow ...string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /_serv/send", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -215,9 +217,15 @@ func (a *App) Handler() http.Handler {
 			http.Error(w, `send JSON like {"call":"sign(string)","args":["hello"]}`, http.StatusBadRequest)
 			return
 		}
+		if !slices.Contains(allow, req.Call) {
+			http.Error(w, "this client does not sign "+strconv.Quote(req.Call)+"; the person who started it allows calls with -allow", http.StatusForbidden)
+			return
+		}
 		switch err := a.Send(r.Context(), req.Call, req.Args); {
 		case errors.Is(err, evm.ErrNoKey):
 			http.Error(w, "this client was started without an account, so it can only read; start it with SERV_KEY set", http.StatusForbidden)
+		case errors.Is(err, evm.ErrTooCostly):
+			http.Error(w, "not sent: the transaction could cost more than the limit of this client", http.StatusForbidden)
 		case err != nil:
 			slog.Warn("send failed", "err", err)
 			http.Error(w, "the chain did not take the transaction", http.StatusBadGateway)

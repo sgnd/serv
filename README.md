@@ -133,14 +133,33 @@ answered by the chain's own nodes.
 forge build examples/guestbook-onchain/Guestbook.sol -o examples/guestbook-onchain/out
 cd examples/guestbook-onchain
 SERV_KEY=<private key> serv up        # deploys the contract, publishes the site, then exits
-serv open -rpc <url> -contract <address>
+serv open -rpc <url> -contract <address> -allow "sign(string)"
 ```
 
 `serv up` leaves nothing running. `serv open` is a client on your own device,
 as a browser is: it reads the app from the chain and shows it at a local
-address. With `SERV_KEY` set it sends your writes, signed with your account.
+address. With `SERV_KEY` set it signs the calls you name with `-allow`, and
+no others: the page is code from the chain and is not trusted with your
+account. `-max-cost` caps what one transaction may cost and `-chain-id`
+refuses a node of another chain.
 
 What this mode cannot do yet: check the chain's answers with a light client
 (it trusts the RPC node you name), and anything the EVM itself cannot do,
 such as long computations or private data. `docs/design.md` says which mode
 fits which app.
+
+## SQL
+
+Every app on a node has a SQL database (SQLite). A write is an entry of the
+log, so every node ends with the same database file, byte for byte.
+
+```sh
+curl -d '{"sql":"CREATE TABLE note (id INTEGER PRIMARY KEY, text TEXT)"}' localhost:7378/_serv/sql
+curl -d '{"sql":"INSERT INTO note (text) VALUES (?)","args":["hello"]}'    localhost:7378/_serv/sql
+curl -d '{"sql":"SELECT * FROM note"}'                                      localhost:7378/_serv/sql/query
+```
+
+SQL whose result would differ between nodes is refused: `random()`, the date
+and time functions (use `now()`, the time of the block), `PRAGMA`, `ATTACH`.
+Not there yet: SQL from inside an app's code, and a limit on how long one
+statement may run.
