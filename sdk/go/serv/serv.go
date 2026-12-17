@@ -164,7 +164,8 @@ func Del(key string) {
 
 // Exec runs SQL that writes to the app's database: one statement with
 // args for its parameters ("?"), or several without. It answers JSON:
-// {"changes":n,"last_insert_rowid":id}. What it writes takes effect when
+// {"changes":n,"last_insert_rowid":id}, with "columns" and "rows" when the
+// statement has a RETURNING. What it writes takes effect when
 // the call ends without a failure.
 //
 // An argument is nil, a bool, a string, a whole number or a float; they go

@@ -44,7 +44,8 @@ var ErrWrites = errors.New("a query must only read; send a statement that writes
 type Engine struct{}
 
 // Exec runs the statements in sql against the database image and returns the
-// new image and a JSON answer {"changes":n,"last_insert_rowid":id}. args is a
+// new image and a JSON answer {"changes":n,"last_insert_rowid":id}, with the
+// "columns" and "rows" of the last statement that has a RETURNING. args is a
 // JSON array bound to the parameters; with args, sql must be one statement.
 // On an error nothing is changed.
 func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage, answer []byte, err error) {
@@ -64,6 +65,7 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 	if err != nil {
 		return nil, nil, err
 	}
+	said := map[string]any{}
 	statements := 0
 	for rest := sql; strings.TrimSpace(rest) != ""; {
 		own(db)
@@ -79,13 +81,21 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 			return nil, nil, errors.Join(errors.New("with arguments, give one statement"), stmt.Close())
 		}
 		err = bind(stmt, values)
-		for err == nil && step(db, stmt) {
+		switch {
+		case err != nil:
+		case stmt.ColumnCount() > 0 && !stmt.ReadOnly(): // RETURNING
+			said["columns"] = columnNames(stmt)
+			said["rows"], err = collect(db, stmt)
+		default:
+			for step(db, stmt) {
+			}
 		}
 		if err = errors.Join(err, stmt.Err(), stmt.Close()); err != nil {
 			return nil, nil, err
 		}
 	}
-	answer, err = json.Marshal(map[string]int64{"changes": db.Changes(), "last_insert_rowid": db.LastInsertRowID()})
+	said["changes"], said["last_insert_rowid"] = db.Changes(), db.LastInsertRowID()
+	answer, err = json.Marshal(said)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -141,14 +151,28 @@ func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer [
 	if err := bind(stmt, values); err != nil {
 		return nil, err
 	}
-	columns := make([]string, stmt.ColumnCount())
-	for i := range columns {
-		columns[i] = stmt.ColumnName(i)
+	columns := columnNames(stmt)
+	rows, err := collect(db, stmt)
+	if err != nil {
+		return nil, err
 	}
+	return json.Marshal(map[string]any{"columns": columns, "rows": rows})
+}
+
+func columnNames(stmt *sqlite3.Stmt) []string {
+	names := make([]string, stmt.ColumnCount())
+	for i := range names {
+		names[i] = stmt.ColumnName(i)
+	}
+	return names
+}
+
+// collect runs stmt to its end and returns its rows.
+func collect(db *sqlite3.Conn, stmt *sqlite3.Stmt) ([][]any, error) {
 	rows := [][]any{}
 	size := 0
 	for step(db, stmt) {
-		row := make([]any, len(columns))
+		row := make([]any, stmt.ColumnCount())
 		for i := range row {
 			switch stmt.ColumnType(i) {
 			case sqlite3.INTEGER:
@@ -176,10 +200,7 @@ func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer [
 		}
 		rows = append(rows, row)
 	}
-	if err := stmt.Err(); err != nil {
-		return nil, err
-	}
-	return json.Marshal(map[string]any{"columns": columns, "rows": rows})
+	return rows, stmt.Err()
 }
 
 // Columns prepares one statement and tells the columns it answers with. It
@@ -202,11 +223,7 @@ func (Engine) Columns(image []byte, now uint64, sql string) (columns []string, r
 	if strings.TrimSpace(tail) != "" {
 		return nil, false, errors.New("a query is one statement")
 	}
-	columns = make([]string, stmt.ColumnCount())
-	for i := range columns {
-		columns[i] = stmt.ColumnName(i)
-	}
-	return columns, stmt.ReadOnly(), nil
+	return columnNames(stmt), stmt.ReadOnly(), nil
 }
 
 // MaxWork is the most work one request may ask of the SQL machine, in
