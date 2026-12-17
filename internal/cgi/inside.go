@@ -38,14 +38,13 @@ const (
 
 // inside is the rv.Service of a program: the SQL service of its app.
 type inside struct {
-	store    state.SQLStore
-	starting bool // a program that starts has no request: it reads only
+	store state.SQLStore
 }
 
 // services returns what a program can connect to with store.
-func services(store state.Store, starting bool) *inside {
+func services(store state.Store) *inside {
 	if s, ok := store.(state.SQLStore); ok {
-		return &inside{store: s, starting: starting}
+		return &inside{store: s}
 	}
 	return nil
 }
@@ -119,9 +118,6 @@ func (s *inside) Answer(_ uint64, sent []byte) (answer []byte, used int, cost ui
 	case "POST /_serv/sql/query":
 	default:
 		return reply(404, "inside an app there is POST /_serv/sql and POST /_serv/sql/query", last), used, 0, last
-	}
-	if write && s.starting {
-		return reply(403, "a program that starts cannot write: it has no request to write for", last), used, 0, last
 	}
 	if json.Unmarshal(sent[end+4:used], &req) != nil || req.SQL == "" {
 		return reply(400, `send JSON like {"sql":"SELECT ...","args":[]}`, last), used, 0, last

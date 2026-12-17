@@ -27,7 +27,7 @@ func (m memory) Del(k string) error {
 // started is a runner that was told of code, as a node tells it.
 func started(code []byte, limit uint64) *Runner {
 	r := &Runner{Limit: limit}
-	r.Start([32]byte{}, code, memory{})
+	r.Start([32]byte{}, code, 0, memory{})
 	return r
 }
 
@@ -35,11 +35,17 @@ func guestbook(t *testing.T) []byte { return program(t, "guestbook-linux") }
 
 func program(t *testing.T, example string) []byte {
 	t.Helper()
+	return built(t, "../../examples/"+example)
+}
+
+// built is the program in folder, for Linux on RISC-V.
+func built(t *testing.T, folder string) []byte {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("builds a program: skipped in short mode")
 	}
 	out := filepath.Join(t.TempDir(), "program")
-	cmd := exec.Command("go", "build", "-trimpath", "-o", out, "../../examples/"+example)
+	cmd := exec.Command("go", "build", "-trimpath", "-o", out, folder)
 	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=riscv64", "CGO_ENABLED=0")
 	if text, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("building the program: %v\n%s", err, text)

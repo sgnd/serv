@@ -2,12 +2,14 @@ package cgi
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,7 +24,7 @@ func TestAServerStaysRunning(t *testing.T) {
 	code := program(t, "counter-server")
 	hash := [32]byte{1}
 	r, store := &Runner{}, memory{}
-	r.Start(hash, code, store)
+	r.Start(hash, code, 1700000000, store)
 	if r.server == nil {
 		t.Fatal("the program was not taken for a server")
 	}
@@ -65,7 +67,7 @@ func TestAServerStaysRunning(t *testing.T) {
 
 	// A second node that sees the same requests has the same server.
 	r2, store2 := &Runner{}, memory{}
-	r2.Start(hash, code, store2)
+	r2.Start(hash, code, 1700000000, store2)
 	for i := range 3 {
 		ask(r2, store2, false, "POST /hit?name=n"+string(rune('a'+i))+"\n")
 	}
@@ -89,7 +91,7 @@ func TestAServerSurvivesARequestThatFails(t *testing.T) {
 	code := program(t, "counter-server")
 	hash := [32]byte{1}
 	r, store := &Runner{}, memory{}
-	r.Start(hash, code, store)
+	r.Start(hash, code, 1700000000, store)
 	if r.server == nil {
 		t.Fatal("the program was not taken for a server")
 	}
@@ -124,7 +126,7 @@ func TestAServerWritesFiles(t *testing.T) {
 	code := program(t, "counter-server")
 	hash := [32]byte{1}
 	r, store := &Runner{}, memory{}
-	r.Start(hash, code, store)
+	r.Start(hash, code, 1700000000, store)
 	if len(store) != 0 {
 		t.Fatalf("starting wrote %d values", len(store))
 	}
@@ -138,11 +140,53 @@ func TestAServerWritesFiles(t *testing.T) {
 	}
 }
 
+// What a server writes before it listens is data of the app; what a
+// program writes that ends instead is not.
+func TestAServerWritesWhileItStarts(t *testing.T) {
+	code := built(t, "./testdata/setup")
+	sum := sha256.Sum256(code)
+	m := state.Machine{Runner: &Runner{}}
+	seq := uint64(0)
+	apply := func(data []byte) (state.Result, error) {
+		seq++
+		return m.Apply(chain.Entry{Seq: seq, Time: 1700000000, Data: data})
+	}
+	deploy := func() {
+		t.Helper()
+		for part := range slices.Chunk(code, state.MaxValue) {
+			if _, err := apply(state.EncodeAppChunk(part)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := apply(state.EncodeAppCommit(sum)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deploy()
+	deploy()
+	if got, _ := m.KV(filePrefix + "data/starts"); string(got) != "2023\n2023\n" {
+		t.Errorf("after two starts: %q", got)
+	}
+	if got, _ := m.KV(filePrefix + "data/open"); string(got) != "written" {
+		t.Errorf("a file left open: %q", got)
+	}
+	if out, err := m.Query([]byte("GET /\n"), nil, 1700000000); err != nil || !strings.HasSuffix(string(out), "2023\n2023\n") {
+		t.Errorf("the server reads %q, %v", out, err)
+	}
+	if _, err := apply(state.EncodeKVSet(filePrefix+"broken", []byte("x"))); err != nil {
+		t.Fatal(err)
+	}
+	deploy()
+	if got, _ := m.KV(filePrefix + "data/starts"); string(got) != "2023\n2023\n" {
+		t.Errorf("after a start that failed: %q", got)
+	}
+}
+
 // A server may hold only so much memory.
 func TestAServerHasAMemoryLimit(t *testing.T) {
 	code := program(t, "counter-server")
 	r := &Runner{Pages: 100}
-	r.Start([32]byte{1}, code, memory{})
+	r.Start([32]byte{1}, code, 1700000000, memory{})
 	if r.server != nil || r.Process() != nil {
 		t.Error("a program above the limit was kept as a server")
 	}
@@ -196,7 +240,7 @@ func TestAnswersOfAServer(t *testing.T) {
 func TestAProgramThatEndsIsNotAServer(t *testing.T) {
 	code := guestbook(t)
 	r := &Runner{}
-	r.Start([32]byte{2}, code, memory{})
+	r.Start([32]byte{2}, code, 1700000000, memory{})
 	if r.server != nil {
 		t.Error("a program that ends was taken for a server")
 	}
@@ -256,7 +300,7 @@ func TestAServerSeesHeadersAndSetsThem(t *testing.T) {
 	code := program(t, "counter-server")
 	hash := [32]byte{1}
 	r, store := &Runner{}, memory{}
-	r.Start(hash, code, store)
+	r.Start(hash, code, 1700000000, store)
 	out, err := r.Run(hash, code, state.Request{Payload: []byte("GET /login?name=ana"), Headers: []byte("host: example.org\n"), Query: true}, store)
 	if err != nil {
 		t.Fatal(err)

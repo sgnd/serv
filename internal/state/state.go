@@ -79,10 +79,11 @@ type Request struct {
 }
 
 // Starter is a Runner that wants to know when code becomes the app, to
-// start it once and keep it running. What Start changes in store is not
-// kept; like Run it must do the same on every node.
+// start it once and keep it running. now is the block time. It reports
+// whether what it changed in store is to be kept; like Run it must do the
+// same on every node.
 type Starter interface {
-	Start(codeHash [32]byte, code []byte, store Store)
+	Start(codeHash [32]byte, code []byte, now uint64, store Store) bool
 }
 
 // Keeper is a Runner that keeps the app running between calls. Process is
@@ -373,7 +374,10 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		m.set(pApp+"hash", sum[:])
 		delete(m.data, pApp+"process") // of the code that was the app before
 		if s, ok := m.Runner.(Starter); ok {
-			start(s, sum, code, &overlay{m: m, writes: make(map[string][]byte)})
+			tx := &overlay{m: m, writes: make(map[string][]byte), now: e.Time}
+			if start(s, sum, code, e.Time, tx) {
+				tx.commit()
+			}
 		}
 		return Result{Value: sum[:], Found: true}, nil
 	case OpCall:
@@ -514,13 +518,7 @@ func (m *Machine) call(req Request, commit bool) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %v", ErrAppFailed, err)
 	}
 	if commit {
-		for k, v := range tx.writes {
-			if v == nil {
-				delete(m.data, k)
-			} else {
-				m.data[k] = v
-			}
-		}
+		tx.commit()
 		if k, ok := m.Runner.(Keeper); ok {
 			if sum := k.Process(); sum != nil {
 				m.set(pApp+"process", sum)
@@ -536,6 +534,17 @@ type overlay struct {
 	m      *Machine
 	writes map[string][]byte
 	now    uint64 // the time of the call, for the SQL service
+}
+
+// commit makes the writes those of the machine.
+func (o *overlay) commit() {
+	for k, v := range o.writes {
+		if v == nil {
+			delete(o.m.data, k)
+		} else {
+			o.m.data[k] = v
+		}
+	}
 }
 
 func (o *overlay) image() []byte {
@@ -753,7 +762,11 @@ func (r *reader) fail() error { return fmt.Errorf("%w: %s", ErrBadEntry, r.err) 
 
 // start tells a runner that code became the app. A runner that panics has
 // not started it; the calls that follow say so.
-func start(s Starter, hash [32]byte, code []byte, store Store) {
-	defer func() { _ = recover() }()
-	s.Start(hash, code, store)
+func start(s Starter, hash [32]byte, code []byte, now uint64, store Store) (keep bool) {
+	defer func() {
+		if recover() != nil {
+			keep = false
+		}
+	}()
+	return s.Start(hash, code, now, store)
 }

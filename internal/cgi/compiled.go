@@ -2,9 +2,9 @@ package cgi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/sgnd/serv/internal/rv"
@@ -35,38 +35,54 @@ func HoldsPython(code []byte) bool {
 	return false
 }
 
-// sqlScratch is a scratch with an empty database.
+// Keys implements state.Lister.
+func (s scratch) Keys(prefix string) (keys []string, looked int) {
+	for key := range s {
+		if strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys, len(s)
+}
+
+// sqlScratch is a scratch with a database, empty at first.
 type sqlScratch struct {
 	scratch
 	engine state.SQLEngine
+	image  []byte
 }
 
-func (s sqlScratch) SQLSize() int { return 0 }
-func (s sqlScratch) SQLExec(string, []byte) ([]byte, error) {
-	return nil, errors.New("a program that starts cannot write")
+func (s *sqlScratch) SQLSize() int { return len(s.image) }
+func (s *sqlScratch) SQLExec(sql string, args []byte) ([]byte, error) {
+	image, answer, err := s.engine.Exec(s.image, 0, sql, args)
+	if err == nil {
+		s.image = image
+	}
+	return answer, err
 }
-func (s sqlScratch) SQLQuery(sql string, args []byte) ([]byte, error) {
-	return s.engine.Query(nil, 0, sql, args)
+func (s *sqlScratch) SQLQuery(sql string, args []byte) ([]byte, error) {
+	return s.engine.Query(s.image, 0, sql, args)
 }
 
 // Compiled starts the program of a package once, here and not on the chain,
 // and returns the modules Python compiled for itself while it started. An
 // image of Python brings none, and compiling them takes many more steps
 // than a start on the nodes may: an app brings them along instead. The
-// start is like that on a node of an app without data, but that those modules
-// can be written: its database, of this engine, is empty. end tells how the start went.
+// start is like that on a node of an app without data: its database, of this
+// engine, is empty at first. end tells how the start went.
 func Compiled(ctx context.Context, code []byte, engine state.SQLEngine) (modules map[string][]byte, end string, err error) {
 	p, err := unpack(code)
 	if err != nil {
 		return nil, "", err
 	}
 	kept := scratch{}
-	m, err := p.load(&tree{store: kept, pack: p, frozen: true, modules: true})
+	m, err := p.load(&tree{store: kept, pack: p, starts: true, modules: true})
 	if err != nil {
 		return nil, "", err
 	}
 	m.Room = DefaultPages
-	m.Service = services(sqlScratch{kept, engine}, true)
+	m.Service = services(&sqlScratch{scratch: kept, engine: engine})
 	for m.Halt == rv.Running && m.Cycles < compileLimit {
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
@@ -86,7 +102,7 @@ func Compiled(ctx context.Context, code []byte, engine state.SQLEngine) (modules
 	}
 	modules = map[string][]byte{}
 	for key, data := range kept { // also when it failed: what it compiled until then is good
-		if path.Ext(key) == ".pyc" {
+		if path.Base(path.Dir(key)) == "__pycache__" && path.Ext(key) == ".pyc" {
 			modules[strings.TrimPrefix(key, filePrefix)] = data
 		}
 	}

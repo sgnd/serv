@@ -187,8 +187,8 @@ block time and the sender of a request are in `SERV_TIME` and `SERV_SENDER`.
 A request may take 250 million steps (about five to ten
 seconds; what system calls do counts too). A program that fails or runs longer changes nothing.
 
-A program that listens on a port instead is a server: serv starts it once
-(it can read files and SQL then, and write neither) and it stays running, with what it keeps in memory
+A program that listens on a port instead is a server: serv starts it once, when it is deployed
+(the files and SQL it writes then are kept once it listens), and it stays running, with what it keeps in memory
 (`examples/counter-server`, plain `http.ListenAndServe`). Every request is
 one connection to it.
 
@@ -240,8 +240,8 @@ machine for it: every node gives the same answer. What the statements of
 one request write is kept together when the request is answered, and
 dropped together when the program ends, does not answer in time, or the
 request was only a question (a GET). An answer with an error status, such
-as 500, is an answer: what was written before it is kept. A program that
-is starting can read and cannot write. An answer of the database to a
+as 500, is an answer: what was written before it is kept. A server can write while it starts too, so it can make its tables
+then. An answer of the database to a
 program holds at most half a MiB.
 
 Not there yet for Linux programs: connections to anywhere else, files above 1 MiB,

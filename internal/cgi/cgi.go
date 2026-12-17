@@ -114,7 +114,7 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 		return nil, err
 	}
 	m.Folder = r.pack.folder
-	if s := services(store, false); s != nil {
+	if s := services(store); s != nil {
 		m.Service = s
 	}
 	limit := r.Limit
@@ -238,10 +238,9 @@ func (e Either) Process() []byte {
 }
 
 // Start tells Program of code that is a Linux program.
-func (e Either) Start(hash [32]byte, code []byte, store state.Store) {
-	if s, ok := e.Program.(state.Starter); ok && IsProgram(code) {
-		s.Start(hash, code, store)
-	}
+func (e Either) Start(hash [32]byte, code []byte, now uint64, store state.Store) bool {
+	s, ok := e.Program.(state.Starter)
+	return ok && IsProgram(code) && s.Start(hash, code, now, store)
 }
 
 func (e Either) Run(hash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {

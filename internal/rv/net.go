@@ -144,16 +144,20 @@ func (m *Machine) Deliver(request []byte, wall uint64) bool {
 			s.news++
 		}
 	}
-	// The wall clock is the time of the request. The other clock, which
-	// only counts, goes on from where it was.
-	m.epoch = 0
-	if ns := wall * 1e9; wall < 1<<32 && ns > m.now() {
-		m.epoch = ns - m.now()
-	}
+	m.SetTime(wall)
 	m.wakeAll()
 	m.Halt = Running
 	m.schedule()
 	return true
+}
+
+// SetTime sets the wall clock, in seconds. The other clock, which only
+// counts, goes on from where it was.
+func (m *Machine) SetTime(wall uint64) {
+	m.epoch = 0
+	if ns := wall * 1e9; wall < 1<<32 && ns > m.now() {
+		m.epoch = ns - m.now()
+	}
 }
 
 // Pages is the room the memory of all processes takes, in pages. A page

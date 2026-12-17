@@ -27,7 +27,7 @@ func BenchmarkPrice(b *testing.B) {
 	p.links["l"] = "l"
 	p.links["up"] = "up/a"
 	f := &tree{store: shelf{}, pack: p}
-	in := services(sqlShelf{}, false)
+	in := services(sqlShelf{})
 	if in == nil {
 		b.Fatal("no service")
 	}

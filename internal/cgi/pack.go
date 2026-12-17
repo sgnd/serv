@@ -526,8 +526,8 @@ func paxRecord(data []byte, key string) (string, bool) {
 type tree struct {
 	store   state.Store
 	pack    *pack
-	frozen  bool // nothing is kept: a program that starts
-	modules bool // but for the modules Python compiles, see Compiled
+	starts  bool // a program that starts: the modules Python compiles are not kept
+	modules bool // but here they are, see Compiled
 
 	work   uint64   // what following links cost since Work was asked
 	listed bool     // names holds them all
@@ -543,7 +543,7 @@ func (t *tree) Follow(name string) string {
 
 // ReadOnly implements rv.ReadOnly.
 func (t *tree) ReadOnly(name string) bool {
-	return t.frozen && !(t.modules && strings.HasPrefix(path.Base(path.Dir(name)), "__pycache__"))
+	return t.starts && !t.modules && path.Base(path.Dir(name)) == "__pycache__"
 }
 
 // Work implements rv.Worker.
@@ -565,7 +565,7 @@ func (t *tree) Read(name string) ([]byte, bool) {
 func (t *tree) Write(name string, data []byte) error {
 	name = t.Follow(name)
 	if t.ReadOnly(name) {
-		return errors.New("a program that starts keeps no files")
+		return errors.New("the modules Python compiles while it starts are not kept")
 	}
 	if _, folder := t.pack.folders[name]; folder {
 		return fmt.Errorf("%q is a folder of the package", name)

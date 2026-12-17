@@ -168,14 +168,6 @@ func TestTheServiceInsideReadsRequests(t *testing.T) {
 	if answer, _, _, _ := large.Answer(InsidePort, []byte(post("/_serv/sql/query", `{"sql":"SELECT 1"}`))); !strings.HasPrefix(string(answer), "HTTP/1.1 413 ") {
 		t.Errorf("a large answer: %.80q", answer)
 	}
-	// A program that starts has no request to write for.
-	starting := &inside{store: &sqlStub{}, starting: true}
-	if answer, _, _, _ := starting.Answer(InsidePort, []byte(whole)); !strings.HasPrefix(string(answer), "HTTP/1.1 403 ") {
-		t.Errorf("a write while starting: %q", answer)
-	}
-	if answer, _, _, _ := starting.Answer(InsidePort, []byte(post("/_serv/sql/query", `{"sql":"SELECT 1"}`))); !strings.HasPrefix(string(answer), "HTTP/1.1 200 ") {
-		t.Errorf("a read while starting: %q", answer)
-	}
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

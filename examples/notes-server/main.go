@@ -42,15 +42,14 @@ func main() {
 	if base == "" {
 		base = "http://127.0.0.1:7378"
 	}
+	// The server makes its table when it starts, as servers do.
+	if _, err := sql("/_serv/sql", "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL)"); err != nil {
+		log.Fatal(err)
+	}
 	http.HandleFunc("POST /notes", func(w http.ResponseWriter, r *http.Request) {
 		text, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
 		if err != nil || len(text) == 0 {
 			http.Error(w, "send the note as the body, at most 4 KiB", http.StatusBadRequest)
-			return
-		}
-		// Two statements of one request: what they wrote is kept when the request is answered.
-		if _, err := sql("/_serv/sql", "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL)"); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		out, err := sql("/_serv/sql", "INSERT INTO notes (body, at) VALUES (?, now())", string(text))

@@ -28,35 +28,36 @@ const pageSteps = 512
 // too: it is copied and hashed once, but both lists of pages are.
 const sharedSteps = 100
 
-// Start starts the program that became the app, to see which kind it is.
-func (r *Runner) Start(hash [32]byte, code []byte, store state.Store) {
+// Start starts the program that became the app, to see which kind it is. It
+// reports whether it is a server: what that wrote while it started is kept.
+func (r *Runner) Start(hash [32]byte, code []byte, now uint64, store state.Store) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.start(hash, code, store)
+	r.start(hash, code, now, store)
+	return r.server != nil
 }
 
 // start runs the program, without a request, until it listens and has
-// nothing more to do: then it is a server and is kept. It can read files and
-// not write any. A program that ends, fails or takes too long is started for
+// nothing more to do: then it is a server and is kept. A program that ends, fails or takes too long is started for
 // every request.
-func (r *Runner) start(hash [32]byte, code []byte, store state.Store) {
+func (r *Runner) start(hash [32]byte, code []byte, now uint64, store state.Store) {
 	r.hash, r.started, r.server, r.sum = hash, true, nil, nil
 	r.pack, r.broken = nil, errors.New("the code could not be read") // stays so when reading it panics
 	if r.pack, r.broken = unpack(code); r.broken != nil {
 		return
 	}
-	// It reads what is stored; nothing it writes is kept.
-	files := &tree{store: store, pack: r.pack, frozen: true}
+	files := &tree{store: store, pack: r.pack, starts: true}
 	m, err := r.pack.load(files)
 	if err != nil {
 		return
 	}
-	if s := services(store, true); s != nil {
+	if s := services(store); s != nil {
 		m.Service = s
 	}
-	r.sum = nil
+	m.SetTime(now)
 	m.Room = r.pages()
 	m.RunUntil(StartLimit)
+	m.KeepFiles()
 	if m.Halt == rv.Waiting && m.FilesLost == 0 && used(m) <= r.pages() {
 		m.Files, m.Service = nil, nil
 		sum := m.Hash()
@@ -96,7 +97,7 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 	limit -= work
 	m := r.server.Clone()
 	m.Files = &tree{store: store, pack: r.pack}
-	if s := services(store, false); s != nil {
+	if s := services(store); s != nil {
 		m.Service = s
 	}
 	lost := m.FilesLost
