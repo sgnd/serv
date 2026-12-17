@@ -135,7 +135,7 @@ func TestHostileCalls(t *testing.T) {
 			return func(uint64) { sys(m, 124) }
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
+		run := func(t *testing.T) (ns int64, told string) {
 			m := fileMachine(drawers{newCabinet()})
 			m.Room = 128 << 20 / PageSize
 			m.write(0x9000, 1, 1)
@@ -152,12 +152,26 @@ func TestHostileCalls(t *testing.T) {
 				t.Errorf("it holds %d MiB, with room for 128", held>>20)
 			}
 			runtime.KeepAlive(m)
+			ns = took.Nanoseconds() / int64(steps+2_000_000)
+			return ns, fmt.Sprintf("a step takes %d ns: %d calls, %d steps, %v", ns, calls, steps, took)
+		}
+		t.Run(name, func(t *testing.T) {
 			// A step is 10 ns; this is also right on a slow and busy computer,
-			// that needs a while for the first memory of a program.
+			// that needs a while for the first memory of a program. One that
+			// stands still for a moment is asked again: what is too cheap is
+			// slow every time.
 			// The race detector makes memory many times slower, and says nothing
 			// about what a node needs.
-			if ns := took.Nanoseconds() / int64(steps+2_000_000); ns > 100 && !withRace() {
-				t.Errorf("a step takes %d ns: %d calls, %d steps, %v", ns, calls, steps, took)
+			for try := 1; ; try++ {
+				ns, told := run(t)
+				if ns <= 100 || withRace() {
+					return
+				}
+				if try == 3 {
+					t.Error(told)
+					return
+				}
+				t.Log(told)
 			}
 		})
 	}
