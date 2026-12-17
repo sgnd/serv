@@ -190,9 +190,11 @@ func (m *Machine) sum(f *openFile) [32]byte {
 }
 
 // OpenSize is how many bytes the machine holds for the program outside its
-// memory: files it has open to write to, and what is in its sockets.
+// memory: files and folders it has open, and what is in its sockets. A file
+// above MaxIO is one of the package, which is there once for all.
 func (m *Machine) OpenSize() uint64 {
 	const perNumber, perObject = 64, 512 // the work of copying and hashing them, as bytes
+	const perName = 16
 	files, socks := m.objects()
 	n := uint64(len(m.response) + len(m.output) + perObject*(len(files)+len(socks)))
 	for _, p := range m.processes {
@@ -201,7 +203,10 @@ func (m *Machine) OpenSize() uint64 {
 	counted := map[*stored]bool{}
 	for _, f := range files {
 		n += uint64(48 * len(f.locks))
-		if f.own && !counted[f.stored] {
+		for _, name := range f.entries {
+			n += uint64(len(name)) + perName
+		}
+		if (f.own || len(f.data) <= MaxIO) && !counted[f.stored] {
 			counted[f.stored] = true
 			n += uint64(len(f.data))
 		}
@@ -480,6 +485,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if int64(fd) < 0 {
 			return fd, true
 		}
+		m.grew(uint64(len(data)) + 64*uint64(len(f.entries)))
 		if f.write && !f.own {
 			f.data, f.own, f.known = slices.Clone(f.data), true, false
 			m.grew(uint64(len(f.data)))

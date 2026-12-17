@@ -713,6 +713,9 @@ func (m *Machine) pipeCall(s *socket, reads bool) uint64 {
 		return failed(eINVAL)
 	}
 	wait := func() uint64 {
+		if t := &m.threads[m.current]; !s.waits && t.moved > 0 { // it waited until somebody changed that
+			return t.moved
+		}
 		if s.waits {
 			m.retry(0)
 		}

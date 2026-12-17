@@ -79,13 +79,19 @@ func (m *Machine) send(p *process, t *thread, signal uint64) {
 	m.wakeAll()
 }
 
+// ignores reports whether nothing happens when a signal comes.
+func (p *process) ignores(signal uint64) bool {
+	a := p.actions[signal]
+	return a.handler == ignored || a.handler == byDefault && harmless&bit(signal) != 0
+}
+
 // comes tells the first signal that is there for a thread to take, or 0.
 // One that does nothing does not count.
 func (m *Machine) comes(t *thread) uint64 {
 	p := m.owner(t)
 	for there := (t.pending | p.pending) &^ t.mask; there != 0; there &= there - 1 {
 		signal := uint64(bits.TrailingZeros64(there)) + 1
-		if a := p.actions[signal]; a.handler != ignored && (a.handler != byDefault || harmless&bit(signal) == 0) {
+		if !p.ignores(signal) {
 			return signal
 		}
 	}
@@ -240,6 +246,15 @@ func (m *Machine) signalCall() (ret uint64, handled bool) {
 			a.handler, _ = m.read(a1, 8)
 			a.flags, _ = m.read(a1+8, 8)
 			a.mask, _ = m.read(a1+16, 8)
+			if p.ignores(a0) { // also what waits already
+				m.Cycles += uint64(len(m.threads)) / 4
+				p.pending &^= bit(a0)
+				for i := range m.threads {
+					if o := &m.threads[i]; m.owner(o) == p {
+						o.pending &^= bit(a0)
+					}
+				}
+			}
 		}
 		if a2 != 0 {
 			m.write(a2, 8, was.handler)
@@ -264,6 +279,12 @@ func (m *Machine) signalCall() (ret uint64, handled bool) {
 				return failed(eINVAL), true
 			}
 			t.mask &^= bit(sigKILL)
+			for there := (t.pending | p.pending) &^ t.mask; there != 0; there &= there - 1 {
+				if signal := uint64(bits.TrailingZeros64(there)) + 1; p.ignores(signal) { // let through, and nothing happens
+					t.pending &^= bit(signal)
+					p.pending &^= bit(signal)
+				}
+			}
 			m.resched = m.resched || m.comes(t) != 0
 		}
 		if a2 != 0 {

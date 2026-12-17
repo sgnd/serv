@@ -134,6 +134,64 @@ func TestFilesTakeRoom(t *testing.T) {
 	}
 }
 
+// So do files and folders that are only read: each is a copy of what is stored.
+func TestFilesToReadTakeRoom(t *testing.T) {
+	m := fileMachine(cloning{shelf{"f": make([]byte, MaxIO)}})
+	m.Room = 8 << 20 / PageSize
+	for i := 0; i < 20 && m.Halt == Running; i++ {
+		m.Files.(cloning).shelf[fmt.Sprint("f", i)] = make([]byte, MaxIO)
+		open(m, fmt.Sprint("f", i), 0)
+	}
+	if m.Halt != FaultRoom {
+		t.Errorf("halt %d with %d MiB in files", m.Halt, m.OpenSize()>>20)
+	}
+}
+
+// A write that did a part and then may not wait any more answers that part,
+// and the next write is whole.
+func TestAPartWrittenIsToldOnce(t *testing.T) {
+	m := loopMachine(nil)
+	sys(m, 59, scratch, 0)
+	c := sys(m, callFork, asFork, 0)
+	m.will(c, 25, 4, 4, 1|noWait) // the child: the pipe does not wait any more
+	m.PC = 0x1000
+	sys(m, 64, 4, 0x30000, 70000)
+	m.Step()
+	m.Load(0x1004, []byte{0x73, 0, 0, 0}) // for the child: the same call again, which wakes nobody
+	m.wakeAll()
+	for i := 0; i < 4*quantum && (m.process.id != 1 || m.PC != 0x1004); i++ {
+		m.Step()
+	}
+	if m.process.id != 1 || m.X[10] != pipeSize || m.threads[0].moved != 0 {
+		t.Fatalf("process %d: the write answers %d, %d are left", m.process.id, int64(m.X[10]), m.threads[0].moved)
+	}
+	sys(m, 59, scratch, 0)
+	if n := sys(m, 64, 6, 0x30000, 5); n != 5 {
+		t.Errorf("the next write of 5 answers %d", n)
+	}
+}
+
+// A signal that was let through while nothing was to happen is gone.
+func TestAnIgnoredSignalDoesNotComeLater(t *testing.T) {
+	m := loopMachine(nil)
+	m.write(scratch, 8, bit(sigCHLD))
+	sys(m, 135, 0, scratch, 0)
+	sys(m, 129, 1, sigCHLD)
+	m.handle(sigCHLD, byDefault, 0, 0)
+	m.handle(sigCHLD, handlerAt, 0, 0)
+	if sys(m, 135, 1, scratch, 0); m.PC != 0x1004 {
+		t.Errorf("at %#x after setting it to be ignored", m.PC)
+	}
+	m.handle(sigCHLD, byDefault, 0, 0)
+	sys(m, 135, 0, scratch, 0)
+	sys(m, 129, 1, sigCHLD)
+	sys(m, 135, 1, scratch, 0)
+	m.handle(sigCHLD, handlerAt, 0, 0)
+	if sys(m, 124); m.PC != 0x1004 || m.first().pending != 0 {
+		t.Errorf("at %#x after letting it through", m.PC)
+	}
+}
+
 // Reading a pipe costs what is read, not what is in it; and a write that
 // waits is written whole, small ones in one piece.
 func TestAPipeInParts(t *testing.T) {

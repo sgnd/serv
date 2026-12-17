@@ -742,7 +742,7 @@ func (m *Machine) Step() {
 			}
 			if !m.again {
 				t := &m.threads[m.current]
-				t.waiting = false
+				t.waiting, t.moved = false, 0
 				if t.tried { // it has its answer: now the signal
 					t.tried, m.resched = false, true
 				}
