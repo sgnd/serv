@@ -124,7 +124,8 @@ and leaves nothing a node could answer differently:
 | Waiting and waking (futex, poll, event file) | Kept by the machine; no real time involved |
 | The clock | One nanosecond a step; when every thread sleeps it jumps to the first alarm |
 | Random bytes | The same bytes in every run: not for secrets |
-| Network, anything else | "not there", the same answer on every node |
+| Network | The services of the app at their usual ports (below), and a name server that knows no names |
+| Anything else | "not there", the same answer on every node |
 
 Linux mode adds to the instruction set what compiled programs use: the
 short (compressed) instructions, atomics, and floating point with one
@@ -156,6 +157,18 @@ the program is the time of the request; between requests no time passes.
 There is no network behind the sockets: nothing is random, and nothing
 depends on when a node runs the request.
 
+The services of an app stand behind ports of the program's own computer:
+Redis at 6379, Postgres at 5432, serv's HTTP API at 7378. `internal/wire`
+speaks the first two, for a program inside and for a client of a node
+alike. Nothing listens there but the machine itself: it answers while the
+program sends, from the data as the request sees it, so every node gives
+the same answer and what was written is kept or dropped with the request.
+A connection that stays open between requests is a part of the machine:
+what is remembered of it (prepared statements, an open transaction) is
+copied, hashed and counted as memory. A transaction is a copy of the
+database: `COMMIT` puts it in place, or fails with 40001 when the database
+changed since.
+
 A container image is read where the app is deployed, not by the nodes: its
 layers become one package, and what it says about its start becomes the
 file `.serv/start` in it (lines `arg`, `env` and `folder`). So the nodes
@@ -179,7 +192,7 @@ each and 256 locks on a file; a sleep that a signal ends does not tell the time
 that was left, and `wait4` tells no use of time or memory.
 
 Not there yet: the judge on the chain does not know Linux mode (a result of
-a Linux program cannot be disputed), connections out of a program, the
+a Linux program cannot be disputed), connections out of a program to another computer, the
 official RISC-V tests, a claim bound to an app's log (today the two sides
 are given the same program by hand), who may be a node for which app, and
 payment.
