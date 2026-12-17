@@ -87,7 +87,7 @@ func TestFilesOfAProgram(t *testing.T) {
 
 	// Read, seek, read again.
 	fd := open(m, "/a/../old", 0) // the same file by another spelling
-	if fd != firstFile {
+	if fd != 3 {
 		t.Fatalf("open: %d", fd)
 	}
 	if got := get(m, fd, 4); got != "0123" {

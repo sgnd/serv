@@ -24,6 +24,10 @@ const DefaultPages = 32 << 10
 // steps: the copy and the hash are work like any other.
 const pageSteps = 512
 
+// sharedSteps is what a page costs that another process of the server has
+// too: it is copied and hashed once, but both lists of pages are.
+const sharedSteps = 100
+
 // Start starts the program that became the app, to see which kind it is.
 func (r *Runner) Start(hash [32]byte, code []byte, store state.Store) {
 	r.mu.Lock()
@@ -85,7 +89,7 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 	if limit == 0 {
 		limit = DefaultLimit
 	}
-	work := uint64(r.server.Pages())*pageSteps + r.server.OpenSize()/16
+	work := uint64(r.server.Pages())*pageSteps + uint64(r.server.Mapped())*sharedSteps + r.server.OpenSize()/16
 	if work >= limit {
 		return nil, fmt.Errorf("the program holds too much memory to answer in %d steps", limit)
 	}

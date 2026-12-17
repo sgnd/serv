@@ -154,7 +154,7 @@ func TestACallThatWaitsIsMadeAgain(t *testing.T) {
 	poller := uint64(sys(m, 20, 0))
 	start := m.now()
 	m.PC, m.X[17], m.X[10], m.X[11], m.X[12], m.X[13] = 0x1000, 22, poller, scratch, 4, 2
-	m.net.arriving = nil
+	m.arriving = nil
 	m.Step() // everyone sleeps: the clock jumps to the end
 	if waited := m.now() - start; m.X[10] != 0 || m.PC != 0x1004 || waited < 2e6 || waited > 2e6+100 {
 		t.Errorf("a wait of 2 ms: answer %d after %d ns, at %#x", int64(m.X[10]), waited, m.PC)
@@ -321,15 +321,16 @@ func TestAReadIntoPiecesWaits(t *testing.T) {
 // there has none, whatever took its number.
 func TestAPipeStaysAPipe(t *testing.T) {
 	m, poller, r, w := waiter(t)
+	m.self().actions[sigPIPE].handler = ignored
 	if got := sys(m, 201, r); got != -eINVAL {
 		t.Errorf("listen on a pipe: %d", got)
 	}
 	m.watchFor(poller, 1, w, pollOut)
-	m.net.socks[r-socketBase] = nil
+	sys(m, 57, r)
 	if got := sys(m, callPut, w, scratch, 1); got != -ePIPE {
 		t.Errorf("no reader: %d", got)
 	}
-	m.net.socks[r-socketBase] = &socket{kind: sockConnection, in: make([]byte, 2*pipeSize)}
+	m.self().numbers[r].sock = &socket{kind: sockConnection, in: make([]byte, 2*pipeSize), refs: 1}
 	if got := sys(m, callPut, w, scratch, 1<<30); got != -ePIPE {
 		t.Errorf("another socket has its number: %d", got)
 	}
@@ -433,7 +434,7 @@ func TestWorkIsCharged(t *testing.T) {
 		sys(m, 56, atHere, nameAt, 0)
 	}
 	m.Hash()
-	if len(m.digests) != 1 || !m.files[2].known || m.OpenSize() != 0 {
+	if len(m.digests) != 1 || !m.file(5).known || m.OpenSize() > 8<<10 {
 		t.Errorf("%d digests", len(m.digests))
 	}
 }

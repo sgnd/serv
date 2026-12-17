@@ -75,7 +75,7 @@ func TestAProgramStartsAnother(t *testing.T) {
 	m := execMachine(s, "/run", "run", "a b", "")
 	m.Load(nameAt+64, []byte("log\x00"))
 	m.Load(scratch, []byte("text"))
-	log := uint64(sys(m, 56, atHere, nameAt+64, 0x41))
+	log := uint64(sys(m, 56, atHere, nameAt+64, 0x80041)) // it closes when a program starts
 	sys(m, callPut, log, scratch, 4)
 	sys(m, callPut, 1, scratch, 4)
 	m.toStart("/run", []string{"run", "a b", ""})
@@ -153,7 +153,7 @@ func TestTheFolderAProgramIsIn(t *testing.T) {
 		t.Error("the folder is not in the hash")
 	}
 	fd := sys(m, 56, atHere, nameAt+64, 0)
-	if fd < firstFile {
+	if fd < 3 {
 		t.Errorf("a name from there: %d", fd)
 	}
 	if got := sys(m, 17, scratch, 100); got != 5 || string(m.bytes(scratch, 5)) != "/a/b\x00" {
@@ -182,7 +182,7 @@ func TestAFileHasTwoNumbers(t *testing.T) {
 			t.Errorf("machine %d reads %q", i, c.bytes(scratch, 2))
 		}
 	}
-	if got := sys(m, 25, fd, 0, 1000); got != -eMFILE {
+	if got := sys(m, 25, fd, 0, 1000); got != -eINVAL {
 		t.Errorf("a number that is too high: %d", got)
 	}
 }
@@ -202,8 +202,9 @@ func TestAFileWithTwoNumbersIsRenamed(t *testing.T) {
 	if got := sys(m, 82, fd); got != 0 || string(s["final"]) != "onetwo" {
 		t.Errorf("fsync %d, the file holds %q", got, s["final"])
 	}
-	if m.OpenSize() != 6 {
-		t.Errorf("it counts for %d bytes", m.OpenSize())
+	one := m.OpenSize()
+	if sys(m, 57, fd); one-m.OpenSize() >= 6 { // the bytes are there as long as one number is
+		t.Errorf("it counts for %d bytes, then %d", one, m.OpenSize())
 	}
 }
 
@@ -225,7 +226,7 @@ func TestFilesThatCannotBeWritten(t *testing.T) {
 	if got := sys(m, 34, atHere, nameAt+64); got != 0 {
 		t.Errorf("a new folder: %d", got)
 	}
-	if got := sys(m, 56, atHere, nameAt, 0); got < firstFile || m.FilesLost != 0 {
+	if got := sys(m, 56, atHere, nameAt, 0); got < 3 || m.FilesLost != 0 {
 		t.Errorf("reading: %d", got)
 	}
 }

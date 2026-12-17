@@ -24,7 +24,7 @@ func BenchmarkPrice(b *testing.B) {
 	}
 	full := func(m *Machine) uint64 {
 		p := uint64(sys(m, 20, 0))
-		for i := uint64(0); i < maxSockets-1; i++ {
+		for i := uint64(0); i < maxNumbers-4; i++ {
 			if fd := sys(m, 19, 0, noWait); fd > 0 {
 				m.watchFor(p, 1, uint64(fd), pollIn)
 			}
@@ -72,12 +72,12 @@ func BenchmarkPrice(b *testing.B) {
 			full(m)
 			return func(uint64) { sys(m, 19, 0, noWait) }
 		},
-		"watch among 255": func(m *Machine) func(uint64) {
+		"watch among all": func(m *Machine) func(uint64) {
 			p := full(m)
 			last := m.sock(p).watch[len(m.sock(p).watch)-1].fd
 			return func(uint64) { m.watchFor(p, 3, last, pollIn) }
 		},
-		"wait on 255": func(m *Machine) func(uint64) {
+		"wait on all": func(m *Machine) func(uint64) {
 			p := full(m)
 			return func(uint64) { sys(m, 22, p, scratch, 8, 0) }
 		},
@@ -122,6 +122,100 @@ func BenchmarkPrice(b *testing.B) {
 				m.threads = append(m.threads, thread{blocked: true, futex: 8})
 			}
 			return func(uint64) { sys(m, 124) }
+		},
+		"start a process of 600 pages that ends": func(m *Machine) func(uint64) {
+			for p := range uint64(600) {
+				m.write(mmapBase+p*PageSize, 8, 1)
+			}
+			return func(uint64) {
+				id := sys(m, callFork, asFork, 0)
+				m.on(id)
+				sys(m, 94, 0)
+				m.on(1)
+				sys(m, callWait, ^uint64(0), 0, 0)
+			}
+		},
+		"start one, and both write to all": func(m *Machine) func(uint64) {
+			for p := range uint64(600) {
+				m.write(mmapBase+p*PageSize, 8, 1)
+			}
+			return func(uint64) {
+				id := sys(m, callFork, asFork, 0)
+				for _, who := range []int64{1, id} {
+					m.on(who)
+					for p := range uint64(600) {
+						m.write(mmapBase+p*PageSize, 8, 1)
+					}
+				}
+				sys(m, 94, 0)
+				m.on(1)
+				sys(m, callWait, ^uint64(0), 0, 0)
+			}
+		},
+		"start a small one with all numbers taken": func(m *Machine) func(uint64) {
+			full(m)
+			return func(uint64) {
+				id := sys(m, callFork, asFork, 0)
+				m.on(id)
+				sys(m, 94, 0)
+				m.on(1)
+				sys(m, callWait, ^uint64(0), 0, 0)
+			}
+		},
+		"turns of two processes": func(m *Machine) func(uint64) {
+			m.threads[sys(m, callFork, asFork, 0)-1].pc = 0x1000
+			m.write(0x1004, 4, 0xffdff06f) // j back
+			return func(uint64) { m.PC = 0x1000; m.X[17] = 124; m.Step() }
+		},
+		"sleep among 64 with all numbers taken": func(m *Machine) func(uint64) {
+			full(m)
+			for range maxProcesses - 1 {
+				id := sys(m, callFork, asFork, 0)
+				m.threads[id-1].blocked = true
+			}
+			m.write(scratch, 8, 0)
+			m.write(scratch+8, 8, 10)
+			return func(uint64) { sys(m, 101, scratch) }
+		},
+		"open among 64 with all numbers taken": func(m *Machine) func(uint64) {
+			full(m)
+			for range maxProcesses - 1 {
+				id := sys(m, callFork, asFork, 0)
+				m.threads[id-1].blocked = true
+			}
+			return func(uint64) { sys(m, 48, atHere, nameAt) }
+		},
+		"signal and handler": func(m *Machine) func(uint64) {
+			m.handle(10, handlerAt, 0, 0)
+			return func(uint64) {
+				m.X[2] = 0x9000
+				sys(m, 129, 1, 10)
+				m.PC = returnAt
+				m.Step()
+				m.Step()
+			}
+		},
+		"select 1024": func(m *Machine) func(uint64) {
+			full(m)
+			for i := range uint64(6) {
+				m.write(scratch+256+8*i, 8, ^uint64(0)<<(4*b2u(i == 0)))
+			}
+			m.Load(scratch, make([]byte, 16))
+			return func(uint64) {
+				m.Load(scratch+128, m.bytes(scratch+256, 48))
+				sys(m, 72, 384, scratch+128, 0, 0, scratch, 0)
+			}
+		},
+		"lock among 256": func(m *Machine) func(uint64) {
+			fd := uint64(sys(m, 56, atHere, nameAt, 2))
+			for i := range uint64(maxLocks - 1) {
+				lockFile(m, 6, fd, 1, 2*i, 1)
+			}
+			return func(uint64) { lockFile(m, 6, fd, 1, 10, 1) }
+		},
+		"a pair, byte by byte": func(m *Machine) func(uint64) {
+			sys(m, 199, 1, 1|noWait, 0, scratch)
+			return func(uint64) { sys(m, 64, 3, scratch, 1); sys(m, 63, 4, scratch+64, 1) }
 		},
 		"yield alone": func(m *Machine) func(uint64) { return func(uint64) { sys(m, 124) } },
 	} {

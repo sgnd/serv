@@ -25,17 +25,13 @@ import (
 const (
 	programBase = 0x1000_0000 // a program that can be anywhere
 	loaderBase  = 0x3000_0000 // the program that links it
-	OutputBase  = 0x5000_0000 // what the program wrote
+	programEnd  = 0x5000_0000 // no part of a program is above
 	stackTop    = 0x7ff0_0000 // the stack grows down from here
 	kernelBase  = 0x7ff0_1000 // the machine's own notes, below
 	mmapBase    = 0x8000_0000 // memory the program asks for, upward
 	mmapEnd     = 0xffff_0000
 
-	kMmapNext    = kernelBase      // next free address for mmap
-	kInputRead   = kernelBase + 8  // bytes of input already read
-	kInputSize   = kernelBase + 16 // bytes of input
-	kOutputLen   = kernelBase + 24 // bytes of output written
-	kRandomCount = kernelBase + 48 // blocks of "random" bytes handed out
+	kMmapNext = kernelBase // next free address for mmap
 
 	// anySocket is what a thread waits on that waits for something to happen
 	// on any socket. Nothing is there: the program cannot wait on it itself.
@@ -71,8 +67,7 @@ func LoadELF(program []byte, args, env []string, input []byte, files Files) (*Ma
 	if err := m.begin(program, args, env); err != nil {
 		return nil, err
 	}
-	m.Load(InputBase, input) // fits: checked above
-	m.write(kInputSize, 8, uint64(len(input)))
+	m.input = slices.Clone(input)
 	return m, nil
 }
 
@@ -209,8 +204,8 @@ func (m *Machine) loadImage(program []byte, base uint64) (image, error) {
 				return image{}, errors.New("the program loads more bytes than it has")
 			}
 			m.charge(filesz)
-			if vaddr >= OutputBase-base || memsz > OutputBase-base-vaddr {
-				return image{}, errors.New("the program does not fit below the output area")
+			if vaddr >= programEnd-base || memsz > programEnd-base-vaddr {
+				return image{}, errors.New("the program is too large, or asks for a place it cannot have")
 			}
 			m.Load(base+vaddr, program[from:from+filesz]) // fits: checked above
 			if offset >= from && offset-from < filesz {
@@ -219,20 +214,6 @@ func (m *Machine) loadImage(program []byte, base uint64) (image, error) {
 		}
 	}
 	return img, nil
-}
-
-// fcntl answers the commands about an open file that do not depend on what
-// it is: mode is what it was opened for.
-func fcntl(command, mode uint64) uint64 {
-	switch command {
-	case 1: // F_GETFD: it would be closed when another program starts
-		return 1
-	case 2, 4: // F_SETFD, F_SETFL
-		return 0
-	case 3: // F_GETFL
-		return mode
-	}
-	return failed(eINVAL) // a second number for a file, and locks: not there
 }
 
 // failed is how a system call answers an error: the error number, negated.
@@ -254,14 +235,32 @@ func inMemory(addr, n uint64) bool {
 func (m *Machine) syscall() bool {
 	a0, a1, a2 := m.X[10], m.X[11], m.X[12]
 	fail := func(errno uint64) uint64 { return -errno }
-	if n := m.X[17]; n == 65 || n == 66 || n == 67 { // readv, writev, pread64
+	if n := m.X[17]; n >= 65 && n <= 68 { // readv, writev, pread64, pwrite64
 		if ret := m.vector(); !m.again { // else it is made once more, with what it was given
 			m.X[10] = ret
 		}
 		return true
 	}
+	if m.X[17] == 139 { // rt_sigreturn: every register is as it was
+		m.back()
+		m.Cycles++
+		if m.Halt == Running {
+			m.schedule()
+		}
+		return false
+	}
+	for _, calls := range []func() (uint64, bool){m.numberCall, m.processCall, m.signalCall} {
+		if ret, handled := calls(); handled {
+			if !m.again {
+				m.threads[m.current].unmask()
+				m.X[10] = ret
+			}
+			return m.Halt == Running
+		}
+	}
 	if ret, handled := m.netCall(); handled {
 		if !m.again { // else the call is made once more when the thread wakes
+			m.threads[m.current].unmask()
 			m.X[10] = ret
 		}
 		return true
@@ -271,14 +270,16 @@ func (m *Machine) syscall() bool {
 		m.Cycles += w.Work()
 	}
 	if handled {
-		m.X[10] = ret
+		if !m.again {
+			m.X[10] = ret
+		}
 		return true
 	}
 	switch m.X[17] {
 	case 278: // getrandom(buffer, length, flags)
 		ret = m.random(a0, a1)
 	case 93: // exit: this thread ends; the program ends with its last thread
-		t := &m.threads[m.current]
+		t, me := &m.threads[m.current], m.self()
 		t.dead = true
 		if t.clearTID != 0 {
 			m.write(t.clearTID, 4, 0)
@@ -286,54 +287,24 @@ func (m *Machine) syscall() bool {
 		}
 		alive := false
 		for i := range m.threads {
-			alive = alive || !m.threads[i].dead
+			o := &m.threads[i]
+			alive = alive || !o.dead && m.owner(o) == me
 		}
 		if alive {
+			if uint64(m.current)+1 != me.id { // its place can be taken
+				t.process = nil
+			}
 			m.resched = true
 			return true
 		}
 		fallthrough
 	case 94: // exit_group
-		m.flushAll()
-		m.Halt, m.Exit = Exited, a0&0xff
-		m.Cycles++
-		return false
-	case 64: // write(fd, buffer, length): standard output and error are the output
-		done := m.kernel(kOutputLen)
-		switch {
-		case a0 != 1 && a0 != 2:
-			ret = fail(eBADF)
-		case !inMemory(a1, a2):
-			ret = fail(eINVAL)
-		case a0 == 2: // standard error: kept apart, and cut off when it is full
-			m.errors = append(m.errors, m.bytes(a1, min(a2, MaxIO-min(uint64(len(m.errors)), MaxIO)))...) // in range: checked above
-			m.charge(a2)
-			ret = a2
-		case done > MaxIO || a2 > MaxIO-done: // the program can write over the machine's notes: trust none
-			ret = fail(eNOMEM)
-		default:
-			m.Load(OutputBase+done, m.bytes(a1, a2)) // in range: checked above
-			m.write(kOutputLen, 8, done+a2)
-			m.charge(a2)
-			ret = a2
+		m.end(m.self(), a0&0xff<<8)
+		if m.Halt != Running {
+			m.Cycles++
+			return false
 		}
-	case 63: // read(fd, buffer, length): standard input is the input
-		done, size := m.kernel(kInputRead), m.kernel(kInputSize)
-		switch {
-		case a0 != 0:
-			ret = fail(eBADF)
-		case !inMemory(a1, a2):
-			ret = fail(eINVAL)
-		default:
-			size = min(size, MaxIO) // the program can write over the machine's notes: trust none
-			n := min(a2, size-min(done, size))
-			if n > 0 {
-				m.Load(a1, m.bytes(InputBase+done, n))
-			}
-			m.write(kInputRead, 8, done+n)
-			m.charge(n)
-			ret = n
-		}
+		return true
 	case 222: // mmap(address, length, protection, flags, fd, offset)
 		const (
 			mapFixed     = 0x10
@@ -440,7 +411,7 @@ func (m *Machine) syscall() bool {
 			ret = m.wake(a0, a2)
 			moved := uint64(0)
 			for i := range m.threads {
-				if t := &m.threads[i]; moved < m.X[13] && t.blocked && !t.dead && t.futex == a0 && a0 != 0 {
+				if t := &m.threads[i]; moved < m.X[13] && t.blocked && !t.dead && t.futex == a0 && a0 != 0 && m.owner(t) == m.self() {
 					t.futex = m.X[14]
 					moved++
 				}
@@ -457,28 +428,19 @@ func (m *Machine) syscall() bool {
 		}
 	case 124: // sched_yield
 		m.resched = true
-	case 172: // getpid
-		ret = 1
 	case 96: // set_tid_address(address)
 		m.threads[m.current].clearTID = a0
 		ret = uint64(m.current) + 1
-	case 178: // gettid
-		ret = uint64(m.current) + 1
-	case 57: // close
-		if a0 >= firstFile {
-			ret = fail(eBADF)
-		}
-	case 46, 62, 82: // ftruncate, lseek, fsync of what is not an open file
+	case 63, 64, 80: // read, write, fstat of what is not open
 		ret = fail(eBADF)
-	case 134: // rt_sigaction(signal, new, old): no signal ever comes
-		if a2 != 0 && inMemory(a2, 24) {
-			for i := uint64(0); i < 24; i += 8 {
-				m.write(a2+i, 8, 0) // it was the default
-			}
-		}
-	case 135: // rt_sigprocmask(how, new, old)
-		if a2 != 0 && inMemory(a2, 8) {
-			m.write(a2, 8, 0)
+	case 46, 62, 82: // ftruncate, lseek, fsync of what is not an open file
+		switch {
+		case m.sock(a0) == nil:
+			ret = fail(eBADF)
+		case m.X[17] == 62:
+			ret = fail(eSPIPE)
+		default:
+			ret = fail(eINVAL)
 		}
 	case 115: // clock_nanosleep(clock, flags, time)
 		switch {
@@ -515,45 +477,50 @@ func (m *Machine) syscall() bool {
 			m.Load(a0+uint64(i)*65, field)
 		}
 	case 214: // brk: a program asks for memory with mmap
-	case 25: // fcntl: the three standard files are open and blocking
-		ret = fcntl(a1, 2)
-		if a0 >= firstFile { // no such file: a program that closes all it has counts up to here
-			ret = fail(eBADF)
-		}
 	case 99, // set_robust_list
-		132,                // sigaltstack
 		174, 175, 176, 177, // getuid, geteuid, getgid, getegid
 		166,      // umask
 		226, 233: // mprotect, madvise
-	case 80: // fstat of a standard file: a device
-		ret = fail(eBADF)
-		if a0 <= 2 {
-			ret = m.stat(a1, "", nil, false)
-			m.write(a1+16, 4, 0o020666)
-		}
 	case 29: // ioctl: there is no terminal
 		ret = fail(eNOTTY)
 	case 73: // ppoll(list, count, time, signals)
 		ret = m.ppoll(a0, a1, a2)
-	case 129, 130, 131: // kill, tkill, tgkill: a program that gives up ends
-		signal := a1
-		if m.X[17] == 131 {
-			signal = a2
+		if !m.again {
+			m.threads[m.current].unmask()
 		}
-		if signal == 6 || signal == 9 {
-			m.flushAll()
-			m.Halt, m.Exit = Exited, 128+signal
-			m.Cycles++
-			return false
+	case 72: // pselect6(count, to read, to write, others, time, signals)
+		ret = m.pselect(a0, a1, a2, m.X[13], m.X[14], m.X[15])
+		if m.again {
+			ret = a0 // the first argument again, for the call that follows
+		} else {
+			m.threads[m.current].unmask()
 		}
 	case 114: // clock_getres(clock, timespec)
 		if a1 != 0 && inMemory(a1, 16) {
 			m.write(a1, 8, 0)
 			m.write(a1+8, 8, 1)
 		}
-	case 90, 163, 216, 425: // capget, getrlimit, mremap, io_uring_setup: not there, and programs cope
+	case 163, 261: // getrlimit(what, answer), prlimit64(process, what, new, answer)
+		what, answer := a0, a1
+		if m.X[17] == 261 {
+			what, answer = a1, m.X[13]
+		}
+		limit := ^uint64(0) // none
+		switch what {
+		case 3: // the stack
+			limit = 8 << 20
+		case 7: // files and sockets
+			limit = maxNumbers
+		}
+		if answer != 0 && !inMemory(answer, 16) {
+			ret = fail(eFAULT)
+		} else if answer != 0 {
+			m.write(answer, 8, limit)
+			m.write(answer+8, 8, limit)
+		}
+	case 90, 216, 425: // capget, mremap, io_uring_setup: not there, and programs cope
 		ret = fail(eNOSYS)
-	case 167, 258, 261: // prctl, riscv_hwprobe, prlimit64: not there, and programs cope
+	case 167, 258: // prctl, riscv_hwprobe: not there, and programs cope
 		ret = fail(eNOSYS)
 	default:
 		ret = fail(eNOSYS) // the same answer on every node
@@ -569,10 +536,7 @@ func (m *Machine) syscall() bool {
 func (m *Machine) LinuxErrors() []byte { return slices.Clone(m.errors) }
 
 // LinuxOutput is what a program in Linux mode wrote to standard output so far.
-func (m *Machine) LinuxOutput() []byte {
-	n := min(m.kernel(kOutputLen), MaxIO)
-	return m.bytes(OutputBase, n)
-}
+func (m *Machine) LinuxOutput() []byte { return slices.Clone(m.output) }
 
 // atomic runs an instruction of the A extension. A load-reserved marks its
 // address; the store-conditional that follows writes only if the mark is
@@ -655,6 +619,15 @@ type thread struct {
 	again    bool   // its system call is made once more when it wakes
 	waiting  bool   // it made that call before; until is when it has waited long enough, or 0
 	until    uint64
+	held     bool // until a process it started has memory of its own
+
+	process   *process // nil is the first
+	mask      uint64   // signals that wait
+	before    uint64   // the mask for after a wait with another one
+	masked    bool     // before is there
+	pending   uint64   // signals for this thread alone
+	stack     uint64   // where handlers run that ask for it
+	stackSize uint64
 }
 
 // quantum is the number of steps a thread runs before another gets a turn.
@@ -693,40 +666,6 @@ func (m *Machine) until(addr uint64, wall bool) uint64 {
 	return at
 }
 
-func (m *Machine) clone(flags, stack, parentTID, tls, childTID uint64) uint64 {
-	const (
-		setTLS        = 0x80000
-		parentSetTID  = 0x100000
-		childClearTID = 0x200000
-		childSetTID   = 0x1000000
-		sharedMemory  = 0x100
-		maxThreads    = 1024
-	)
-	if flags&sharedMemory == 0 { // a second process: not there
-		return failed(eNOSYS)
-	}
-	if len(m.threads) >= maxThreads {
-		return failed(eAGAIN)
-	}
-	t := thread{pc: m.PC + 4, x: m.X, f: m.F, fcsr: m.FCSR} // the call is never a short instruction
-	t.x[2], t.x[10] = stack, 0
-	if flags&setTLS != 0 {
-		t.x[4] = tls
-	}
-	if flags&childClearTID != 0 {
-		t.clearTID = childTID
-	}
-	m.threads = append(m.threads, t)
-	tid := uint64(len(m.threads))
-	if flags&parentSetTID != 0 {
-		m.write(parentTID, 4, tid)
-	}
-	if flags&childSetTID != 0 {
-		m.write(childTID, 4, tid)
-	}
-	return tid
-}
-
 // block puts the running thread to sleep until it is woken or its deadline
 // comes. Its system call answers 0 when woken.
 func (m *Machine) block(futex, deadline uint64) {
@@ -750,10 +689,11 @@ func (m *Machine) retry(deadline uint64) {
 // wake wakes up to count threads that wait on the address.
 func (m *Machine) wake(addr, count uint64) uint64 {
 	var woken uint64
+	me := m.self()
 	m.Cycles += uint64(len(m.threads)) / 8
 	for i := range m.threads {
 		t := &m.threads[i]
-		if woken < count && t.blocked && !t.dead && t.futex == addr && addr != 0 {
+		if woken < count && t.blocked && !t.dead && t.futex == addr && addr != 0 && (addr == anySocket || m.owner(t).memory == me.memory) {
 			t.blocked, t.futex, t.deadline = false, 0, 0
 			woken++
 		}
@@ -771,19 +711,28 @@ func (m *Machine) schedule() {
 		m.PC -= 4 // also in the machine: a server that waits comes here again with it
 		me.pc, me.again, m.again = m.PC, true, false
 	}
+look:
 	for {
 		earliest, sleeper := uint64(0), -1
 		m.Cycles += uint64(len(m.threads)) / 4
 		for k := 1; k <= len(m.threads); k++ {
 			i := (m.current + k) % len(m.threads)
 			t := &m.threads[i]
-			if t.dead {
+			if t.dead || t.held {
 				continue
+			}
+			if (t.blocked || t.again) && m.comes(t) { // also when it was woken for something else since
+				m.interrupt(t)
 			}
 			if t.blocked && t.deadline != 0 && m.now() >= t.deadline {
 				t.blocked, t.deadline = false, 0
 				if t.again { // it waited long enough: the call answers 0
-					t.pc, t.x[10], t.again, t.waiting = t.pc+4, 0, false, false
+					t.unmask()
+					if t.x[17] == 72 { // its answer is written to memory
+						continue look
+					}
+					t.x[10] = failed(eAGAIN) * b2u(t.x[17] == 137)
+					t.pc, t.again, t.waiting = t.pc+4, false, false
 				} else if t.futex != 0 {
 					t.x[10] = failed(eTIMEDOUT)
 				}
@@ -792,7 +741,14 @@ func (m *Machine) schedule() {
 			if !t.blocked {
 				t.again = false
 				m.current = i
+				m.turn(m.owner(t))
 				m.PC, m.X, m.F, m.FCSR = t.pc, t.x, t.f, t.fcsr
+				if m.comes(t) && !m.take() {
+					if m.Halt != Running {
+						return
+					}
+					continue look // its process ended
+				}
 				return
 			}
 			if t.deadline != 0 && (sleeper < 0 || t.deadline < earliest) {
@@ -822,6 +778,7 @@ func (m *Machine) drop(addr, length uint64) {
 		for n := first; n < first+count; n++ {
 			delete(m.pages, n)
 			delete(m.mine, n)
+			m.unshare(n)
 		}
 		return
 	}
@@ -829,6 +786,7 @@ func (m *Machine) drop(addr, length uint64) {
 		if n >= first && n-first < count {
 			delete(m.pages, n)
 			delete(m.mine, n)
+			m.unshare(n)
 		}
 	}
 }
@@ -863,7 +821,7 @@ func (m *Machine) vector() uint64 {
 		m.X = saved
 		m.X[10] = ret
 	}()
-	if call == 67 { // pread64(file, buffer, length, offset)
+	if call == 67 || call == 68 { // pread64, pwrite64(file, buffer, length, offset)
 		f := m.file(fd)
 		if f == nil || f.folder {
 			m.X[10] = failed(eBADF)
@@ -871,7 +829,7 @@ func (m *Machine) vector() uint64 {
 		}
 		was := f.pos
 		f.pos = saved[13]
-		n := plain(read, a1, a2)
+		n := plain(call-4, a1, a2)
 		f.pos = was
 		return n
 	}

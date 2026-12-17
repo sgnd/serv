@@ -59,9 +59,9 @@ func FindProgram(read func(name string) ([]byte, bool), name string, args []stri
 
 var errNoProgram = errors.New("there is no program")
 
-// exec is execve: the program is replaced by another one. It keeps its
-// number, its standard files and the folder it is in; other files and
-// connections are closed, as fcntl told, and its other threads end.
+// exec is execve: the program of a process is replaced by another one. The
+// process keeps its number, the folder it is in, and the files and sockets
+// that are not marked to be closed; its other threads end.
 func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 	answer := func(wrong uint64) bool {
 		m.X[10] = failed(wrong)
@@ -108,11 +108,7 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 	case err != nil:
 		return answer(eNOEXEC)
 	}
-	for _, f := range m.files { // what it wrote, the next program can read
-		if f != nil {
-			m.flush(f)
-		}
-	}
+	m.flushAll() // what it wrote, the next program can read
 
 	next := &Machine{Linux: true, Files: m.Files, Room: m.Room}
 	err = next.begin(program, args, env)
@@ -121,24 +117,36 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 	if err != nil {
 		return answer(eNOEXEC)
 	}
-	// What was read and written so far stays, in the memory of the machine.
-	for n, p := range m.pages {
-		at := n << pageBits
-		if at >= InputBase && at < InputBase+MaxIO || at >= OutputBase && at < OutputBase+MaxIO {
-			next.pages[n] = p
-			if m.mine[n] {
-				next.mine[n] = true
-			}
+	p := m.self()
+	for fd := range p.numbers {
+		if p.numbers[fd].closes {
+			m.close(p, uint64(fd))
 		}
 	}
-	for _, note := range []uint64{kInputRead, kInputSize, kOutputLen, kRandomCount} {
-		next.write(note, 8, m.kernel(note))
+	m.Cycles += uint64(len(p.numbers)+len(m.threads)) / 4
+	for i := range m.threads {
+		if t := &m.threads[i]; m.owner(t) == p && i != m.current {
+			*t = thread{dead: true}
+		}
 	}
+	mask, pending := m.threads[m.current].mask, m.threads[m.current].pending
+	m.threads[m.current] = thread{dead: true}
+	m.current = int(p.id) - 1
+	m.threads[m.current] = thread{process: p, mask: mask, pending: pending}
+	for i := range p.actions { // its handlers went with it
+		if p.actions[i].handler != ignored {
+			p.actions[i] = action{}
+		}
+	}
+	m.freeThreads()
+	m.leave(p)
 	m.pages, m.mine = next.pages, next.mine
-	clear(m.near[:])
 	m.X, m.PC, m.F, m.FCSR = next.X, next.PC, next.F, 0
-	m.threads, m.current, m.reserved, m.again, m.resched = next.threads, 0, 0, false, false
-	m.files, m.net = nil, nil
+	m.reserved, m.again, m.resched = 0, false, false
+	m.recount()
+	if m.Room > 0 && m.Pages() > m.Room {
+		m.Halt = FaultRoom
+	}
 	if next.Halt != Running {
 		m.Halt = next.Halt
 	}

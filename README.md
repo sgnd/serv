@@ -151,7 +151,7 @@ same program with the same input takes the same steps on every computer,
 and the whole machine has one hash.
 
 It runs ordinary Linux programs, unchanged. There is no Linux kernel
-inside: the machine answers the program's system calls itself. Threads take
+inside: the machine answers the program's system calls itself. Threads and processes take
 turns in an order fixed by the count of steps, and the clock counts steps,
 so a program with threads and timers still runs the same everywhere.
 

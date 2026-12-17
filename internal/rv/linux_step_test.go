@@ -73,21 +73,20 @@ func TestFloatPrecisionsTheMachineDoesNotHave(t *testing.T) {
 	}
 }
 
-// A program can write over the machine's own notes. A system call must not
-// trust them: one step may not copy more than the input and output limit.
-func TestSystemCallsDoNotTrustTheNotes(t *testing.T) {
+// One step may not copy more than the input and output limit.
+func TestInputAndOutputHaveALimit(t *testing.T) {
 	m := linuxMachine(ecallWord, ecallWord)
-	m.write(kInputSize, 8, 1<<40) // "a terabyte of input"
+	m.input = make([]byte, MaxIO)
 	m.X[17], m.X[10], m.X[11], m.X[12] = 63, 0, 0x100000, 1<<30
 	m.Step()
 	if m.X[10] > MaxIO {
 		t.Errorf("read answered %d bytes, above the limit", m.X[10])
 	}
-	m.write(kOutputLen, 8, 1<<40)
+	m.output = make([]byte, MaxIO)
 	m.X[17], m.X[10], m.X[11], m.X[12] = 64, 1, 0x100000, 8
 	m.Step()
 	if int64(m.X[10]) >= 0 {
-		t.Errorf("write with a broken output count answered %d, want an error", int64(m.X[10]))
+		t.Errorf("write to a full output answered %d, want an error", int64(m.X[10]))
 	}
 }
 

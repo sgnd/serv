@@ -95,11 +95,20 @@ type Machine struct {
 	Service Service
 	// FilesLost counts files whose content could not be kept.
 	FilesLost uint64
-	files     []*openFile          // the files the program has open
 	digests   map[content][32]byte // of what is open and cannot change; only to save work
-	errors    []byte               // what the program wrote to standard error
-	net       *network             // the sockets of a program that is a server; see net.go
-	epoch     uint64               // nanoseconds the wall clock is ahead of the clock that counts
+	input     []byte               // what standard input gives
+	inputRead uint64               // how much of it was read
+	output    []byte               // what was written to standard output, and to standard error
+	errors    []byte
+	randoms   uint64     // blocks of "random" bytes handed out
+	arriving  *socket    // the connection Deliver made, until the program accepts it
+	response  []byte     // what the program wrote to the last connection it closed
+	processes []*process // in the order they were started; see processes.go
+	process   *process   // the one whose turn it is
+	others    int        // pages of memory the others have
+	saved     int        // how many pages of all processes are there twice or more, and take no room
+	looks     uint64     // counts calls of objects
+	epoch     uint64     // nanoseconds the wall clock is ahead of the clock that counts
 
 	// OnUnknownCall, when set, is told of system calls the machine does not
 	// know. It is for finding out what a program needs; it must not change
@@ -108,6 +117,7 @@ type Machine struct {
 
 	pages map[uint64]*page
 	mine  map[uint64]bool // the pages no copy of this machine shares: they can be written to as they are
+	lent  map[uint64]bool // the pages another process shares since one started the other
 	// near remembers where pages are: looking one up in the map for every
 	// instruction would take most of the time. It holds nothing that pages
 	// does not, and is emptied when a page goes away.
@@ -218,6 +228,10 @@ func (m *Machine) page(addr uint64) *page {
 		fresh := new(page)
 		if p != nil { // paid for by whoever made the copy of the machine
 			fresh.data = p.data
+			if m.lent[n] { // and this one by who writes to what processes share
+				m.Cycles += pageSteps
+				m.unshare(n)
+			}
 		} else if m.Linux {
 			m.Cycles += pageSteps
 		}
@@ -229,7 +243,7 @@ func (m *Machine) page(addr uint64) *page {
 		}
 		p = fresh
 		m.pages[n], m.mine[n] = p, true
-		if m.Room > 0 && len(m.pages) > m.Room && m.Halt == Running {
+		if m.Room > 0 && m.Pages() > m.Room && m.Halt == Running {
 			m.Halt = FaultRoom
 		}
 	}
@@ -356,6 +370,7 @@ func (m *Machine) Hash() [32]byte {
 				for _, v := range []uint64{b2u(t.dead), b2u(t.blocked), t.futex, t.deadline, t.clearTID, b2u(t.again), b2u(t.waiting), t.until} {
 					state = binary.BigEndian.AppendUint64(state, v)
 				}
+				state = m.hashSignals(state, t)
 				continue
 			}
 			state = binary.BigEndian.AppendUint64(state, t.pc)
@@ -368,8 +383,9 @@ func (m *Machine) Hash() [32]byte {
 			for _, v := range []uint64{t.fcsr, b2u(t.dead), b2u(t.blocked), t.futex, t.deadline, t.clearTID, b2u(t.again), b2u(t.waiting), t.until} {
 				state = binary.BigEndian.AppendUint64(state, v)
 			}
+			state = m.hashSignals(state, t)
 		}
-		state = append(m.hashFiles(m.hashNet(state)), "linux"...)
+		state = append(m.hashProcesses(state), "linux"...)
 	}
 	return sha256.Sum256(state)
 }
@@ -446,7 +462,20 @@ func (m *Machine) Run(limit uint64) {
 	}
 }
 
-func (m *Machine) fault(why uint64) { m.Halt = why }
+// fault stops the machine, or only the process when it is not the first.
+func (m *Machine) fault(why uint64) {
+	if !m.Linux || m.self() == m.first() {
+		m.Halt = why
+		return
+	}
+	signal := uint64(11)
+	if why == FaultInstr {
+		signal = 4
+	}
+	m.Cycles++
+	m.end(m.process, signal)
+	m.schedule()
+}
 
 // read returns size bytes at addr, little endian.
 func (m *Machine) read(addr uint64, size uint64) (uint64, bool) {

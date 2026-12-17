@@ -8,15 +8,20 @@ import (
 	"testing"
 )
 
-// buildGuest builds the program in testdata/guest for a target, with the Go
-// compiler that runs the tests.
+// buildGuest builds the program in testdata/guest for a target; build does
+// so for any in testdata, with the Go compiler that runs the tests.
 func buildGuest(t *testing.T, env ...string) string {
+	t.Helper()
+	return build(t, "guest", env...)
+}
+
+func build(t *testing.T, name string, env ...string) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds a program: skipped in short mode")
 	}
-	out := filepath.Join(t.TempDir(), "guest")
-	cmd := exec.Command("go", "build", "-trimpath", "-o", out, "./testdata/guest")
+	out := filepath.Join(t.TempDir(), name)
+	cmd := exec.Command("go", "build", "-trimpath", "-o", out, "./testdata/"+name)
 	cmd.Env = append(os.Environ(), env...)
 	if text, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("building the guest: %v\n%s", err, text)

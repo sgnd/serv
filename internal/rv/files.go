@@ -48,18 +48,117 @@ func (m *Machine) readOnly(name string) bool {
 // openFile is a file a program has open. The program works on its own copy;
 // what it wrote goes to Files when it closes the file or exits.
 type openFile struct {
-	name   string
-	data   []byte
+	*stored
 	pos    uint64
 	write  bool // opened for writing
 	append bool // every write goes to the end
-	dirty  bool // differs from what Files holds
-	gone   bool // its name was removed: what is written goes nowhere
+	refs   int  // the numbers it has, in all processes
 
 	folder  bool     // it is a folder: pos counts the entries the program was told
 	entries []string // what was in it when it was opened
-	digest  [32]byte // of entries, or of data that cannot change
-	known   bool     // digest is there
+
+	look, order uint64 // see objects
+}
+
+// stored is a file with a name, or a folder. Who opens a file that is open
+// has the same, and sees what the others write.
+type stored struct {
+	name  string
+	data  []byte
+	own   bool // data is the program's to change
+	dirty bool // differs from what Files holds
+	gone  bool // its name was removed: what is written goes nowhere
+	locks []lock
+
+	digest [32]byte // of the entries of a folder, or of data that cannot change
+	known  bool     // digest is there
+}
+
+// lock is a part of a file that one process keeps others from.
+type lock struct {
+	process *process
+	from    uint64
+	to      uint64 // the last byte
+	write   bool   // nobody else may have any lock there
+}
+
+// unlock takes away what a process locked between two bytes.
+func (s *stored) unlock(p *process, from, to uint64) {
+	var rest []lock
+	for _, l := range s.locks {
+		if l.process != p || l.to < from || l.from > to {
+			rest = append(rest, l)
+			continue
+		}
+		if l.from < from {
+			rest = append(rest, lock{p, l.from, from - 1, l.write})
+		}
+		if l.to > to {
+			rest = append(rest, lock{p, to + 1, l.to, l.write})
+		}
+	}
+	s.locks = rest
+}
+
+// lockCall is F_GETLK, F_SETLK and F_SETLKW of fcntl. A lock is told in 32
+// bytes: its kind, from where its start counts, its start and length, and
+// the process that has it.
+func (m *Machine) lockCall(f *openFile, command, at uint64) uint64 {
+	const get, waits, read, write, free = 5, 7, 0, 1, 2
+	if !inMemory(at, 32) {
+		return failed(eFAULT)
+	}
+	kind, _ := m.read(at, 2)
+	whence, _ := m.read(at+2, 2)
+	from, _ := m.read(at+8, 8)
+	length, _ := m.read(at+16, 8)
+	switch whence {
+	case 1:
+		from += f.pos
+	case 2:
+		from += uint64(len(f.data))
+	}
+	to := from + length - 1
+	if length == 0 {
+		to = 1<<63 - 1
+	}
+	if kind > free || int64(from) < 0 || int64(length) < 0 || int64(to) < int64(from) {
+		return failed(eINVAL)
+	}
+	me := m.self()
+	m.Cycles += uint64(len(f.locks))
+	if kind != free {
+		for _, l := range f.locks {
+			if l.process == me || l.to < from || l.from > to || !l.write && kind == read {
+				continue
+			}
+			if command == get {
+				m.write(at, 2, b2u(l.write))
+				m.write(at+2, 2, 0)
+				m.write(at+8, 8, l.from)
+				m.write(at+16, 8, l.to-l.from+1)
+				m.write(at+24, 4, l.process.id)
+				return 0
+			}
+			if command == waits {
+				m.retry(0)
+			}
+			return failed(eAGAIN)
+		}
+	}
+	if command == get {
+		m.write(at, 2, free)
+		return 0
+	}
+	if len(f.locks) >= maxLocks {
+		return failed(eNOLCK)
+	}
+	f.unlock(me, from, to)
+	if kind != free {
+		f.locks = append(f.locks, lock{me, from, to, kind == write})
+	}
+	m.wakeAll()
+	return 0
 }
 
 // content is data that cannot change, for finding its digest again.
@@ -74,7 +173,7 @@ func (m *Machine) sum(f *openFile) [32]byte {
 	if f.known {
 		return f.digest
 	}
-	if f.write || len(f.data) == 0 {
+	if f.own || len(f.data) == 0 {
 		return sha256.Sum256(f.data)
 	}
 	key := content{&f.data[0], len(f.data)}
@@ -93,27 +192,29 @@ func (m *Machine) sum(f *openFile) [32]byte {
 // OpenSize is how many bytes the machine holds for the program outside its
 // memory: files it has open to write to, and what is in its sockets.
 func (m *Machine) OpenSize() uint64 {
-	var n uint64
-	for i, f := range m.files {
-		if f != nil && f.write && slices.Index(m.files, f) == i { // once, if it has two numbers
+	const perNumber, perObject = 64, 512 // the work of copying and hashing them, as bytes
+	files, socks := m.objects()
+	n := uint64(len(m.response) + len(m.output) + perObject*(len(files)+len(socks)))
+	for _, p := range m.processes {
+		n += uint64(perNumber * len(p.numbers))
+	}
+	counted := map[*stored]bool{}
+	for _, f := range files {
+		n += uint64(48 * len(f.locks))
+		if f.own && !counted[f.stored] {
+			counted[f.stored] = true
 			n += uint64(len(f.data))
 		}
 	}
-	if m.net != nil {
-		n += uint64(len(m.net.response))
-		for _, s := range m.net.socks {
-			if s != nil {
-				n += uint64(len(s.in) + len(s.out) + 32*len(s.watch))
-			}
-		}
+	for _, s := range socks {
+		n += uint64(len(s.in) + len(s.out) + 40*len(s.watch))
 	}
 	return n + uint64(len(m.errors))
 }
 
 const (
-	firstFile = 5  // file numbers below are the standard three and the two of the poller
-	maxFiles  = 64 // open at the same time
-	maxPath   = 1024
+	maxPath  = 1024
+	maxLocks = 256 // of one file
 	// MaxFileName is the longest name of a file, in bytes.
 	MaxFileName = 200
 	// MaxKept is the most bytes of files one run, or one request to a
@@ -125,6 +226,7 @@ const (
 
 	eIO          = 5
 	eFAULT       = 14
+	eNOLCK       = 37
 	eEXIST       = 17
 	eXDEV        = 18
 	eISDIR       = 21
@@ -169,13 +271,40 @@ func (m *Machine) exists(name string) bool {
 	if m.Files == nil {
 		return false
 	}
-	data, ok := m.Files.Read(name)
-	m.charge(uint64(len(data)))
-	if ok {
+	if _, ok := m.readFile(name); ok {
 		return true
 	}
-	_, ok = m.list(name)
+	if _, ok := m.device(name); ok {
+		return true
+	}
+	_, ok := m.list(name)
 	return ok
+}
+
+// opened is the file of this name that is open, or nil.
+func (m *Machine) opened(name string) *stored {
+	for _, p := range m.processes {
+		m.Cycles += uint64(len(p.numbers)) / 8
+		for _, n := range p.numbers {
+			if f := n.file; f != nil && !f.folder && !f.gone && f.name == name {
+				return f.stored
+			}
+		}
+	}
+	return nil
+}
+
+// readFile gives the content of a file, as whoever has it open left it.
+func (m *Machine) readFile(name string) ([]byte, bool) {
+	var data []byte
+	ok := false
+	if s := m.opened(name); s != nil {
+		data, ok = s.data, true
+	} else {
+		data, ok = m.Files.Read(name)
+	}
+	m.charge(uint64(len(data)))
+	return data, ok
 }
 
 // fileName reads a path from the program's memory. A relative path starts
@@ -222,29 +351,6 @@ func (m *Machine) fileName(folder, addr uint64) (name string, wrong uint64) {
 	return name, 0
 }
 
-// number gives an open file a number, the first free one from least on. A
-// file can have more than one: they share the place it is read from.
-func (m *Machine) number(f *openFile, least uint64) uint64 {
-	slot := max(least, firstFile) - firstFile
-	for ; slot < uint64(len(m.files)) && m.files[slot] != nil; slot++ {
-	}
-	if slot >= maxFiles {
-		return failed(eMFILE)
-	}
-	for uint64(len(m.files)) <= slot {
-		m.files = append(m.files, nil)
-	}
-	m.files[slot] = f
-	return slot + firstFile
-}
-
-func (m *Machine) file(fd uint64) *openFile {
-	if fd < firstFile || fd-firstFile >= uint64(len(m.files)) {
-		return nil
-	}
-	return m.files[fd-firstFile]
-}
-
 // flush hands what the program wrote to Files. What cannot be kept is
 // counted in FilesLost: whoever runs the machine must not take such a run
 // for a good one.
@@ -269,10 +375,8 @@ func (m *Machine) keep(name string, data []byte) bool {
 
 // flushAll is for the end of the program: files it left open are kept too.
 func (m *Machine) flushAll() {
-	for _, f := range m.files {
-		if f != nil {
-			m.flush(f)
-		}
+	for _, f := range m.openFiles() {
+		m.flush(f)
 	}
 }
 
@@ -332,16 +436,19 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if m.Files == nil {
 			return failed(eNOENT), true
 		}
+		if n, ok := m.device(name); ok {
+			n.closes = closing(a2)
+			return m.place(n, 0), true
+		}
 		var data []byte
 		exists := false
 		if name != "" {
-			data, exists = m.Files.Read(name)
-			m.charge(uint64(len(data)))
+			data, exists = m.readFile(name)
 		}
 		var folder *openFile
 		if !exists {
 			if entries, ok := m.list(name); ok {
-				folder = &openFile{name: name, folder: true, entries: entries, digest: sha256.Sum256([]byte(strings.Join(entries, "\x00"))), known: true}
+				folder = &openFile{stored: &stored{name: name, digest: sha256.Sum256([]byte(strings.Join(entries, "\x00"))), known: true}, folder: true, entries: entries}
 			}
 		}
 		switch {
@@ -363,15 +470,23 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		}
 		f := folder
 		if f == nil {
-			f = &openFile{name: name, data: data, write: a2&accessMask != 0, append: a2&appendFlag != 0, dirty: !exists}
+			kept := m.opened(name)
+			if kept == nil {
+				kept = &stored{name: name, data: data, dirty: !exists}
+			}
+			f = &openFile{stored: kept, write: a2&accessMask != 0, append: a2&appendFlag != 0}
 		}
-		if f.write {
-			f.data = slices.Clone(data)
+		fd := m.addFile(f, a2)
+		if int64(fd) < 0 {
+			return fd, true
+		}
+		if f.write && !f.own {
+			f.data, f.own, f.known = slices.Clone(f.data), true, false
 		}
 		if f.write && a2&truncate != 0 && len(f.data) > 0 {
 			f.data, f.dirty = nil, true
 		}
-		return m.number(f, firstFile), true
+		return fd, true
 	case 63: // read(file, buffer, length)
 		f := m.file(a0)
 		if f == nil {
@@ -456,16 +571,6 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eIO), true
 		}
 		return 0, true
-	case 57: // close(file)
-		f := m.file(a0)
-		if f == nil {
-			return 0, false
-		}
-		m.files[a0-firstFile] = nil
-		if !m.flush(f) {
-			return failed(eIO), true
-		}
-		return 0, true
 	case 80: // fstat(file, answer)
 		f := m.file(a0)
 		if f == nil {
@@ -529,9 +634,15 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case m.Files == nil:
 			return failed(eNOENT), true
 		}
-		data, exists := m.Files.Read(name)
-		m.charge(uint64(len(data)))
+		data, exists := m.readFile(name)
 		if !exists {
+			if _, ok := m.device(name); ok {
+				ret := m.stat(a2, name, nil, false)
+				if ret == 0 {
+					m.write(a2+16, 4, 0o020666)
+				}
+				return ret, true
+			}
 			if _, ok := m.list(name); ok {
 				return m.stat(a2, name, nil, true), true
 			}
@@ -581,19 +692,18 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if f == nil {
 			return 0, false
 		}
-		if command := a1; command == 6 || command == 7 { // F_SETLK, F_SETLKW: nobody else has it open
+		switch a1 {
+		case 3: // F_GETFL
+			return 2*b2u(f.write) | 0x400*b2u(f.append), true
+		case 4: // F_SETFL
 			return 0, true
+		case 5, 6, 7:
+			if f.folder {
+				return failed(eINVAL), true
+			}
+			return m.lockCall(f, a1, a2), true
 		}
-		if command := a1; command == 0 || command == 1030 { // F_DUPFD, F_DUPFD_CLOEXEC: a second number, at least a2
-			return m.number(f, a2), true
-		}
-		return fcntl(a1, 2*b2u(f.write)|0x400*b2u(f.append)), true
-	case 23: // dup(file)
-		f := m.file(a0)
-		if f == nil {
-			return 0, false
-		}
-		return m.number(f, firstFile), true
+		return failed(eINVAL), true
 	case 34: // mkdirat(folder, path, mode): a folder is there as soon as a file is in it
 		name, wrong := m.fileName(a0, a1)
 		switch {
@@ -616,8 +726,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if m.Files == nil || from == "" {
 			return failed(eNOENT), true
 		}
-		for _, f := range m.files { // what was written to it and is not kept yet goes along
-			if f != nil && f.dirty && !f.gone && f.name == from {
+		files := m.openFiles()
+		for _, f := range files { // what was written to it and is not kept yet goes along
+			if !f.folder && f.dirty && !f.gone && f.name == from {
 				if !m.flush(f) {
 					return failed(eIO), true
 				}
@@ -649,13 +760,13 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			m.FilesLost++
 			return failed(eIO), true
 		}
-		for _, f := range m.files { // what was there is gone
-			if f != nil && f.name == to {
+		for _, f := range files { // what was there is gone
+			if !f.folder && f.name == to {
 				f.gone = true
 			}
 		}
-		for _, f := range m.files { // what is open goes with it; a file can have two numbers
-			if f != nil && f.name == from {
+		for _, f := range files { // what is open goes with it
+			if !f.folder && !f.gone && f.name == from {
 				f.name = to
 			}
 		}
@@ -671,8 +782,8 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		}
 		if name != "" && a2&folder == 0 {
 			removed := m.Files.Remove(name)
-			for _, f := range m.files { // who has it open goes on with it, and nobody else sees it
-				if f != nil && f.name == name && !f.gone && (removed || f.dirty) {
+			for _, f := range m.openFiles() { // who has it open goes on with it, and nobody else sees it
+				if !f.folder && f.name == name && !f.gone && (removed || f.dirty) {
 					f.gone, removed = true, true
 				}
 			}
@@ -705,26 +816,31 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 }
 
 // hashFiles adds the open files to what Hash covers.
-func (m *Machine) hashFiles(state []byte) []byte {
-	state = binary.BigEndian.AppendUint64(state, uint64(len(m.files)))
-	for i, f := range m.files {
-		if f == nil {
-			state = append(state, 0)
+func (m *Machine) hashFiles(state []byte, files []*openFile) []byte {
+	add := func(values ...uint64) {
+		for _, v := range values {
+			state = binary.BigEndian.AppendUint64(state, v)
+		}
+	}
+	places := map[*stored]uint64{}
+	add(uint64(len(files)))
+	for _, f := range files {
+		add(f.pos, b2u(f.write), b2u(f.append), b2u(f.folder), places[f.stored])
+		if places[f.stored] > 0 { // the same file, opened again
 			continue
 		}
-		if first := slices.Index(m.files, f); first < i { // a second number of it
-			state = binary.BigEndian.AppendUint64(append(state, 2), uint64(first))
-			continue
-		}
+		places[f.stored] = uint64(len(places)) + 1
 		sum := m.sum(f)
-		state = append(append(append(state, 1), f.name...), 0)
-		state = binary.BigEndian.AppendUint64(state, f.pos)
-		state = append(state, byte(b2u(f.write)), byte(b2u(f.append)), byte(b2u(f.dirty)), byte(b2u(f.gone)), byte(b2u(f.folder)))
+		state = append(append(state, f.name...), 0)
+		add(b2u(f.own), b2u(f.dirty), b2u(f.gone), uint64(len(f.locks)))
+		for _, l := range f.locks {
+			add(l.process.id, l.from, l.to, b2u(l.write))
+		}
 		state = append(state, sum[:]...)
 	}
-	errs := sha256.Sum256(m.errors)
 	state = append(append(state, m.Folder...), 0)
-	return binary.BigEndian.AppendUint64(append(state, errs[:]...), m.FilesLost)
+	add(m.FilesLost)
+	return state
 }
 
 // random fills memory with bytes for a program that asks for random ones.
@@ -735,16 +851,14 @@ func (m *Machine) random(addr, n uint64) uint64 {
 	if !inMemory(addr, n) {
 		return failed(eINVAL)
 	}
-	count := m.kernel(kRandomCount)
 	var block [32]byte
 	for i := range n {
 		if i%32 == 0 {
-			block = sha256.Sum256(binary.BigEndian.AppendUint64([]byte("serv has no dice"), count))
-			count++
+			block = sha256.Sum256(binary.BigEndian.AppendUint64([]byte("serv has no dice"), m.randoms))
+			m.randoms++
 		}
 		m.write(addr+i, 1, uint64(block[i%32]))
 	}
 	m.charge(n * bytesAStep) // a hash for every 32 bytes
-	m.write(kRandomCount, 8, count)
 	return n
 }

@@ -116,9 +116,11 @@ and leaves nothing a node could answer differently:
 | A program asks for | The machine gives |
 |---|---|
 | Input and output | Standard input is the input of the run; standard output is its output; standard error is kept apart |
-| Files | Whoever runs the machine decides what is behind them. A node puts the app's stored data there, so a file lives on the chain. A program works on its own copy until it closes the file or exits |
+| Files | Whoever runs the machine decides what is behind them. A node puts the app's stored data there, so a file lives on the chain. What a program writes is kept there when it closes the file, ends, or has answered a request; who opens the file before that sees it too |
 | Memory | Addresses handed out upward from a fixed base |
 | Threads | Each thread has its own registers; they take turns after a fixed number of steps, or when one sleeps |
+| Processes | Each has its own memory, files and signals; their threads take turns in one order. Memory is shared after `fork` until one writes to it. When the first process ends, all end |
+| Signals | Only those that processes send each other, and the one that tells that a child ended. They are taken when a thread gets its turn |
 | Waiting and waking (futex, poll, event file) | Kept by the machine; no real time involved |
 | The clock | One nanosecond a step; when every thread sleeps it jumps to the first alarm |
 | Random bytes | The same bytes in every run: not for secrets |
@@ -127,7 +129,7 @@ and leaves nothing a node could answer differently:
 Linux mode adds to the instruction set what compiled programs use: the
 short (compressed) instructions, atomics, and floating point with one
 canonical NaN and, in arithmetic, the default rounding only. The hash of a machine in Linux
-mode covers the float registers, every thread and the clock.
+mode covers the float registers, every thread, every process with what it has open, and the clock.
 
 `internal/cgi` makes such a program an app of a node: one run for every
 request, in the form of CGI (RFC 3875), with the app's stored values as the
@@ -158,17 +160,15 @@ A container image is read where the app is deployed, not by the nodes: its
 layers become one package, and what it says about its start becomes the
 file `.serv/start` in it (lines `arg`, `env` and `folder`). So the nodes
 have one form of an app to agree on. When a program starts another in its
-place, the machine is filled anew and keeps what was read and written; the
-other files and connections of the first program are closed.
+place, the process gets new memory and keeps its number, its folder and
+the files and connections that are not marked to be closed.
 
 No time is kept with a file. The time a program is told is made of the
 content, so that a program that looks whether a file changed, as Python
 does for its compiled modules, sees that it did. The node does not pass
 `Last-Modified` on to browsers for that reason.
 
-Known limits of files: a program works on its own copy of a file, so two
-open copies of one file do not see each other and the last one closed
-wins; a folder is there only while a file is in it; a file a program
+Known limits of files: a folder is there only while a file is in it; a file a program
 writes is at most 1 MiB, and one request keeps at most 64 MiB; memory asked for
 at a high address (`MAP_FIXED`) uses up the addresses below it. A request may take 250 million steps, and bytes moved by system calls count as steps. A
 read-only request still holds the node's lock while it runs.
@@ -187,7 +187,7 @@ payment.
 | Dynamic site | An app answers HTTP requests | done, with a short list of request headers and the app's own answer headers |
 | Deploy like a compose file | One file names the app, its code and its site; `serv up` writes it to the chain | done: `serv.yaml` with several apps. Services of other kinds (SQL, containers) cannot be named in it yet |
 | Database (SQL) | SQLite inside the state machine | planned |
-| Any container, any Linux software | serv's own RISC-V machine answers Linux system calls itself, so an unchanged program runs the same on every node. Slower than a normal server | started: a statically linked program with threads and files is an app of a node, one run a request (`examples/guestbook-linux`). Not yet: a program that stays running, network, a whole container image, disputes on the chain |
+| Any container, any Linux software | serv's own RISC-V machine answers Linux system calls itself, so an unchanged program runs the same on every node. Slower than a normal server | works, in part: programs, servers and container images, with several processes; what exactly is in `docs/compatibility.md`. Not yet: a network, disputes on the chain |
 | A cluster nobody owns | Node operators register and are paid on the chain; a client finds nodes through the chain and checks their answers against state roots | planned, large |
 
 ## Limits, said plainly
