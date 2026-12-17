@@ -33,6 +33,9 @@ func TestTheMarkOfAListChanges(t *testing.T) {
 	for name, change := range map[string]func(m *Machine, do func(uint64, ...string) string){
 		"the last one":   func(_ *Machine, do func(uint64, ...string) string) { do(1, "RPOP l"); do(1, "RPUSH l x") },
 		"the middle one": func(_ *Machine, do func(uint64, ...string) string) { do(1, "LREM l 1 b"); do(1, "LPUSH l a") },
+		"one that was moved": func(_ *Machine, do func(uint64, ...string) string) {
+			do(1, "DEL l s", "RPUSH s a", "LMOVE s l LEFT RIGHT", "RPUSH s x", "LMOVE s l LEFT RIGHT", "RPUSH s c", "LMOVE s l LEFT RIGHT")
+		},
 		"all of it": func(m *Machine, do func(uint64, ...string) string) {
 			do(1, "DEL l")
 			for _, v := range []string{"x", "b", "c"} {

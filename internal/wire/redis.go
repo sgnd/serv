@@ -30,8 +30,8 @@ const (
 	redisSize = 512 << 10 // bytes of one command, and of those of a transaction
 	redisMany = 1024      // commands of a transaction
 	// redisEntry is the most bytes a transaction from outside has: what it
-	// changes is one entry of the log.
-	redisEntry = state.MaxValue
+	// changes is one entry of the log, which holds 64 KiB.
+	redisEntry = 64<<10 - 64
 )
 
 // ErrRedis is a command that cannot be read: the connection is closed.
@@ -120,7 +120,7 @@ type Redis struct {
 	waiting [][][]byte // the commands after MULTI
 	watched [][][]byte // the conditions of WATCH, as commands
 	size    int        // bytes of both
-	entry   int        // bytes of waiting in an entry
+	entry   int        // bytes of both in an entry
 }
 
 // own are the commands that are answered here: the fewest and the most words
@@ -151,7 +151,7 @@ func (c *Redis) Answer(ctx context.Context, s Store, w *bufio.Writer, words [][]
 		r.fail("%s", why)
 	case c.open && (!mine || queues(name)) && (len(c.waiting) == redisMany || c.size+size(words) > redisSize):
 		r.fail("a transaction is at most %d commands and %d bytes", redisMany, redisSize)
-	case c.open && !c.Inside && c.entry+entry(words) > redisEntry:
+	case c.open && (!mine || queues(name)) && !c.Inside && c.entry+entry(words) > redisEntry:
 		r.fail("a transaction is one entry of the log: at most %d bytes", redisEntry)
 	case c.open && mine && !queues(name) && !slices.Contains([]string{"EXEC", "DISCARD", "MULTI", "WATCH", "QUIT", "RESET"}, name):
 		r.fail("%s has no place in a transaction", name)
@@ -285,6 +285,7 @@ func (c *Redis) watch(ctx context.Context, s Store, r resp, keys [][]byte) {
 		condition := state.RedisMarked(key, mark[:len(mark)-2])
 		c.watched = append(c.watched, condition)
 		c.size += size(condition)
+		c.entry += entry(condition)
 	}
 	r.ok()
 }

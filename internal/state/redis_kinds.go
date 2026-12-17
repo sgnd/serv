@@ -276,6 +276,7 @@ func redisLMove(c *redisCall, w [][]byte) {
 	}
 	_, _, expiry := queueBounds(c.o, to, c.o.now) // kept, also when to is from and is empty for a moment
 	v := bytes.Clone(c.take(from, left))
+	c.words = append(slices.Clip(c.words), v) // for the sign of the list: it is another when the item is
 	head, tail, _ := queueBounds(c.o, to, c.o.now)
 	if front {
 		head--

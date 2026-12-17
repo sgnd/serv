@@ -251,6 +251,7 @@ func (c *redisCall) get(key string) ([]byte, bool) {
 }
 
 func (c *redisCall) put(key string, value []byte) {
+	c.spend(200 + uint64(len(value))/16)
 	if was, ok := c.o.get(key); ok && bytes.Equal(was, value) {
 		return // a command that changes nothing is no entry of the log
 	}
