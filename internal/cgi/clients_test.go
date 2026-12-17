@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/rv"
 	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/state"
 )
@@ -202,5 +204,46 @@ func TestOneMessageHasALimit(t *testing.T) {
 		if i > state.MaxWritten/48000 {
 			t.Fatal("a call writes without an end")
 		}
+	}
+}
+
+// A connection of a Redis client remembers its transaction, and a copy of it
+// goes on alone.
+func TestARedisTransactionIsCopied(t *testing.T) {
+	s := services(state.Scratch(sqldb.Engine{}, 1))
+	talk := s.Dial(redisPort)
+	say := func(talk rv.Talk, words ...string) string {
+		sent := fmt.Sprintf("*%d\r\n", len(words))
+		for _, w := range words {
+			sent += fmt.Sprintf("$%d\r\n%s\r\n", len(w), w)
+		}
+		answer, used, cost, last := s.Answer(redisPort, talk, []byte(sent))
+		if used != len(sent) || cost == 0 || last {
+			t.Fatalf("%v: %d used, %d steps, %v", words, used, cost, last)
+		}
+		return string(answer)
+	}
+	if got := say(talk, "AUTH", "any"); got != "+OK\r\n" { // only the app gets here
+		t.Error(got)
+	}
+	seen := map[[32]byte]bool{talk.Hash(): true}
+	for _, words := range [][]string{{"WATCH", "a"}, {"MULTI"}, {"INCR", "a"}, {"INCR", "a"}} {
+		size := talk.Size()
+		say(talk, words...)
+		if seen[talk.Hash()] || words[0] != "MULTI" && talk.Size() <= size {
+			t.Errorf("after %v it has the same hash or size", words)
+		}
+		seen[talk.Hash()] = true
+	}
+	other := talk.Clone()
+	if other.Hash() != talk.Hash() || other.Size() != talk.Size() {
+		t.Error("the copy is another")
+	}
+	say(other, "INCR", "a")
+	if got := say(talk, "EXEC"); got != "*2\r\n:1\r\n:2\r\n" {
+		t.Errorf("%q", got)
+	}
+	if got := say(other, "EXEC"); got != "*-1\r\n" { // a changed since
+		t.Errorf("%q", got)
 	}
 }
