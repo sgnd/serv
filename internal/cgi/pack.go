@@ -646,7 +646,7 @@ type tree struct {
 	listed bool     // names holds them all
 	names  []string // the stored files, in order
 
-	volumes map[string]bool // whether each was filled, as far as it was asked
+	volumes map[string]bool // those that were filled, as far as it was asked
 }
 
 // Follow implements rv.Follower.
@@ -747,7 +747,7 @@ func (t *tree) dropBlock(name string, i int) {
 // program can store a value under its name: one that is no size is as a file
 // that is not there, with blocks up to the most a file has.
 func (t *tree) blockSize(name string) (size uint64, ok bool) {
-	v, ok := t.store.Get(blockPrefix + name)
+	v, ok := t.shared()(blockPrefix + name) // others can make it long
 	if !ok {
 		return 0, false
 	}
@@ -766,6 +766,7 @@ func (t *tree) WriteBlocks(name string, size uint64, blocks [][]byte, changed []
 	if err := t.writable(name); err != nil {
 		return err
 	}
+	get := t.shared()
 	was, had := t.blockSize(name)
 	if err := t.store.Set(blockPrefix+name, binary.BigEndian.AppendUint64(nil, size)); err != nil {
 		return err
@@ -778,9 +779,11 @@ func (t *tree) WriteBlocks(name string, size uint64, blocks [][]byte, changed []
 			t.dropBlock(name, i)
 		default:
 			t.work += blockWork
-			if err := t.store.Set(blockKey(name, i), b); err != nil {
+			key := blockKey(name, i)
+			if err := t.store.Set(key, b); err != nil {
 				return err
 			}
+			blocks[i], _ = get(key)
 		}
 	}
 	for i := len(blocks); i < countBlocks(was); i++ {
@@ -793,7 +796,7 @@ func (t *tree) WriteBlocks(name string, size uint64, blocks [][]byte, changed []
 
 // dropBlocks removes a file that is kept in blocks.
 func (t *tree) dropBlocks(name string) bool {
-	if _, had := t.store.Get(blockPrefix + name); !had {
+	if _, had := t.shared()(blockPrefix + name); !had {
 		return false
 	}
 	size, _ := t.blockSize(name) // also when it is none, see there
@@ -842,7 +845,7 @@ func (t *tree) Remove(name string) bool {
 	if t.ReadOnly(name) {
 		return false
 	}
-	_, small := t.store.Get(filePrefix + name)
+	_, small := t.shared()(filePrefix + name)
 	if large := t.dropBlocks(name); !small && !large {
 		return false
 	}
@@ -880,6 +883,7 @@ func (t *tree) List(folder string) (entries []string, ok bool, work uint64) {
 	}
 	folder = t.Follow(folder)
 	entries, ok = t.pack.folders[folder]
+	work += 10 * uint64(len(entries)) // also for those that are not told
 	entries = slices.Clone(entries)
 	if t.filled(folder) { // its folders are there, and its links
 		entries = slices.DeleteFunc(entries, func(name string) bool { _, file := t.pack.files[folder+"/"+name]; return file })
@@ -898,7 +902,7 @@ func (t *tree) List(folder string) (entries []string, ok bool, work uint64) {
 		if n := len(entries); n == 0 || entries[n-1] != name {
 			entries = append(entries, name)
 		}
-		work++
+		work += 6
 	}
 	slices.Sort(entries)
 	entries = slices.Compact(entries)

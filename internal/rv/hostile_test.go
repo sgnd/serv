@@ -102,6 +102,12 @@ func TestHostileCalls(t *testing.T) {
 			fd := uint64(sys(m, 56, atHere, 0x3100, 0))
 			return func(uint64) { must(sys(m, 65, fd, 0x200000, 1024)) }
 		},
+		"a large write of little": func(m *Machine) func(uint64) {
+			for i := range uint64(MaxFile / BlockSize) {
+				m.write(mmapBase+i*BlockSize, 1, 1)
+			}
+			return func(i uint64) { must(sys(m, 64, file(m, fmt.Sprint("f", i), 0), mmapBase, MaxFile)) }
+		},
 		"pipes that were full": func(m *Machine) func(uint64) {
 			return func(uint64) {
 				sys(m, 59, 0x6000, 0)
@@ -383,5 +389,73 @@ func TestNoPageWithoutRoom(t *testing.T) {
 	}
 	if m.Halt != FaultRoom || m.Pages() > m.Room+1 {
 		t.Errorf("halt %d, %d pages with room for %d", m.Halt, m.Pages(), m.Room)
+	}
+}
+
+// What was kept is there once, not in Files and in the machine.
+func TestWhatIsKeptIsThereOnce(t *testing.T) {
+	c := newCabinet()
+	m := fileMachine(c)
+	fd := uint64(open(m, "f", 0x42))
+	m.Load(mmapBase, bytes.Repeat([]byte{7}, 3*BlockSize))
+	sys(m, 64, fd, mmapBase, 3*BlockSize)
+	sys(m, 82, fd)
+	_, blocks, _ := c.ReadBlocks("f")
+	for i, s := range m.file(fd).parts.slots {
+		if s.mine || &s.data[0] != &blocks[i][0] {
+			t.Errorf("block %d is there twice", i)
+		}
+	}
+	// It is not changed through the machine before it is kept again.
+	m.write(0x9000, 1, 9)
+	sys(m, 68, fd, 0x9000, 1, 5)
+	if blocks[0][5] != 7 {
+		t.Error("the block in Files changed")
+	}
+	// A small file is there twice, and counts.
+	before := m.OpenSize()
+	fd = uint64(open(m, "g", 0x42))
+	sys(m, 64, fd, mmapBase, 1000)
+	sys(m, 82, fd)
+	if n := m.OpenSize() - before; n < 1000 {
+		t.Errorf("a small file counts for %d", n)
+	}
+}
+
+// Looking for what is not there has its price too.
+func TestThePriceOfNothing(t *testing.T) {
+	cost := func(m *Machine, call uint64, args ...uint64) uint64 {
+		before := m.Cycles
+		sys(m, call, args...)
+		return m.Cycles - before
+	}
+	m := fileMachine(drawers{newCabinet()})
+	m.Load(0x3100, append(bytes.Repeat([]byte("a/"), 90), 'b', 0))
+	if n := cost(m, 34, atHere, 0x3100, 0); n < 90*fetchSteps { // mkdirat
+		t.Errorf("a folder below 90 others costs %d", n)
+	}
+	m.Load(0x5000, bytes.Repeat([]byte("a"), 2*maxPath))
+	if n := cost(m, 48, atHere, 0x5000, 0); n < maxPath { // faccessat
+		t.Errorf("a path that is too long costs %d", n)
+	}
+	few := cost(m, 48, atHere, 0x3100, 0)
+	const files = 200
+	for i := range files {
+		open(m, fmt.Sprint("f", i), 0x42)
+	}
+	m.Load(0x3100, append(bytes.Repeat([]byte("a/"), 90), 'b', 0))
+	if n := cost(m, 48, atHere, 0x3100, 0); n < few+2*files {
+		t.Errorf("a look at %d open files costs %d, at none %d", files, n, few)
+	}
+}
+
+func TestAProgramLargerThanTheRoom(t *testing.T) {
+	c := newCabinet()
+	c.sizes["f"] = MaxFile
+	if _, ok := readProgram(c, "f", 100); ok {
+		t.Error("it is read")
+	}
+	if b, ok := readProgram(c, "f", 0); !ok && len(b) != 0 {
+		t.Error("without a limit it is not")
 	}
 }

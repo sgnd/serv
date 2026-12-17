@@ -26,7 +26,8 @@ type Blocks interface {
 	// not change them.
 	ReadBlocks(name string) (size uint64, blocks [][]byte, ok bool)
 	// WriteBlocks keeps a file: the blocks that changed, or all when it was
-	// not kept in blocks so far.
+	// not kept in blocks so far. In the place of each it kept it puts its
+	// own memory, which the caller does not change.
 	WriteBlocks(name string, size uint64, blocks [][]byte, changed []bool) error
 }
 
@@ -221,6 +222,17 @@ func (p *parts) kept(apart bool) {
 	}
 }
 
+// takeBack has the file hold the blocks as Files does. They are the same.
+func (p *parts) takeBack(shared [][]byte) {
+	for i, data := range shared {
+		if s := &p.slots[i]; s.block != nil && s.mine && len(data) == len(s.data) {
+			held := &block{data: data}
+			held.sum.Store(s.sum.Load())
+			s.block, s.mine = held, false
+		}
+	}
+}
+
 // hash covers the content, and what of it was not kept yet.
 func (p *parts) hash() [32]byte {
 	h := sha256.New()
@@ -313,8 +325,12 @@ func (m *Machine) look(name string) (*stored, bool) {
 	return s, true
 }
 
+// fetchSteps is the price of asking Files for a name, also when it has none.
+const fetchSteps = 50
+
 // fetch gives a file as Files has it.
 func (m *Machine) fetch(name string) (*stored, bool) {
+	m.Cycles += fetchSteps
 	if b, can := m.Files.(Blocks); can {
 		if size, blocks, ok := b.ReadBlocks(name); ok {
 			p := &parts{size: size, slots: make([]slot, len(blocks)), apart: true}

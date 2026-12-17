@@ -83,7 +83,7 @@ func (m *Machine) begin(program []byte, args, env []string) error {
 		var code []byte
 		found := false
 		if files != nil {
-			code, found = files.Read(m.rooted(strings.TrimPrefix(path.Clean("/"+main.loader), "/")))
+			code, found = readProgram(files, m.rooted(strings.TrimPrefix(path.Clean("/"+main.loader), "/")), m.Room)
 			m.charge(uint64(len(code)))
 		}
 		if !found {
@@ -887,7 +887,7 @@ func (m *Machine) vector() uint64 {
 	if call == 66 {
 		number = write
 	}
-	m.Cycles += 5 * a2
+	m.Cycles += 15 * a2 // each is a call of its own
 	var total uint64
 	for i := range a2 {
 		base, _ := m.read(a1+16*i, 8)

@@ -59,6 +59,17 @@ func FindProgram(read func(name string) ([]byte, bool), name string, args []stri
 
 var errNoProgram = errors.New("there is no program")
 
+// readProgram reads the file of a program. One that is larger than the room
+// for it is none: a file of zeros can be large and cost little.
+func readProgram(files Files, name string, room int) ([]byte, bool) {
+	if b, can := files.(Blocks); can && room > 0 {
+		if size, _, large := b.ReadBlocks(name); large && size > uint64(room)*PageSize {
+			return nil, false
+		}
+	}
+	return files.Read(name)
+}
+
 // exec is execve: the program of a process is replaced by another one. The
 // process keeps its number, the folder it is in, and the files and sockets
 // that are not marked to be closed; its other threads end.
@@ -95,7 +106,7 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 		if !strings.HasPrefix(file, "/") {
 			file = "/" + m.Folder + "/" + file
 		}
-		data, ok := m.Files.Read(m.rooted(strings.TrimPrefix(path.Clean(file), "/")))
+		data, ok := readProgram(m.Files, m.rooted(strings.TrimPrefix(path.Clean(file), "/")), m.Room)
 		m.Cycles += callSteps
 		m.charge(uint64(len(data)))
 		return data, ok

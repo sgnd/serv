@@ -71,7 +71,8 @@ func (c *cabinet) WriteBlocks(name string, size uint64, blocks [][]byte, changed
 	_, had := c.sizes[name]
 	for i, b := range blocks {
 		if changed[i] || !had {
-			c.blocks[c.key(name, i)] = slices.Clone(b)
+			blocks[i] = slices.Clone(b)
+			c.blocks[c.key(name, i)] = blocks[i]
 			c.wrote += len(b)
 		}
 	}
