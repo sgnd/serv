@@ -1,0 +1,92 @@
+package sqldb
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Work that ends at its limit, wherever that is, is in the way of no call
+// after it.
+func TestLimitLeavesNothingBehind(t *testing.T) {
+	stmt := func(rows int) string {
+		return fmt.Sprintf("CREATE TABLE t(n); INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<%d) SELECT max(x) FROM c", rows)
+	}
+	lo, hi := 1, 50_000_000
+	for hi-lo > 20 {
+		mid := (lo + hi) / 2
+		switch _, _, _, err := (Engine{}).Exec(nil, 1, stmt(mid), nil); {
+		case err == nil:
+			lo = mid
+		case errors.Is(err, ErrWork):
+			hi = mid
+		default:
+			t.Fatal(err)
+		}
+		end := make(chan error, 1)
+		go func() { _, _, _, err := Engine{}.Exec(nil, 1, "CREATE TABLE a(b)", nil); end <- err }()
+		select {
+		case err := <-end:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("after %d rows the next call hangs", mid)
+		}
+	}
+}
+
+// Memory that runs out is an answer, also where SQLite's wrapper panics.
+func TestOutOfMemoryIsAnError(t *testing.T) {
+	failed := false
+	for big := 13; big <= 17; big++ {
+		for extra := 0; extra < 16_000_000; extra += 2_000_000 {
+			_, _, _, err := Engine{}.Exec(nil, 1, "CREATE TABLE x(v);"+strings.Repeat("INSERT INTO x VALUES(zeroblob(15900000));", big)+
+				fmt.Sprintf("INSERT INTO x VALUES(zeroblob(%d));", extra+1)+
+				strings.Repeat("INSERT INTO x VALUES(zeroblob(4000));", 270)+"--"+strings.Repeat("x", 36000), nil)
+			failed = failed || err != nil
+		}
+	}
+	if !failed {
+		t.Error("270 MiB fit in the memory of a statement")
+	}
+}
+
+func TestAnswerOfNothingHasASize(t *testing.T) {
+	_, _, err := Engine{}.Query(nil, 1, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<30000) SELECT NULL"+strings.Repeat(",NULL", 1999)+" FROM c", nil)
+	if err == nil {
+		t.Error("60 million times NULL were answered")
+	}
+}
+
+func TestTemporaryDataIsMemory(t *testing.T) {
+	t.Setenv("TMPDIR", "/nowhere")
+	if _, err := os.Stat("/nowhere"); err == nil {
+		t.Skip("there is a /nowhere")
+	}
+	out, _, err := Engine{}.Query(nil, 1, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<5), s(v) AS MATERIALIZED (SELECT printf('%.*c',15000000,'x') FROM c) SELECT count(*) FROM s a, s b", nil)
+	if err != nil || !strings.Contains(string(out), "25") {
+		t.Errorf("%.200s, %v", out, err)
+	}
+	if _, _, err := (Engine{}).Query(nil, 1, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<60), s(v) AS MATERIALIZED (SELECT printf('%.*c',15000000,'x') FROM c) SELECT count(*) FROM s a, s b", nil); err == nil {
+		t.Error("900 MB of temporary data were held")
+	}
+}
+
+// What has other digits on another processor is not there.
+func TestNoMathOfTheProcessor(t *testing.T) {
+	for _, call := range []string{"sin(1)", "cos(1)", "tan(1)", "asin(1)", "acos(1)", "atan(1)", "atan2(1,2)", "sinh(1)", "cosh(1)", "tanh(1)", "asinh(1)", "acosh(1)", "atanh(0.5)",
+		"exp(1)", "ln(2)", "log(2)", "log(2,3)", "log10(2)", "log2(3)", "pow(2,0.5)", "power(2,0.5)", "mod(1.7e308,3)"} {
+		if out, _, err := (Engine{}).Query(nil, 1, "SELECT "+call, nil); err == nil {
+			t.Errorf("%s: %s", call, out)
+		}
+	}
+	for _, call := range []string{"sqrt(2)", "ceil(1.5)", "floor(1.5)", "round(2.345,2)", "abs(-1)", "17 % 5", "trunc(1.5)", "pi()"} {
+		if _, _, err := (Engine{}).Query(nil, 1, "SELECT "+call, nil); err != nil {
+			t.Errorf("%s: %v", call, err)
+		}
+	}
+}

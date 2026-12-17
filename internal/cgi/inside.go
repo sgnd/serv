@@ -42,8 +42,8 @@ const (
 	// What one statement costs a request, in steps: the work of opening
 	// the database is in its size.
 	sqlSteps     = 200_000
-	sqlWorkSteps = 500 // for every thousand of its work, see sqldb.MaxWork
-	sqlImageStep = 16  // bytes of the database for a step
+	sqlWorkSteps = 1500 // for every thousand of its work, see sqldb.MaxWork
+	sqlImageStep = 16   // bytes of the database for a step
 
 	maxInsideHead = 8 << 10
 	maxInsideBody = state.MaxValue - 64 // as the node takes from a client outside
