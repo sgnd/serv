@@ -24,16 +24,6 @@ const DefaultPages = 16 << 10
 // steps: the copy and the hash are work like any other.
 const pageSteps = 512
 
-// readOnly are a program's files while it starts: it can read what is
-// stored, and nothing it writes is kept.
-type readOnly struct{ store state.Store }
-
-func (f readOnly) Read(name string) ([]byte, bool) { return f.store.Get(filePrefix + name) }
-func (f readOnly) Write(string, []byte) error {
-	return errors.New("no writes while the program starts")
-}
-func (f readOnly) Remove(string) bool { return false }
-
 // Start starts the program that became the app, to see which kind it is.
 func (r *Runner) Start(hash [32]byte, code []byte, store state.Store) {
 	r.mu.Lock()
@@ -45,12 +35,15 @@ func (r *Runner) Start(hash [32]byte, code []byte, store state.Store) {
 // nothing more to do: then it is a server and is kept. A program that ends,
 // fails, writes a file or takes too long is started for every request.
 func (r *Runner) start(hash [32]byte, code []byte, store state.Store) {
-	r.hash, r.started, r.server = hash, true, nil
-	m, err := rv.LoadELF(code, []string{"app"}, []string{"PORT=8080", "SERVER_SOFTWARE=serv", "SERV_URL=" + InsideURL}, nil)
+	r.hash, r.started, r.server, r.sum = hash, true, nil, nil
+	if r.pack, r.broken = unpack(code); r.broken != nil {
+		return
+	}
+	m, err := rv.LoadELF(r.pack.program, []string{"app"}, []string{"PORT=8080", "SERVER_SOFTWARE=serv", "SERV_URL=" + InsideURL}, nil)
 	if err != nil {
 		return
 	}
-	m.Files = readOnly{store}
+	m.Files = tree{store: store, pack: r.pack, frozen: true} // it reads what is stored; nothing it writes is kept
 	if s := services(store, true); s != nil {
 		m.Service = s
 	}
@@ -91,7 +84,7 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 	}
 	limit -= work
 	m := r.server.Clone()
-	m.Files = files{store}
+	m.Files = tree{store: store, pack: r.pack}
 	if s := services(store, false); s != nil {
 		m.Service = s
 	}

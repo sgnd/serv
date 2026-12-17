@@ -27,9 +27,6 @@ import (
 	"github.com/sgnd/serv/internal/state"
 )
 
-// IsProgram reports whether code is a Linux program (an ELF file).
-func IsProgram(code []byte) bool { return bytes.HasPrefix(code, []byte("\x7fELF")) }
-
 // filePrefix is where a program's files are in the app's stored values.
 const filePrefix = "file/"
 
@@ -44,6 +41,8 @@ type Runner struct {
 	mu      sync.Mutex
 	hash    [32]byte    // the code that was started
 	started bool        // whether any was
+	pack    *pack       // the code that was started, read
+	broken  error       // why it could not be read
 	server  *rv.Machine // the program while it waits for a request; nil: it is started for every request
 	sum     []byte      // the hash of server
 }
@@ -58,20 +57,6 @@ const (
 	_ = uint(rv.MaxIO - state.MaxAppValue)
 )
 
-// files puts a program's files in the app's stored values.
-type files struct{ store state.Store }
-
-func (f files) Read(name string) ([]byte, bool) { return f.store.Get(filePrefix + name) }
-func (f files) Write(name string, data []byte) error {
-	return f.store.Set(filePrefix+name, data)
-}
-func (f files) Remove(name string) bool {
-	if _, ok := f.store.Get(filePrefix + name); !ok {
-		return false
-	}
-	return f.store.Del(filePrefix+name) == nil
-}
-
 // Run starts the program for one request and returns its answer in the form
 // the node serves: "status content-type\n" and the body.
 func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {
@@ -81,6 +66,9 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 		// Starting it now, with what is stored now, could give another
 		// program than the one the other nodes started.
 		return nil, errors.New("this code was not started when it became the app")
+	}
+	if r.broken != nil {
+		return nil, r.broken
 	}
 	line, body, _ := bytes.Cut(req.Payload, []byte("\n"))
 	method, target, _ := strings.Cut(string(line), " ")
@@ -120,11 +108,11 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 		"SERV_SENDER="+hex.EncodeToString(req.Sender[:]),
 		"SERV_URL="+InsideURL,
 	)
-	m, err := rv.LoadELF(code, []string{"app"}, env, body)
+	m, err := rv.LoadELF(r.pack.program, []string{"app"}, env, body)
 	if err != nil {
 		return nil, err
 	}
-	m.Files = files{store}
+	m.Files = tree{store: store, pack: r.pack}
 	if s := services(store, false); s != nil {
 		m.Service = s
 	}

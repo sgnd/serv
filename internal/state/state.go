@@ -101,6 +101,14 @@ type Store interface {
 	Del(key string) error
 }
 
+// Lister is a Store that can tell which keys there are. The Store of a
+// call is one.
+type Lister interface {
+	// Keys returns the keys that start with prefix, in order, and how
+	// many keys were looked at to find them.
+	Keys(prefix string) (keys []string, looked int)
+}
+
 // SQLStore is the SQL service as an app sees it during one call. The Store
 // of a call is one; on a machine without a SQL service every statement
 // fails. What Exec writes
@@ -556,6 +564,23 @@ func (o *overlay) SQLExec(sql string, args []byte) ([]byte, error) {
 	}
 	o.writes[pSQL+"main"] = image
 	return answer, nil
+}
+
+func (o *overlay) Keys(prefix string) ([]string, int) {
+	var keys []string
+	prefix = pKV + prefix
+	for k := range o.m.data {
+		if _, changed := o.writes[k]; !changed && strings.HasPrefix(k, prefix) {
+			keys = append(keys, k[len(pKV):])
+		}
+	}
+	for k, v := range o.writes {
+		if v != nil && strings.HasPrefix(k, prefix) {
+			keys = append(keys, k[len(pKV):])
+		}
+	}
+	slices.Sort(keys) // the order of a map is not the same twice
+	return keys, len(o.m.data) + len(o.writes)
 }
 
 func (o *overlay) Get(key string) ([]byte, bool) {

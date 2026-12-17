@@ -36,7 +36,7 @@ import (
 	"github.com/sgnd/serv/internal/wasm"
 )
 
-const version = "0.14.0"
+const version = "0.15.0"
 
 const usage = `serv runs apps and their services on a blockchain.
 
@@ -260,7 +260,8 @@ type appConfig struct {
 	Postgres string   `yaml:"postgres"`  // local address for Postgres clients; absent: none
 	Build    []string `yaml:"build"`     // command that builds the code, run in the file's folder
 	BuildEnv []string `yaml:"build_env"` // extra environment for it
-	Code     string   `yaml:"code"`      // WebAssembly file of the app
+	Code     string   `yaml:"code"`      // the app: a WebAssembly file, a Linux program, or a package of one
+	Files    string   `yaml:"files"`     // folder of files a Linux program finds when it runs; packed with the code
 	Site     string   `yaml:"site"`      // folder of the static site
 }
 
@@ -355,6 +356,21 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			code, err := root.ReadFile(app.Code)
 			if err != nil {
 				return err
+			}
+			if app.Files != "" {
+				// Everything in the folder goes to the chain, where anyone reads it.
+				files, err := readSite(root, app.Files)
+				if err != nil {
+					return err
+				}
+				packed := make(map[string][]byte, len(files))
+				for file, f := range files {
+					packed[file] = f.Data
+				}
+				if code, err = cgi.Pack(code, packed); err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+				fmt.Fprintf(stdout, "serv: %s: %d files packed with the code\n", name, len(files))
 			}
 			if cur, ok := n.AppHash(); ok && cur == sha256.Sum256(code) {
 				fmt.Fprintf(stdout, "serv: %s: code unchanged\n", name)

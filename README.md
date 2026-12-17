@@ -4,7 +4,7 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.14.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**State: v0.15.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
 
 What runs on serv today, and what does not yet: [docs/compatibility.md](docs/compatibility.md).
 
@@ -192,6 +192,16 @@ and it stays running, with what it keeps in memory
 (`examples/counter-server`, plain `http.ListenAndServe`). Every request is
 one connection to it.
 
+A program can bring files along, as a program in a container image does:
+the app is then a package, a tar archive with the program as the file
+`app` at its top and beside it the files and folders it finds when it runs
+(`examples/pages-server`: a template and a folder of pages). In
+`serv.yaml`, `files:` names the folder and `serv up` packs it with the
+code; an archive made with `tar` works the same. What the program writes is stored for
+the app and lies over the files of the package: a file can be written
+over, a folder lists both. Links are not there yet, a file holds at most
+1 MiB, and a package with its program at most 16 MiB.
+
 A Linux program reaches the SQL database of its app over HTTP at the
 address in `SERV_URL` (`http://127.0.0.1:7378`), with the same two calls a
 client outside uses: `POST /_serv/sql` for a statement that writes,
@@ -205,7 +215,7 @@ as 500, is an answer: what was written before it is kept. A program that
 is starting can read and cannot write. An answer of the database to a
 program holds at most half a MiB.
 
-Not there yet for Linux programs: connections to anywhere else, folders that can be listed, files above 1 MiB,
+Not there yet for Linux programs: connections to anywhere else, files above 1 MiB,
 programs that are not statically linked, vector instructions, and a float
 rounding mode other than the default. Random bytes a program asks for are
 the same in every run (every node must be able to repeat it): a program

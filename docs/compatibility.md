@@ -8,7 +8,7 @@ The aim: people move from an ordinary server without rewriting. So serv is
 to speak what popular tools already speak (the S3 API, the Redis protocol,
 the Postgres protocol, container images), not only an API of its own.
 
-State: v0.14.0, checked on a local chain only.
+State: v0.15.0, checked on a local chain only.
 
 ## Apps
 
@@ -19,14 +19,14 @@ State: v0.14.0, checked on a local chain only.
 | Rust, C, C++, Zig (statically linked) | not yet | Expected to need little: not tried, no test |
 | Python, Node.js, PHP, Ruby, Java, .NET | not yet | Need the interpreter and its files in the machine: a file tree from an image, and more system calls |
 | A program that stays running (a server that listens on a TCP port) | works, in part | Started once, when it is deployed; what it keeps in memory stays from one request to the next and is the same on every node. A request reaches it as one HTTP connection. The program runs only while it answers: between requests it stands still, so a timer or a background worker moves only then. Its memory starts anew with every deploy and may be 64 MiB at most; a program has 100 million steps to start listening, and what it does after it first sleeps while listening waits for the first request. The wall clock is the time of the request, so it can step back a little between two requests of one block. The answer must be plain HTTP/1.0 (no `Transfer-Encoding`). Standard output holds 1 MiB over the life of the server. Not yet: `writev`, `readv`, `ppoll` and `MSG_PEEK` on a socket, level-triggered polling, more than one connection at a time, WebSocket and other long connections, connections out to anything but the services of its own app, a program that blocks in `accept` instead of using a poller |
-| Container image (Dockerfile, OCI image) | not yet | |
+| Container image (Dockerfile, OCI image) | not yet | Its first part works: an app can be a package, a tar archive with the program as `app` and the files and folders it finds when it runs (`files:` in `serv.yaml`, or an archive of `tar` in the ustar, pax or GNU form; tried with the `tar` of macOS). Not yet: reading an image itself (its layers, its start command), links in an archive, a file above 1 MiB, a package above 16 MiB, a program that is not statically linked |
 | Outgoing network calls from an app | not yet | A Linux program can connect to the services of its own app at `127.0.0.1:7378` and nowhere else. A call to another computer needs a design: every node must see the same answer |
 
 ## Data services
 
 | What | State | Notes |
 |---|---|---|
-| Files of a program | works | Stored as the app's data on the chain. Up to 1 MiB a file; folders cannot be listed |
+| Files of a program | works | The files of its package, and over them what it writes, stored as the app's data on the chain. Up to 1 MiB a file. A folder can be listed; listing costs a step for every stored value of the app. A file of the package can be written over, not removed; an empty folder a program makes is not kept |
 | Key-value | works | serv's own HTTP API and SDK |
 | SQL: SQLite | works | Through serv's HTTP API. A Linux program uses the same API from inside its app, at the address in `SERV_URL` (`examples/notes-server`): what one request writes is kept together or not at all. A statement costs the request 200,000 steps and one more for every 16 bytes of the database; an answer to a program holds at most half a MiB. A WebAssembly app uses `serv.Exec` and `serv.Query` of the SDK (`examples/notes`). One request may ask 10 million steps of the SQL machine (about 200,000 rows written by one statement). A SQL statement of a WebAssembly app is not charged to the app yet. Nodes of one chain must be built with the same versions of Go and SQLite: which JSON is taken and the texts of SQL errors follow them. Not yet from inside: the Postgres protocol, cache, queue and blobs; key-value from a Linux program (its files are stored values) |
 | PostgreSQL protocol | works, in part | A node started with `-postgres 127.0.0.1:5432` (in `serv.yaml`: `postgres:`), a local address only: no password is asked and TLS is refused. Tried with `psql` 17 only: statements, several in one query, parameters (`\bind`, the extended protocol), rows in parts, CSV. **The SQL is that of the SQL service (SQLite), not that of Postgres**: no `pg_catalog` (so `\d` fails), no Postgres types or functions. A statement that only reads is answered by the node; any other is one paid entry in the log, also when it then fails on a rule of the table. **No transactions over more than one statement**: `BEGIN` and `COMMIT` are accepted with a warning, every statement is committed as it runs, and `ROLLBACK` warns that what was written stays. Parameters and answers as text only (a driver that sends them in binary form is refused; a parameter the client names no kind for stays text); a message of a client is at most 48 KiB, a larger one ends the connection; at most 8 portals of a connection hold rows not fetched yet; `RETURNING` gives no rows; a column is told as `int8`, `float8` or `text` by the values in it; no `COPY`, `LISTEN`, cancel. Not tried with any driver or ORM |
