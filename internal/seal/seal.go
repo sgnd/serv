@@ -318,8 +318,9 @@ func (l *Log) Open(e chain.Entry) (data []byte, ok bool, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	defer func() {
-		// An app is private from its first entry on, or never.
-		if e.Seq == 0 && len(l.keys) == 0 && (err == nil || errors.Is(err, ErrBad)) {
+		// An app is private from its first entry on, or never. One that is
+		// sealed or about keys, and bad, is not how a public app begins.
+		if e.Seq == 0 && len(l.keys) == 0 && err == nil {
 			l.public = true
 		}
 	}()
@@ -399,6 +400,9 @@ func (l *Log) take(e chain.Entry) error {
 		return err
 	}
 	if number == next {
+		if f, seen := l.found[number]; seen && !bytes.Equal(f.check, e.Data[5:beforeAt]) { // the chain took back what it showed
+			l.found, l.seen = nil, 0
+		}
 		key := l.found[number].value
 		if key == nil {
 			if key, err = l.mine(number, e.Data); err != nil {

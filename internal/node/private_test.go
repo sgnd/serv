@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/seal"
@@ -151,20 +153,42 @@ func TestAPrivateAppGetsANewKey(t *testing.T) {
 // blind is a chain whose node leaves entries out of its answers.
 type blind struct {
 	chain.Chain
-	off bool
+	off   bool
+	until time.Time // off up to then
+	fewer uint64    // the last entries, which it neither gives nor counts
+}
+
+func (b *blind) Head(ctx context.Context, app chain.AppID) (uint64, chain.Hash, error) {
+	count, head, err := b.Chain.Head(ctx, app)
+	if err != nil || b.fewer == 0 {
+		return count, head, err
+	}
+	entries, err := b.Chain.Read(ctx, app, 0, int(count-b.fewer))
+	head = chain.Hash{}
+	for _, e := range entries {
+		head = chain.Link(head, e)
+	}
+	return count - b.fewer, head, err
 }
 
 func (b *blind) Read(ctx context.Context, app chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
-	if b.off {
+	if b.off || time.Now().Before(b.until) {
 		return nil, nil
 	}
-	return b.Chain.Read(ctx, app, from, limit)
+	entries, err := b.Chain.Read(ctx, app, from, limit)
+	if b.fewer > 0 {
+		count, _, _ := b.Chain.Head(ctx, app)
+		entries = slices.DeleteFunc(entries, func(e chain.Entry) bool { return e.Seq >= count-b.fewer })
+	}
+	return entries, err
 }
 
 // Silence is not taken for "public": nothing goes out in the open unless the
 // log or who runs the node says that it may.
 func TestNothingGoesOutInTheOpenByMistake(t *testing.T) {
 	ctx := t.Context()
+	defer func(was time.Duration) { patience = was }(patience)
+	patience = 50 * time.Millisecond
 	secret := state.EncodeKVSet("k", []byte("a secret"))
 	owner, second, app := chain.Address{1}, chain.Address{2}, chain.AppID{7}
 	mine := readingKey(t)
@@ -255,5 +279,40 @@ func TestANodeThatWasTakenOffDoesNotWrite(t *testing.T) {
 	}
 	if _, err := b.Write(ctx, state.EncodeKVSet("k", []byte("v"))); err != nil {
 		t.Errorf("named again: %v", err)
+	}
+}
+
+// A chain node whose list of entries is a moment behind its count is waited
+// for; one that does not show yet why a node stopped does not let it write.
+func TestAChainNodeThatIsBehind(t *testing.T) {
+	ctx := t.Context()
+	c, app, owner, second := &blind{Chain: &chain.Mem{}}, chain.AppID{7}, chain.Address{1}, chain.Address{2}
+	mine, hers := readingKey(t), readingKey(t)
+	a, b := New(c, app, owner, nil), New(c, app, second, nil)
+	a.Read(owner, mine)
+	b.Read(owner, hers)
+	if _, err := a.SetReaders(ctx, []seal.Public{mine.Public(), hers.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	c.until = time.Now().Add(300 * time.Millisecond)
+	if _, err := a.Write(ctx, state.EncodeKVSet("k", []byte("v"))); err != nil {
+		t.Errorf("a write while it is behind: %v", err)
+	}
+	if err := b.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SetReaders(ctx, []seal.Public{mine.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Sync(ctx); !errors.Is(err, seal.ErrNoKey) {
+		t.Fatal(err)
+	}
+	before, _, _ := c.Chain.Head(ctx, app)
+	c.fewer = 1
+	if _, err := b.Write(ctx, state.EncodeKVSet("k", nil)); !errors.Is(err, seal.ErrNoKey) {
+		t.Errorf("it writes: %v", err)
+	}
+	if after, _, _ := c.Chain.Head(ctx, app); after != before {
+		t.Error("it pays for an entry that does nothing")
 	}
 }

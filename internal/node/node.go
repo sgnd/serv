@@ -273,7 +273,7 @@ func (n *Node) Sync(ctx context.Context) error {
 // while others go on writing the end may never come. Several callers may
 // read the same entries at the same time; each is applied once.
 func (n *Node) syncLog(ctx context.Context, enough func() bool) error {
-	for again := false; ; again = true {
+	for began, tries := time.Now(), 0; ; tries++ {
 		from := n.now.Load().next
 		if err := n.readLog(ctx, enough); err != nil {
 			return err
@@ -291,13 +291,23 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) error {
 			return nil
 		case enough != nil && enough():
 			return nil
-		case again && now.next == from: // it had the time to show them
-			return fmt.Errorf("%w: %d of %d", ErrBehind, now.next, count)
-		case again:
+		case tries > 0 && now.next > from:
 			return nil // others go on writing
+		case tries > 0 && time.Since(began) > patience:
+			return fmt.Errorf("%w: %d of %d", ErrBehind, now.next, count)
+		case tries > 0: // the list of entries of a chain node can be later than its count
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("reading the log: %w", ctx.Err())
+			case <-time.After(patience / 30):
+			}
 		}
 	}
 }
+
+// patience is how long a node of the chain may take to show the entries it
+// counts.
+var patience = 3 * time.Second
 
 // readLog applies what the chain gives, until that is nothing or enough.
 func (n *Node) readLog(ctx context.Context, enough func() bool) error {
@@ -316,7 +326,6 @@ func (n *Node) readLog(ctx context.Context, enough func() bool) error {
 			}
 			err = n.apply(entries)
 		}
-		n.shut.Store(errors.Is(err, seal.ErrNoKey))
 		if err != nil {
 			return err
 		}
@@ -366,6 +375,7 @@ func (n *Node) apply(entries []chain.Entry) error {
 		case errors.Is(err, seal.ErrBad): // so is one that nobody who may write sealed
 			err = fmt.Errorf("%w: %w", state.ErrBadEntry, err)
 		case err != nil: // this node cannot go on; the others do
+			n.shut.Store(errors.Is(err, seal.ErrNoKey))
 			return fmt.Errorf("entry %d: %w", e.Seq, err)
 		}
 		now := &moment{
@@ -384,6 +394,7 @@ func (n *Node) apply(entries []chain.Entry) error {
 		n.now.Store(now)
 		n.mu.Unlock()
 		n.begun.Store(true)
+		n.shut.Store(false)
 	}
 	return nil
 }
@@ -437,6 +448,9 @@ func (n *Node) append(ctx context.Context, data []byte) (state.Result, error) {
 	if n.shut.Load() { // what it seals does nothing and is paid for; maybe it was named again
 		if err := n.syncLog(ctx, func() bool { return !n.shut.Load() }); err != nil {
 			return state.Result{}, err
+		}
+		if n.shut.Load() {
+			return state.Result{}, seal.ErrNoKey
 		}
 	}
 	w := &writer{results: map[uint64]applied{}}

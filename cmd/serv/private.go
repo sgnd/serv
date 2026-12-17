@@ -88,9 +88,13 @@ func readingKey(create bool, log io.Writer) (*seal.Private, error) {
 	}
 	// It has its name once it is whole, and never takes that of one that is there.
 	if err := os.Link(f.Name(), file); errors.Is(err, fs.ErrExist) { // another serv was faster
-		return readingKey(false, log)
+		key, err := readingKey(false, log)
+		if err == nil && key == nil {
+			err = fmt.Errorf("%s is there and cannot be read: is it a link to nothing?", file)
+		}
+		return key, err
 	} else if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the reading key cannot be put in its place; keep it yourself and set SERV_READ_KEY: %w", err)
 	}
 	fmt.Fprintf(log, "serv: a new reading key is in %s. Keep a copy of that file in a safe place: without it, and without a node that can read your private apps, what they hold is lost for good\n", file)
 	return key, nil

@@ -132,3 +132,63 @@ func TestABrokenGrant(t *testing.T) {
 	b.Find([]chain.Entry{{Seq: 0, Sender: owner, Data: one}, {Seq: 1, Sender: owner, Data: again}})
 	take(t, b, one)
 }
+
+// Nothing but a first entry in the open makes an app a public one.
+func TestWhatMakesAnAppPublic(t *testing.T) {
+	mine := reader(t)
+	a := For(app, owner, mine)
+	keys, _ := a.Readers([]Public{mine.Public()})
+	for name, e := range map[string]chain.Entry{
+		"keys of somebody else": {Sender: other, Data: keys},
+		"keys that are cut off": {Sender: owner, Data: keys[:len(keys)-1]},
+		"one that is sealed":    {Sender: owner, Data: make([]byte, lost)},
+	} {
+		if name == "one that is sealed" {
+			e.Data[0] = opSealed
+		}
+		l := For(app, owner, mine)
+		if _, _, err := l.Open(e); !errors.Is(err, ErrBad) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, err := l.Seal(other, []byte("\x01secret")); !errors.Is(err, ErrOpen) {
+			t.Errorf("%s: what follows goes out in the open: %v", name, err)
+		}
+	}
+	l := For(app, owner, mine)
+	if _, _, err := l.Open(chain.Entry{Sender: other, Data: []byte("\x01open")}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := l.Seal(other, []byte("\x01x")); err != nil || string(b) != "\x01x" {
+		t.Errorf("a public app: %q, %v", b, err)
+	}
+}
+
+// The chain takes back a key that was seen further on, and has another.
+func TestAKeyThatIsTakenBack(t *testing.T) {
+	mine, node := reader(t), reader(t)
+	a, b := For(app, owner, mine), For(app, owner, node)
+	only := []Public{mine.Public()}
+	both := append(slices.Clone(only), node.Public())
+	entry := func(seq uint64, who []Public) chain.Entry {
+		t.Helper()
+		keys, err := a.Readers(who)
+		if err != nil || keys == nil {
+			t.Fatal(err)
+		}
+		return chain.Entry{Seq: seq, Sender: owner, Data: keys}
+	}
+	first := entry(0, both)
+	take(t, a, first.Data)
+	take(t, b, first.Data)
+	b.Find([]chain.Entry{entry(1, only)}) // this one goes away again
+	second := entry(1, only)
+	if _, _, err := b.Open(second); !errors.Is(err, ErrNoKey) {
+		t.Fatal(err)
+	}
+	take(t, a, second.Data)
+	named := entry(2, both)
+	b.Find([]chain.Entry{second, named})
+	if _, _, err := b.Open(second); err != nil {
+		t.Errorf("it does not go on: %v", err)
+	}
+}

@@ -8,7 +8,7 @@ The aim: people move from an ordinary server without rewriting. So serv is
 to speak what popular tools already speak (the S3 API, the Redis protocol,
 the Postgres protocol, container images), not only an API of its own.
 
-State: v0.20.0, checked on a local chain only. A log is read by nodes of one
+State: v0.21.0, checked on a local chain only. A log is read by nodes of one
 version: steps and hashes changed with v0.20, so nodes of v0.19 and v0.20 on
 one log do not agree, and an app that failed for too many steps may run now.
 

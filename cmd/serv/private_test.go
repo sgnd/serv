@@ -204,3 +204,20 @@ func TestASecretKeyAmongTheReaders(t *testing.T) {
 		t.Errorf("it says %v", err)
 	}
 }
+
+func TestAReadingKeyThatLeadsNowhere(t *testing.T) {
+	alone(t)
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "serv"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nothing", filepath.Join(dir, "serv", "read.key")); err != nil {
+		t.Skip(err)
+	}
+	if key, err := readingKey(true, t.Output()); key != nil || err == nil {
+		t.Errorf("%v, %v", key, err)
+	}
+}
