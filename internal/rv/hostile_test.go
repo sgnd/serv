@@ -36,6 +36,11 @@ func TestHostileCalls(t *testing.T) {
 		sys(m, 46, fd, size)
 		return fd
 	}
+	must := func(n int64) { // else the series tests nothing
+		if n < 0 {
+			t.Errorf("a call fails with %d", n)
+		}
+	}
 	for name, start := range map[string]func(m *Machine) func(i uint64){
 		"one byte at the end of each block": func(m *Machine) func(uint64) {
 			var fd uint64
@@ -86,16 +91,16 @@ func TestHostileCalls(t *testing.T) {
 		},
 		"a large read": func(m *Machine) func(uint64) {
 			fd := file(m, "f", MaxFile)
-			return func(uint64) { sys(m, 62, fd, 0, 0); sys(m, 63, fd, 1<<32, MaxFile) }
+			return func(uint64) { sys(m, 62, fd, 0, 0); must(sys(m, 63, fd, mmapBase, MaxFile)) }
 		},
 		"many large reads in one call": func(m *Machine) func(uint64) {
 			for i := range uint64(1024) {
-				m.write(0x200000+16*i, 8, 1<<32+i<<20)
+				m.write(0x200000+16*i, 8, mmapBase+i<<20)
 				m.write(0x200008+16*i, 8, 1<<20)
 			}
 			m.Load(0x3100, []byte("dev/zero\x00"))
 			fd := uint64(sys(m, 56, atHere, 0x3100, 0))
-			return func(uint64) { sys(m, 65, fd, 0x200000, 1024) }
+			return func(uint64) { must(sys(m, 65, fd, 0x200000, 1024)) }
 		},
 		"pipes that were full": func(m *Machine) func(uint64) {
 			return func(uint64) {
@@ -374,7 +379,7 @@ func TestNoPageWithoutRoom(t *testing.T) {
 	m := fileMachine(nil)
 	m.Room = m.Pages() + 1
 	for i := range uint64(100) {
-		m.write(1<<32+i*PageSize, 8, 1)
+		m.write(mmapBase+i*PageSize, 8, 1)
 	}
 	if m.Halt != FaultRoom || m.Pages() > m.Room+1 {
 		t.Errorf("halt %d, %d pages with room for %d", m.Halt, m.Pages(), m.Room)
