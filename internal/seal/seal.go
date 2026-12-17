@@ -444,7 +444,8 @@ func (l *Log) before(number uint32, key [keySize]byte, sealed []byte) (before [k
 // Find looks further on in the log for the keys of a reader that Open
 // answered with ErrNoKey: it may have been named later. entries follow each
 // other, the first one is at Seen or before it. Then Open
-// may be asked again.
+// may be asked again. It does not look twice: when the chain replaces an entry
+// it has seen, and no key before that one, the node has to start again.
 func (l *Log) Find(entries []chain.Entry) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

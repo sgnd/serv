@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -315,4 +316,49 @@ func TestAChainNodeThatIsBehind(t *testing.T) {
 	if after, _, _ := c.Chain.Head(ctx, app); after != before {
 		t.Error("it pays for an entry that does nothing")
 	}
+}
+
+// late shows entries a while after it counts them.
+type late struct {
+	chain.Chain
+	mu   sync.Mutex
+	seen map[uint64]time.Time
+}
+
+func (l *late) Head(ctx context.Context, app chain.AppID) (uint64, chain.Hash, error) {
+	count, head, err := l.Chain.Head(ctx, app)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for seq := count; seq > 0 && l.seen[seq-1].IsZero(); seq-- {
+		l.seen[seq-1] = time.Now()
+	}
+	return count, head, err
+}
+
+func (l *late) Read(ctx context.Context, app chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
+	entries, err := l.Chain.Read(ctx, app, from, limit)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i, e := range entries {
+		if t := l.seen[e.Seq]; t.IsZero() || time.Since(t) < 150*time.Millisecond {
+			return entries[:i], err
+		}
+	}
+	return entries, err
+}
+
+// Each of several writers waits for its own entry, not for that of another.
+func TestManyWritersAndAChainNodeThatIsBehind(t *testing.T) {
+	n := New(&late{Chain: &chain.Mem{}, seen: map[uint64]time.Time{}}, chain.AppID{8}, chain.Address{1}, nil)
+	var all sync.WaitGroup
+	for w := range 8 {
+		all.Go(func() {
+			for i := range 4 {
+				if _, err := n.Write(t.Context(), state.EncodeKVSet(string(rune('a'+w)), []byte{byte(i)})); err != nil {
+					t.Errorf("writer %d: %v", w, err)
+				}
+			}
+		})
+	}
+	all.Wait()
 }

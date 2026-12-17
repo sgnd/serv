@@ -291,7 +291,7 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) error {
 			return nil
 		case enough != nil && enough():
 			return nil
-		case tries > 0 && now.next > from:
+		case tries > 0 && now.next > from && enough == nil:
 			return nil // others go on writing
 		case tries > 0 && time.Since(began) > patience:
 			return fmt.Errorf("%w: %d of %d", ErrBehind, now.next, count)
