@@ -463,6 +463,11 @@ func (p *pack) environment(serv []string) []string {
 			out = append(out, e)
 		}
 	}
+	for _, e := range []string{"DATABASE_URL=" + databaseURL, "REDIS_URL=" + redisURL} {
+		if name, _, _ := strings.Cut(e, "="); !names[name] {
+			out = append(out, e)
+		}
+	}
 	return out
 }
 
@@ -559,6 +564,9 @@ func (t *tree) Read(name string) ([]byte, bool) {
 		return data, true
 	}
 	data, ok := t.pack.files[name]
+	if !ok && name == "etc/hosts" {
+		return []byte(hosts), true
+	}
 	return data, ok
 }
 

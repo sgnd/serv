@@ -62,6 +62,7 @@ const (
 	sockListening
 	sockConnection // a connection to the program, with a request
 	sockDialed     // a connection the program made, to a Service
+	sockDatagram   // of UDP: see names.go
 	sockPoller
 	sockEvent   // an event file: a number (pos) that is written to and read
 	sockPipe    // the end of a pipe that is read
@@ -75,18 +76,27 @@ const (
 	sockRandom
 )
 
-// Service is what listens on ports of the program's own computer. It has
-// no memory of a connection: an answer depends on what was sent and on
-// what is stored, nothing else, so a machine with open connections can be
-// copied and hashed.
+// Service is what listens on ports of the program's own computer. What it
+// has to remember of a connection is in the Talk of that connection: an
+// answer depends on that, on what was sent and on what is stored, nothing
+// else, so a machine with open connections can be copied and hashed.
 type Service interface {
 	// Listens reports whether a program can connect to port.
 	Listens(port uint64) bool
-	// Answer is given everything the program sent and that was not
+	// Dial makes a connection to port: what it remembers, or nil.
+	Dial(port uint64) Talk
+	// Answer is given the Talk of the connection and everything the program sent and that was not
 	// answered yet. It returns how many bytes of it make one request
 	// (0: not all of it is there yet), the answer, what the work costs in
 	// steps, and whether the service ends the connection after the answer.
-	Answer(port uint64, sent []byte) (answer []byte, used int, cost uint64, last bool)
+	Answer(port uint64, talk Talk, sent []byte) (answer []byte, used int, cost uint64, last bool)
+}
+
+// Talk is what a Service remembers of a connection.
+type Talk interface {
+	Clone() Talk
+	Hash() [32]byte // of all of it
+	Size() uint64   // about how many bytes it holds
 }
 
 type socket struct {
@@ -100,6 +110,7 @@ type socket struct {
 	noMore  bool    // the program was told that nothing follows the request
 	waits   bool    // a call that finds nothing waits for it, as sockets do unless told not to
 	port    uint64  // of a dialed socket: where it is connected to
+	talk    Talk    // and what is remembered there; or nil
 	other   *socket // the other end of a pipe or a pair, nil when that was closed
 	refs    int     // the numbers it has, in all processes
 
@@ -223,9 +234,12 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 	a0, a1, a2 := m.X[10], m.X[11], m.X[12]
 	s := m.sock(a0)
 	switch m.X[17] {
-	case 198: // socket(family, kind, protocol): TCP over IPv4 only
-		const inet, stream = 2, 1
-		if a0 != inet || a1&0xf != stream {
+	case 198: // socket(family, kind, protocol): IPv4 only
+		const inet, stream, datagram = 2, 1, 2
+		switch {
+		case a0 == inet && a1&0xf == datagram: // the C library asks with one whether there is IPv4
+			return m.addSocket(&socket{kind: sockDatagram, waits: a1&nonBlocking == 0}, a1), true
+		case a0 != inet || a1&0xf != stream:
 			return failed(eAFNOSUPPORT), true
 		}
 		return m.addSocket(&socket{waits: a1&nonBlocking == 0}, a1), true
@@ -273,9 +287,20 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 		if s.kind == sockPair && (m.X[17] == 206 || m.X[17] == 207) {
 			return m.pipeCall(s, m.X[17] == 207), true
 		}
+		if s.kind == sockDatagram && (m.X[17] == 206 || m.X[17] == 207) {
+			return m.datagram(s), true
+		}
+	case 211, 212: // sendmsg, recvmsg
+		if s == nil || s.kind != sockDatagram {
+			return 0, false
+		}
+		return m.datagram(s), true
 	case 63, 64, 25, 29, 80:
 		if s == nil {
 			return 0, false // not a socket: a file
+		}
+		if s.kind == sockDatagram && (m.X[17] == 63 || m.X[17] == 64) {
+			return m.datagram(s), true
 		}
 		if s.kind >= sockPoller && (m.X[17] == 63 || m.X[17] == 64) {
 			return m.pipeCall(s, m.X[17] == 63), true
@@ -300,16 +325,18 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 		where, _ := m.read(a1, 8)
 		port := where>>16&0xff<<8 | where>>24&0xff
 		switch {
-		case s.kind != sockPlain:
+		case s.kind != sockPlain && s.kind != sockDatagram:
 			ret = failed(eISCONN)
 		case a2 < 16 || !inMemory(a1, 16):
 			ret = failed(eINVAL)
 		case where&0xffff != inet || where>>32 != local:
 			ret = failed(eNETUNREACH)
+		case s.kind == sockDatagram: // any port: what is sent tells whether anybody is there
+			s.port = port
 		case m.Service == nil || !m.Service.Listens(port):
 			ret = failed(eCONNREFUSED)
 		default:
-			s.kind, s.port = sockDialed, port
+			s.kind, s.port, s.talk = sockDialed, port, m.Service.Dial(port)
 			m.happened(s)
 		}
 	case 204: // getsockname
@@ -429,23 +456,32 @@ func (m *Machine) answer(s *socket) bool {
 		// The service reads the head of what there is every time.
 		m.Cycles += 1000 + min(uint64(len(s.out)), 16<<10)
 		m.charge(uint64(len(s.out)))
-		reply, used, cost, last := m.Service.Answer(s.port, s.out)
+		held := uint64(0)
+		if s.talk != nil {
+			held = s.talk.Size()
+		}
+		reply, used, cost, last := m.Service.Answer(s.port, s.talk, s.out)
 		if used <= 0 || used > len(s.out) {
 			return true // not a whole request yet
+		}
+		if s.talk != nil {
+			if now := s.talk.Size(); now > held {
+				m.grew(now - held)
+			}
 		}
 		s.out = s.out[used:]
 		m.Cycles += cost
 		s.in = s.in[min(s.pos, uint64(len(s.in))):]
 		s.pos = 0
 		if len(s.in)+len(reply) > MaxIO { // the program does not read: the connection ends after what it has
-			s.noMore, s.out = true, nil
+			s.noMore, s.out, s.talk = true, nil, nil
 			m.happened(s)
 			return false
 		}
 		s.in = append(s.in, reply...)
 		m.grew(uint64(len(reply)))
 		if last {
-			s.noMore, s.out = true, nil
+			s.noMore, s.out, s.talk = true, nil, nil
 		}
 		m.happened(s)
 	}
@@ -482,6 +518,8 @@ func (m *Machine) ready(s *socket) uint64 {
 		return events | b2u(s.other.left() <= pipeSize-pipePiece)*pollOut
 	case sockPoller, sockPlain:
 		return 0
+	case sockDatagram:
+		return pollOut | b2u(len(s.in) > 0)*pollIn
 	}
 	return pollIn | pollOut // a device never waits
 }
@@ -820,6 +858,10 @@ func (m *Machine) hashSockets(state []byte, socks []*socket) []byte {
 		}
 		for _, b := range [][]byte{s.in, s.out} {
 			sum := sha256.Sum256(b)
+			state = append(state, sum[:]...)
+		}
+		if s.talk != nil {
+			sum := s.talk.Hash()
 			state = append(state, sum[:]...)
 		}
 	}

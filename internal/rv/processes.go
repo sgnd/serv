@@ -556,6 +556,9 @@ func (m *Machine) cloneProcesses(c *Machine) {
 	for i, s := range socks {
 		copied := *s
 		copied.in, copied.out, copied.watch = slices.Clone(s.in), slices.Clone(s.out), slices.Clone(s.watch)
+		if s.talk != nil {
+			copied.talk = s.talk.Clone()
+		}
 		newSocks[i] = &copied
 	}
 	for _, s := range newSocks {

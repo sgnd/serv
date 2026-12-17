@@ -115,6 +115,7 @@ type Lister interface {
 // fails. What Exec writes
 // takes effect only when the call succeeds.
 type SQLStore interface {
+	Store
 	SQLQuery(sql string, args []byte) (answer []byte, err error)
 	SQLExec(sql string, args []byte) (answer []byte, err error)
 	// SQLSize is the size of the database in bytes, as the call sees it.
@@ -263,58 +264,8 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 	}
 	r := reader{b: e.Data[1:]}
 	switch e.Data[0] {
-	case OpKVSet:
-		key, val := r.name(), r.value()
-		if !r.done() {
-			return Result{}, r.fail()
-		}
-		m.set(pKV+key, val)
-	case OpKVDel:
-		key := r.name()
-		if !r.done() {
-			return Result{}, r.fail()
-		}
-		delete(m.data, pKV+key)
-	case OpCacheSet:
-		key, val, ttl := r.name(), r.value(), r.uvarint()
-		if !r.done() {
-			return Result{}, r.fail()
-		}
-		expiry := e.Time + ttl
-		if expiry < e.Time {
-			expiry = ^uint64(0)
-		}
-		m.set(pCache+key, append(binary.BigEndian.AppendUint64(nil, expiry), val...))
-	case OpQueuePush:
-		name, msg := r.name(), r.value()
-		if !r.done() {
-			return Result{}, r.fail()
-		}
-		head, tail := m.queueBounds(name)
-		m.set(queueKey(name, tail), msg)
-		m.setQueueBounds(name, head, tail+1)
-	case OpQueuePop:
-		name := r.name()
-		if !r.done() {
-			return Result{}, r.fail()
-		}
-		head, tail := m.queueBounds(name)
-		if head == tail {
-			return Result{}, nil
-		}
-		k := queueKey(name, head)
-		msg := m.data[k]
-		delete(m.data, k)
-		m.setQueueBounds(name, head+1, tail)
-		return Result{Value: msg, Found: true}, nil
-	case OpBlobPut:
-		data := r.value()
-		if !r.done() {
-			return Result{}, r.fail()
-		}
-		sum := sha256.Sum256(data)
-		m.set(pBlob+string(sum[:]), data)
-		return Result{Value: sum[:], Found: true}, nil
+	case OpKVSet, OpKVDel, OpCacheSet, OpQueuePush, OpQueuePop, OpBlobPut:
+		return serve(m, e.Time, e.Data)
 	case OpSitePut:
 		path, ctype, hashes := r.name(), r.bytes(255, "content type"), r.value()
 		if !r.done() {
@@ -395,6 +346,78 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		return Result{Value: out, Found: true}, nil
 	default:
 		return Result{}, fmt.Errorf("%w: unknown operation %d", ErrBadEntry, e.Data[0])
+	}
+	return Result{Found: true}, nil
+}
+
+// values is the flat map: that of a machine, or as one call sees it.
+type values interface {
+	get(key string) ([]byte, bool)
+	put(key string, value []byte)
+	del(key string)
+}
+
+func (m *Machine) get(key string) ([]byte, bool) { v, ok := m.data[key]; return v, ok }
+func (m *Machine) put(key string, value []byte)  { m.set(key, value) }
+func (m *Machine) del(key string)                { delete(m.data, key) }
+
+// serve carries out an entry for the key-value store, the cache, the queue
+// or the blobs at the time now.
+func serve(d values, now uint64, data []byte) (Result, error) {
+	r := reader{b: data[1:]}
+	switch data[0] {
+	case OpKVSet:
+		key, val := r.name(), r.value()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		d.put(pKV+key, val)
+	case OpKVDel:
+		key := r.name()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		d.del(pKV + key)
+	case OpCacheSet:
+		key, val, ttl := r.name(), r.value(), r.uvarint()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		expiry := now + ttl
+		if expiry < now {
+			expiry = ^uint64(0)
+		}
+		d.put(pCache+key, append(binary.BigEndian.AppendUint64(nil, expiry), val...))
+	case OpQueuePush:
+		name, msg := r.name(), r.value()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		head, tail := queueBounds(d, name)
+		d.put(queueKey(name, tail), msg)
+		setQueueBounds(d, name, head, tail+1)
+	case OpQueuePop:
+		name := r.name()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		head, tail := queueBounds(d, name)
+		if head == tail {
+			return Result{}, nil
+		}
+		k := queueKey(name, head)
+		msg, _ := d.get(k)
+		d.del(k)
+		setQueueBounds(d, name, head+1, tail)
+		return Result{Value: msg, Found: true}, nil
+	case OpBlobPut:
+		data := r.value()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		sum := sha256.Sum256(data)
+		d.put(pBlob+string(sum[:]), data)
+		return Result{Value: sum[:], Found: true}, nil
 	}
 	return Result{Found: true}, nil
 }
@@ -528,96 +551,6 @@ func (m *Machine) call(req Request, commit bool) ([]byte, error) {
 	return out, nil
 }
 
-// overlay is the Store of one call: reads fall through to the machine,
-// writes wait in a map. A nil value marks a deleted key.
-type overlay struct {
-	m      *Machine
-	writes map[string][]byte
-	now    uint64 // the time of the call, for the SQL service
-}
-
-// commit makes the writes those of the machine.
-func (o *overlay) commit() {
-	for k, v := range o.writes {
-		if v == nil {
-			delete(o.m.data, k)
-		} else {
-			o.m.data[k] = v
-		}
-	}
-}
-
-func (o *overlay) image() []byte {
-	if image, ok := o.writes[pSQL+"main"]; ok {
-		return image
-	}
-	return o.m.data[pSQL+"main"]
-}
-
-func (o *overlay) SQLSize() int { return len(o.image()) }
-
-func (o *overlay) SQLQuery(sql string, args []byte) ([]byte, error) {
-	if o.m.SQL == nil {
-		return nil, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
-	}
-	return o.m.SQL.Query(o.image(), o.now, sql, args)
-}
-
-func (o *overlay) SQLExec(sql string, args []byte) ([]byte, error) {
-	if o.m.SQL == nil {
-		return nil, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
-	}
-	image, answer, err := o.m.SQL.Exec(o.image(), o.now, sql, args)
-	if err != nil {
-		return nil, err
-	}
-	o.writes[pSQL+"main"] = image
-	return answer, nil
-}
-
-func (o *overlay) Keys(prefix string) ([]string, int) {
-	var keys []string
-	prefix = pKV + prefix
-	for k := range o.m.data {
-		if _, changed := o.writes[k]; !changed && strings.HasPrefix(k, prefix) {
-			keys = append(keys, k[len(pKV):])
-		}
-	}
-	for k, v := range o.writes {
-		if v != nil && strings.HasPrefix(k, prefix) {
-			keys = append(keys, k[len(pKV):])
-		}
-	}
-	slices.Sort(keys) // the order of a map is not the same twice
-	return keys, len(o.m.data) + len(o.writes)
-}
-
-func (o *overlay) Get(key string) ([]byte, bool) {
-	if v, ok := o.writes[pKV+key]; ok {
-		return bytes.Clone(v), v != nil
-	}
-	return o.m.KV(key)
-}
-
-func (o *overlay) Set(key string, value []byte) error {
-	if err := checkAppKey(key); err != nil {
-		return err
-	}
-	if len(value) > MaxAppValue {
-		return fmt.Errorf("value of %d bytes is above the limit of %d", len(value), MaxAppValue)
-	}
-	o.writes[pKV+key] = append([]byte{}, value...) // never nil: nil means deleted
-	return nil
-}
-
-func (o *overlay) Del(key string) error {
-	if err := checkAppKey(key); err != nil {
-		return err
-	}
-	o.writes[pKV+key] = nil
-	return nil
-}
-
 func checkAppKey(key string) error {
 	if len(key) == 0 || len(key) > MaxKey {
 		return fmt.Errorf("key must be 1 to %d bytes", MaxKey)
@@ -632,8 +565,10 @@ func (m *Machine) KV(key string) ([]byte, bool) {
 }
 
 // Cache returns the cached value of key while now (seconds) is before its expiry.
-func (m *Machine) Cache(key string, now uint64) ([]byte, bool) {
-	v, ok := m.data[pCache+key]
+func (m *Machine) Cache(key string, now uint64) ([]byte, bool) { return cached(m, key, now) }
+
+func cached(d values, key string, now uint64) ([]byte, bool) {
+	v, ok := d.get(pCache + key)
 	if !ok || now >= binary.BigEndian.Uint64(v) {
 		return nil, false
 	}
@@ -641,8 +576,10 @@ func (m *Machine) Cache(key string, now uint64) ([]byte, bool) {
 }
 
 // CacheExpiry returns the second at which the cached value of key runs out.
-func (m *Machine) CacheExpiry(key string) (uint64, bool) {
-	v, ok := m.data[pCache+key]
+func (m *Machine) CacheExpiry(key string) (uint64, bool) { return cacheExpiry(m, key) }
+
+func cacheExpiry(d values, key string) (uint64, bool) {
+	v, ok := d.get(pCache + key)
 	if !ok {
 		return 0, false
 	}
@@ -650,8 +587,10 @@ func (m *Machine) CacheExpiry(key string) (uint64, bool) {
 }
 
 // QueueLen returns the number of messages waiting in the queue.
-func (m *Machine) QueueLen(name string) uint64 {
-	head, tail := m.queueBounds(name)
+func (m *Machine) QueueLen(name string) uint64 { return queueLen(m, name) }
+
+func queueLen(d values, name string) uint64 {
+	head, tail := queueBounds(d, name)
 	return tail - head
 }
 
@@ -691,16 +630,16 @@ func queueKey(name string, i uint64) string {
 	return string(binary.BigEndian.AppendUint64([]byte(pQueue+name+"\x00"), i))
 }
 
-func (m *Machine) queueBounds(name string) (head, tail uint64) {
-	v, ok := m.data[pMeta+name]
+func queueBounds(d values, name string) (head, tail uint64) {
+	v, ok := d.get(pMeta + name)
 	if !ok {
 		return 0, 0
 	}
 	return binary.BigEndian.Uint64(v), binary.BigEndian.Uint64(v[8:])
 }
 
-func (m *Machine) setQueueBounds(name string, head, tail uint64) {
-	m.set(pMeta+name, binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, head), tail))
+func setQueueBounds(d values, name string, head, tail uint64) {
+	d.put(pMeta+name, binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, head), tail))
 }
 
 // reader decodes the fields of an entry and remembers the first failure.

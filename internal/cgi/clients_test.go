@@ -1,0 +1,137 @@
+package cgi
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/sqldb"
+	"github.com/sgnd/serv/internal/state"
+)
+
+// A server speaks to Redis and to Postgres as it does anywhere: by name, on
+// connections that stay open from one request to the next. What it does in
+// a question is not kept, also not what the connection remembers.
+func TestAServerUsesRedisAndPostgres(t *testing.T) {
+	code := built(t, "./testdata/clients")
+	sum := sha256.Sum256(code)
+	r := &Runner{}
+	m := state.Machine{Runner: r, SQL: sqldb.Engine{}}
+	seq, now := uint64(0), uint64(1700000000)
+	apply := func(data []byte) (state.Result, error) {
+		seq++
+		return m.Apply(chain.Entry{Seq: seq, Time: now, Data: data})
+	}
+	for part := range slices.Chunk(code, state.MaxValue) {
+		if _, err := apply(state.EncodeAppChunk(part)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := apply(state.EncodeAppCommit(sum)); err != nil {
+		t.Fatal(err)
+	}
+	if r.server == nil {
+		t.Fatal("it is no server")
+	}
+	text := func(out []byte, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out[bytes.LastIndex(bytes.TrimSpace(out), []byte("\n"))+1:]))
+	}
+	target := func(method, kind, what string) []byte {
+		return []byte(method + " /?" + kind + "=" + url.QueryEscape(what) + "\n")
+	}
+	ask := func(kind, what string) string {
+		t.Helper()
+		return text(m.Query(target("GET", kind, what), nil, now))
+	}
+	do := func(kind, what string) string {
+		t.Helper()
+		res, err := apply(state.EncodeCall(target("POST", kind, what), nil))
+		return text(res.Value, err)
+	}
+	for i, c := range []struct {
+		got, want string
+	}{
+		{ask("redis", "GET started"), "yes"},
+		{do("redis", "SET a b EX 100"), "+OK"},
+		{ask("redis", "SET a lost"), "+OK"},
+		{ask("redis", "GET a"), "b"},
+		{do("redis", "RPUSH jobs one"), ":1"},
+		{ask("redis", "LPOP jobs"), "one"},
+		{do("redis", "LPOP jobs"), "one"},
+		{ask("redis", "LLEN jobs"), ":0"},
+		{do("sql", "INSERT INTO t VALUES (1)"), "CINSERT 0 1 ZI"},
+		{ask("sql", "BEGIN"), "CBEGIN ZT"}, // forgotten with the question
+		{do("sql", "BEGIN"), "CBEGIN ZT"},
+		{do("sql", "INSERT INTO t VALUES (2)"), "CINSERT 0 1 ZT"}, // another request, the same transaction
+		{ask("sql", "SELECT count(*) FROM t"), "D2 CSELECT 1 ZT"},
+	} {
+		if c.got != c.want {
+			t.Errorf("%d: %q, want %q", i, c.got, c.want)
+		}
+	}
+	count := func() string {
+		out, err := m.SQLQuery("SELECT count(*) AS n FROM t", nil, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	if got := count(); !strings.Contains(got, "[[1]]") {
+		t.Errorf("before COMMIT others see %s", got)
+	}
+	process := r.Process()
+	if got := do("sql", "COMMIT"); got != "CCOMMIT ZI" {
+		t.Errorf("COMMIT: %q", got)
+	}
+	if got := count(); !strings.Contains(got, "[[2]]") {
+		t.Errorf("after COMMIT others see %s", got)
+	}
+	if bytes.Equal(process, r.Process()) {
+		t.Error("the state of the connection is not in the hash of the server")
+	}
+	now += 200
+	if got := ask("redis", "GET a"); got != "$-1" {
+		t.Errorf("a value that ran out: %q", got)
+	}
+}
+
+// Parts of a command and of a message wait for the rest.
+func TestServicesWaitForTheRest(t *testing.T) {
+	s := services(state.Scratch(sqldb.Engine{}, 1))
+	command := "*2\r\n$4\r\nECHO\r\n$2\r\nhi\r\n"
+	for n := range len(command) {
+		if answer, used, _, last := s.Answer(redisPort, nil, []byte(command[:n])); used != 0 || answer != nil || last {
+			t.Fatalf("after %d bytes: %q", n, answer)
+		}
+	}
+	if answer, used, _, _ := s.Answer(redisPort, nil, []byte(command+"*1")); used != len(command) || string(answer) != "$2\r\nhi\r\n" {
+		t.Errorf("%d, %q", used, answer)
+	}
+	if _, used, _, last := s.Answer(redisPort, nil, []byte("GET / HTTP/1.1\r\n")); !last || used == 0 {
+		t.Error("what is no command does not end the connection")
+	}
+	talk := s.Dial(postgresPort)
+	hello := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, 9), 3<<16)
+	hello = append(hello, 0)
+	for n := range len(hello) {
+		if _, used, _, last := s.Answer(postgresPort, talk, hello[:n]); used != 0 || last {
+			t.Fatalf("after %d bytes of the start", n)
+		}
+	}
+	before := talk.Hash()
+	if answer, used, _, last := s.Answer(postgresPort, talk, hello); used != 9 || last || !bytes.HasSuffix(answer, []byte("Z\x00\x00\x00\x05I")) {
+		t.Errorf("%d, %q", used, answer)
+	}
+	if talk.Hash() == before {
+		t.Error("being greeted is not in the hash")
+	}
+}

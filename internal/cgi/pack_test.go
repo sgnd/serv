@@ -399,7 +399,7 @@ func TestAPackageSaysHowItIsStarted(t *testing.T) {
 	if err != nil || !slices.Equal(p.args, start.Args) || p.folder != "srv" || !slices.Equal(p.env, start.Env) {
 		t.Fatalf("%q in %q with %q, %v", p.args, p.folder, p.env, err)
 	}
-	if got := p.environment([]string{"REQUEST_METHOD=GET"}); !slices.Equal(got, []string{"REQUEST_METHOD=GET", "PATH=/none:/opt", "PORT=9", "X=1"}) {
+	if got := p.environment([]string{"REQUEST_METHOD=GET"}); !slices.Equal(got, []string{"REQUEST_METHOD=GET", "PATH=/none:/opt", "PORT=9", "X=1", "DATABASE_URL=" + databaseURL, "REDIS_URL=" + redisURL}) {
 		t.Errorf("the environment: %q", got)
 	}
 	for name, text := range map[string]string{

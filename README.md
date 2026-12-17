@@ -100,6 +100,7 @@ An app is a WebAssembly module. In Go it uses [the SDK](sdk/go/serv/serv.go): a 
 | `internal/state` | The deterministic state machine behind every service |
 | `internal/wasm` | The runtime for apps |
 | `internal/node` | A node: follows the log, serves reads, sends writes |
+| `internal/wire` | The protocols of Redis and Postgres |
 | `sdk/go/serv` | What an app written in Go imports |
 | `examples/guestbook` | A small app: static page, dynamic site, `serv.yaml` |
 | `contracts/` | The contracts (the log, the court, the rent) and their tests |
@@ -231,7 +232,21 @@ compiling them at every start takes longer than a start may.
 A program can start another in its place (`exec` in a shell script, or
 `CMD python app.py`); it cannot start one beside it yet.
 
-A Linux program reaches the SQL database of its app over HTTP at the
+A Linux program finds the services of its app where it finds them on any
+server, with the client or the driver it already uses:
+
+| Service | Address | Given to the program |
+|---|---|---|
+| Postgres | `127.0.0.1:5432`, also as `db`, `database`, `postgres`, `postgresql`, `pg` | `DATABASE_URL` |
+| Redis | `127.0.0.1:6379`, also as `redis`, `cache`, `queue` | `REDIS_URL` |
+
+The names are in `/etc/hosts`. A package that brings that file, or sets
+one of the variables, keeps its own. `BEGIN`, `COMMIT`, `ROLLBACK` and
+savepoints work here; when another connection wrote to the database in
+between, `COMMIT` fails with the code 40001 and the program tries again.
+What a connection did not commit is lost when the app is deployed again.
+
+The SQL database is there over HTTP too, at the
 address in `SERV_URL` (`http://127.0.0.1:7378`), with the same two calls a
 client outside uses: `POST /_serv/sql` for a statement that writes,
 `POST /_serv/sql/query` for one that reads, the body
@@ -296,5 +311,5 @@ redis-cli set greeting hello
 psql "host=127.0.0.1 port=5432 sslmode=disable" -c "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"
 ```
 
-The Postgres protocol is in front of the SQL service, so the SQL is SQLite's, and there are no transactions over more than one statement. What each one can and cannot do is in [the list of what works](docs/compatibility.md).
+The Postgres protocol is in front of the SQL service, so the SQL is SQLite's, and for a client of a node there are no transactions over more than one statement (a program inside an app has them). What each one can and cannot do is in [the list of what works](docs/compatibility.md).
 

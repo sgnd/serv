@@ -74,6 +74,7 @@ func TestAServerUsesTheSQLServiceOfItsApp(t *testing.T) {
 }
 
 type sqlStub struct {
+	memory
 	asked []string
 	size  int
 	rows  string // what a query answers with, when set
@@ -109,17 +110,17 @@ func TestTheServiceInsideReadsRequests(t *testing.T) {
 	whole := post("/_serv/sql", `{"sql":"INSERT"}`)
 	// A request that is not all there yet waits.
 	for _, part := range []string{"POST /_serv", whole[:len(whole)-1]} {
-		if answer, used, _, _ := s.Answer(InsidePort, []byte(part)); used != 0 || answer != nil {
+		if answer, used, _, _ := s.Answer(InsidePort, nil, []byte(part)); used != 0 || answer != nil {
 			t.Errorf("a part of a request was answered: %q", answer)
 		}
 	}
 	// Two requests sent together are answered one at a time.
 	both := whole + post("/_serv/sql/query", `{"sql":"SELECT 1"}`)
-	answer, used, cost, last := s.Answer(InsidePort, []byte(both))
+	answer, used, cost, last := s.Answer(InsidePort, nil, []byte(both))
 	if last || used != len(whole) || !strings.HasSuffix(string(answer), "\r\n\r\n{\"changes\":1}") || cost != sqlSteps+100 {
 		t.Errorf("the first of two: used %d of %d, cost %d, %q", used, len(whole), cost, answer)
 	}
-	answer, used, _, _ = s.Answer(InsidePort, []byte(both[used:]))
+	answer, used, _, _ = s.Answer(InsidePort, nil, []byte(both[used:]))
 	if used != len(both)-len(whole) || !strings.HasPrefix(string(answer), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n") {
 		t.Errorf("the second of two: %q", answer)
 	}
@@ -144,7 +145,7 @@ func TestTheServiceInsideReadsRequests(t *testing.T) {
 		"a head that is large":     {"POST /_serv/sql HTTP/1.1\r\nX: " + strings.Repeat("x", maxInsideHead) + "\r\nContent-Length: 9\r\n\r\n", "HTTP/1.1 431 "},
 		"a head without an end":    {"POST /_serv/sql HTTP/1.1\r\nX: " + strings.Repeat("x", maxInsideHead), "HTTP/1.1 431 "},
 	} {
-		answer, used, _, _ := s.Answer(InsidePort, []byte(c.request))
+		answer, used, _, _ := s.Answer(InsidePort, nil, []byte(c.request))
 		if used != len(c.request) || !strings.HasPrefix(string(answer), c.want) {
 			t.Errorf("%s: used %d of %d, %q", name, used, len(c.request), answer)
 		}
@@ -158,14 +159,14 @@ func TestTheServiceInsideReadsRequests(t *testing.T) {
 		strings.Replace(post("/_serv/sql/query", `{"sql":"SELECT 1"}`), "HTTP/1.1", "HTTP/1.0", 1):                                          true,
 		strings.Replace(post("/_serv/sql/query", `{"sql":"SELECT 1"}`), "HTTP/1.1\r\n", "HTTP/1.0\r\nConnection: keep-alive\r\n", 1):        false,
 	} {
-		answer, _, _, last := s.Answer(InsidePort, []byte(request))
+		answer, _, _, last := s.Answer(InsidePort, nil, []byte(request))
 		if last != want || strings.Contains(string(answer), "Connection: close") != want || !strings.HasPrefix(string(answer), "HTTP/1.1 200 ") {
 			t.Errorf("ends the connection: %v, want %v: %q", last, want, answer)
 		}
 	}
 	// An answer that does not fit a connection is told as such.
 	large := &inside{store: &sqlStub{rows: strings.Repeat("x", maxInsideAnswer+1)}}
-	if answer, _, _, _ := large.Answer(InsidePort, []byte(post("/_serv/sql/query", `{"sql":"SELECT 1"}`))); !strings.HasPrefix(string(answer), "HTTP/1.1 413 ") {
+	if answer, _, _, _ := large.Answer(InsidePort, nil, []byte(post("/_serv/sql/query", `{"sql":"SELECT 1"}`))); !strings.HasPrefix(string(answer), "HTTP/1.1 413 ") {
 		t.Errorf("a large answer: %.80q", answer)
 	}
 }
@@ -177,7 +178,7 @@ func FuzzTheServiceInside(f *testing.F) {
 	f.Add([]byte("POST /_serv/sql/query HTTP/1.0\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
 	f.Fuzz(func(t *testing.T, sent []byte) {
 		s := &inside{store: &sqlStub{}}
-		answer, used, _, _ := s.Answer(InsidePort, sent)
+		answer, used, _, _ := s.Answer(InsidePort, nil, sent)
 		if used < 0 || used > len(sent) || (used == 0) != (answer == nil) {
 			t.Fatalf("used %d of %d, answer %q", used, len(sent), answer)
 		}

@@ -1195,8 +1195,8 @@ func identifier(c byte) bool {
 // comments in front of it: what kind of statement it is.
 func firstWords(sql string) (first, second string) {
 	words := strings.FieldsFunc(lead(sql), func(r rune) bool { return !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') })
-	for i := 1; i < len(words); i++ { // CREATE UNIQUE INDEX is told as CREATE INDEX
-		if w := strings.ToUpper(words[i]); w != "UNIQUE" && w != "TEMP" && w != "TEMPORARY" && w != "VIRTUAL" {
+	for i := 1; i < len(words); i++ { // CREATE UNIQUE INDEX is told as CREATE INDEX, ROLLBACK WORK TO as ROLLBACK TO
+		if w := strings.ToUpper(words[i]); w != "UNIQUE" && w != "TEMP" && w != "TEMPORARY" && w != "VIRTUAL" && w != "WORK" && w != "TRANSACTION" {
 			second = w
 			break
 		}

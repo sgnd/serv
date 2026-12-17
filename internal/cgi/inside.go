@@ -1,18 +1,23 @@
 package cgi
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/sgnd/serv/internal/rv"
 	"github.com/sgnd/serv/internal/state"
+	"github.com/sgnd/serv/internal/wire"
 )
 
 // A program reaches the services of its app the way a client outside
-// does: over HTTP, at a local address. Inside the machine nothing is
+// does, at a local address: over HTTP, and with the clients and drivers of
+// Redis and Postgres at the ports those have. Inside the machine nothing is
 // behind that address but the node itself: what the program sends is
 // answered at once from what is stored, the same on every node, and what it
 // writes is kept only when its request counts and succeeds.
@@ -23,6 +28,16 @@ import (
 const (
 	InsidePort = 7378
 	InsideURL  = "http://127.0.0.1:7378"
+
+	redisPort    = 6379
+	postgresPort = 5432
+	// What a program finds in DATABASE_URL and REDIS_URL, the names most
+	// frameworks and hosts of apps use, unless its package says otherwise.
+	databaseURL = "postgres://serv@127.0.0.1:5432/serv?sslmode=disable"
+	redisURL    = "redis://127.0.0.1:6379"
+	// The names of these services that are in /etc/hosts, unless the package
+	// has that file: those people give them in docker-compose.yml.
+	hosts = "127.0.0.1 localhost serv db database postgres postgresql pg redis cache queue\n"
 
 	// What one statement costs a request, in steps: the work of opening
 	// the database is in its size.
@@ -36,27 +51,153 @@ const (
 	maxInsideAnswer = rv.MaxIO/2 - 512
 )
 
-// inside is the rv.Service of a program: the SQL service of its app.
+// inside is the rv.Service of a program: the services of its app.
 type inside struct {
 	store state.SQLStore
+	whole wire.Database // the same, when it has all of them; else nil
 }
 
 // services returns what a program can connect to with store.
 func services(store state.Store) *inside {
 	if s, ok := store.(state.SQLStore); ok {
-		return &inside{store: s}
+		whole, _ := store.(wire.Database)
+		return &inside{store: s, whole: whole}
 	}
 	return nil
 }
 
-func (s *inside) Listens(port uint64) bool { return s != nil && port == InsidePort }
+func (s *inside) Listens(port uint64) bool {
+	return s != nil && (port == InsidePort || s.whole != nil && (port == redisPort || port == postgresPort))
+}
 
-// Answer reads one HTTP request with a body of a known length and answers
+// postgres is a connection of a Postgres client as an rv.Talk.
+type postgres struct{ *wire.Postgres }
+
+func (p postgres) Clone() rv.Talk { return postgres{p.Postgres.Clone()} }
+
+// Dial implements rv.Service.
+func (s *inside) Dial(port uint64) rv.Talk {
+	if port == postgresPort {
+		return postgres{wire.NewPostgres()}
+	}
+	return nil
+}
+
+// Answer implements rv.Service.
+func (s *inside) Answer(port uint64, talk rv.Talk, sent []byte) (answer []byte, used int, cost uint64, last bool) {
+	switch port {
+	case InsidePort:
+		return s.http(sent)
+	case redisPort:
+		return s.redis(sent)
+	}
+	p, ok := talk.(postgres)
+	if !ok || s.whole == nil {
+		return nil, len(sent), 0, true
+	}
+	db := &counted{Database: s.whole}
+	answer, used, last = p.Answer(context.Background(), db, sent)
+	return answer, used, db.cost + uint64(len(answer))/4 + p.Size()/64, last
+}
+
+// redis answers one command.
+func (s *inside) redis(sent []byte) (answer []byte, used int, cost uint64, last bool) {
+	if s.whole == nil {
+		return nil, len(sent), 0, true
+	}
+	var out bytes.Buffer
+	w := bufio.NewWriter(&out)
+	from := bytes.NewReader(sent)
+	in := bufio.NewReader(from)
+	args, err := wire.ReadRedis(in)
+	switch {
+	case errors.Is(err, wire.ErrRedis):
+		return []byte("-ERR " + err.Error() + "\r\n"), len(sent), 0, true
+	case err != nil:
+		return nil, 0, 0, false // not all of it is there yet
+	}
+	used = len(sent) - from.Len() - in.Buffered()
+	db := &counted{Database: s.whole}
+	last = wire.Redis(context.Background(), db, w, args)
+	_ = w.Flush() // to memory: it cannot fail
+	return out.Bytes(), used, db.cost + uint64(used+out.Len())/4, last
+}
+
+// counted is the services of an app, and what their work costs in steps.
+type counted struct {
+	wire.Database
+	cost uint64
+}
+
+// valueSteps is what a look at a stored value costs beside its bytes.
+const valueSteps = 300
+
+func (c *counted) sql(image []byte) { c.cost += sqlSteps + uint64(len(image))/sqlImageStep }
+
+func (c *counted) Cache(key string) ([]byte, bool) {
+	v, ok := c.Database.Cache(key)
+	c.cost += valueSteps + uint64(len(v))/8
+	return v, ok
+}
+
+func (c *counted) CacheExpiry(key string) (uint64, bool) {
+	c.cost += valueSteps
+	return c.Database.CacheExpiry(key)
+}
+
+func (c *counted) QueueLen(name string) uint64 {
+	c.cost += valueSteps
+	return c.Database.QueueLen(name)
+}
+
+func (c *counted) Write(ctx context.Context, entry []byte) (state.Result, error) {
+	c.cost += 4*valueSteps + uint64(len(entry))/4
+	if len(entry) > 0 && entry[0] == state.OpSQL {
+		c.sql(c.SQLImage())
+	}
+	return c.Database.Write(ctx, entry)
+}
+
+func (c *counted) SQLQuery(sql string, args []byte) ([]byte, error) {
+	return c.SQLQueryOn(c.SQLImage(), sql, args)
+}
+
+func (c *counted) SQLColumns(sql string) ([]string, bool, error) {
+	return c.SQLColumnsOn(c.SQLImage(), sql)
+}
+
+func (c *counted) SQLImage() []byte {
+	image := c.Database.SQLImage()
+	c.cost += valueSteps + uint64(len(image))/64 // it may be compared
+	return image
+}
+
+func (c *counted) SQLQueryOn(image []byte, sql string, args []byte) ([]byte, error) {
+	c.sql(image)
+	answer, err := c.Database.SQLQueryOn(image, sql, args)
+	c.cost += uint64(len(answer))
+	if len(answer) > maxInsideAnswer {
+		return nil, errors.New("the answer is larger than " + strconv.Itoa(maxInsideAnswer) + " bytes: ask for fewer rows")
+	}
+	return answer, err
+}
+
+func (c *counted) SQLColumnsOn(image []byte, sql string) ([]string, bool, error) {
+	c.sql(image)
+	return c.Database.SQLColumnsOn(image, sql)
+}
+
+func (c *counted) SQLExecOn(image []byte, sql string, args []byte) ([]byte, []byte, error) {
+	c.sql(image)
+	return c.Database.SQLExecOn(image, sql, args)
+}
+
+// http reads one HTTP request with a body of a known length and answers
 // it. A request it cannot read is answered with an error, takes all that
 // was sent with it and ends the connection. Every text it answers with is
 // its own or that of the SQL service: never one that differs between
 // versions of Go.
-func (s *inside) Answer(_ uint64, sent []byte) (answer []byte, used int, cost uint64, last bool) {
+func (s *inside) http(sent []byte) (answer []byte, used int, cost uint64, last bool) {
 	refuse := func(status int, text string) ([]byte, int, uint64, bool) {
 		return reply(status, text, true), len(sent), 0, true
 	}

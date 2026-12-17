@@ -213,6 +213,9 @@ func (m *Machine) OpenSize() uint64 {
 	}
 	for _, s := range socks {
 		n += uint64(len(s.in) + len(s.out) + 40*len(s.watch))
+		if s.talk != nil {
+			n += s.talk.Size()
+		}
 	}
 	return n + uint64(len(m.errors))
 }

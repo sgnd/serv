@@ -1,0 +1,182 @@
+package state
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// overlay is the Store of one call: reads fall through to the machine,
+// writes wait in a map. A nil value marks a deleted key.
+type overlay struct {
+	m      *Machine
+	writes map[string][]byte
+	now    uint64 // the time of the call, for the SQL service
+}
+
+// commit makes the writes those of the machine.
+func (o *overlay) commit() {
+	for k, v := range o.writes {
+		if v == nil {
+			delete(o.m.data, k)
+		} else {
+			o.m.data[k] = v
+		}
+	}
+}
+
+// SQLImage is the database as the call sees it.
+func (o *overlay) SQLImage() []byte {
+	if image, ok := o.writes[pSQL+"main"]; ok {
+		return image
+	}
+	return o.m.data[pSQL+"main"]
+}
+
+// SetSQLImage puts another database in its place.
+func (o *overlay) SetSQLImage(image []byte) { o.writes[pSQL+"main"] = image }
+
+func (o *overlay) SQLSize() int { return len(o.SQLImage()) }
+
+var errNoSQL = fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
+
+// told is an error of the SQL service as a client is told it.
+func told(err error) error {
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSQL, err)
+	}
+	return nil
+}
+
+func (o *overlay) SQLQuery(sql string, args []byte) ([]byte, error) {
+	return o.SQLQueryOn(o.SQLImage(), sql, args)
+}
+
+func (o *overlay) SQLColumns(sql string) ([]string, bool, error) {
+	return o.SQLColumnsOn(o.SQLImage(), sql)
+}
+
+func (o *overlay) SQLExec(sql string, args []byte) ([]byte, error) {
+	image, answer, err := o.SQLExecOn(o.SQLImage(), sql, args)
+	if err == nil {
+		o.SetSQLImage(image)
+	}
+	return answer, err
+}
+
+// SQLQueryOn, SQLColumnsOn and SQLExecOn work on a database that was taken
+// out with SQLImage.
+func (o *overlay) SQLQueryOn(image []byte, sql string, args []byte) ([]byte, error) {
+	if o.m.SQL == nil {
+		return nil, errNoSQL
+	}
+	answer, err := o.m.SQL.Query(image, o.now, sql, args)
+	return answer, told(err)
+}
+
+func (o *overlay) SQLColumnsOn(image []byte, sql string) ([]string, bool, error) {
+	if o.m.SQL == nil {
+		return nil, false, errNoSQL
+	}
+	columns, reads, err := o.m.SQL.Columns(image, o.now, sql)
+	return columns, reads, told(err)
+}
+
+func (o *overlay) SQLExecOn(image []byte, sql string, args []byte) (newImage, answer []byte, err error) {
+	if o.m.SQL == nil {
+		return nil, nil, errNoSQL
+	}
+	newImage, answer, err = o.m.SQL.Exec(image, o.now, sql, args)
+	return newImage, answer, told(err)
+}
+
+// Now is the time of the call.
+func (o *overlay) Now() uint64 { return o.now }
+
+// Unpaid is for what asks from outside: a call that runs is paid for.
+func (o *overlay) Unpaid() string { return "" }
+
+func (o *overlay) Cache(key string) ([]byte, bool)       { return cached(o, key, o.now) }
+func (o *overlay) CacheExpiry(key string) (uint64, bool) { return cacheExpiry(o, key) }
+func (o *overlay) QueueLen(name string) uint64           { return queueLen(o, name) }
+
+// Write carries out an entry for the cache, the queue or the database as a
+// part of the call.
+func (o *overlay) Write(_ context.Context, entry []byte) (Result, error) {
+	if len(entry) > 0 {
+		switch entry[0] {
+		case OpCacheSet, OpQueuePush, OpQueuePop:
+			return serve(o, o.now, entry)
+		case OpSQL:
+			r := reader{b: entry[1:]}
+			sql, args := r.value(), r.value()
+			if !r.done() {
+				return Result{}, r.fail()
+			}
+			answer, err := o.SQLExec(string(sql), args)
+			return Result{Value: answer, Found: err == nil}, err
+		}
+	}
+	return Result{}, fmt.Errorf("%w: not for a call", ErrBadEntry)
+}
+
+func (o *overlay) get(key string) ([]byte, bool) {
+	if v, ok := o.writes[key]; ok {
+		return v, v != nil
+	}
+	return o.m.get(key)
+}
+
+func (o *overlay) put(key string, value []byte) { o.writes[key] = append([]byte{}, value...) } // never nil: nil means deleted
+func (o *overlay) del(key string)               { o.writes[key] = nil }
+
+func (o *overlay) Keys(prefix string) ([]string, int) {
+	var keys []string
+	prefix = pKV + prefix
+	for k := range o.m.data {
+		if _, changed := o.writes[k]; !changed && strings.HasPrefix(k, prefix) {
+			keys = append(keys, k[len(pKV):])
+		}
+	}
+	for k, v := range o.writes {
+		if v != nil && strings.HasPrefix(k, prefix) {
+			keys = append(keys, k[len(pKV):])
+		}
+	}
+	slices.Sort(keys) // the order of a map is not the same twice
+	return keys, len(o.m.data) + len(o.writes)
+}
+
+func (o *overlay) Get(key string) ([]byte, bool) {
+	if v, ok := o.writes[pKV+key]; ok {
+		return bytes.Clone(v), v != nil
+	}
+	return o.m.KV(key)
+}
+
+func (o *overlay) Set(key string, value []byte) error {
+	if err := checkAppKey(key); err != nil {
+		return err
+	}
+	if len(value) > MaxAppValue {
+		return fmt.Errorf("value of %d bytes is above the limit of %d", len(value), MaxAppValue)
+	}
+	o.writes[pKV+key] = append([]byte{}, value...) // never nil: nil means deleted
+	return nil
+}
+
+func (o *overlay) Del(key string) error {
+	if err := checkAppKey(key); err != nil {
+		return err
+	}
+	o.writes[pKV+key] = nil
+	return nil
+}
+
+// Scratch is a Store of an app without any data, for a trial outside the
+// chain: what is written to it stays in it.
+func Scratch(sql SQLEngine, now uint64) SQLStore {
+	return &overlay{m: &Machine{SQL: sql}, writes: make(map[string][]byte), now: now}
+}
