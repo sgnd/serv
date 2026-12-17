@@ -118,12 +118,16 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 		"CONTENT_LENGTH="+strconv.Itoa(len(body)),
 		"SERV_TIME="+strconv.FormatUint(req.Time, 10),
 		"SERV_SENDER="+hex.EncodeToString(req.Sender[:]),
+		"SERV_URL="+InsideURL,
 	)
 	m, err := rv.LoadELF(code, []string{"app"}, env, body)
 	if err != nil {
 		return nil, err
 	}
 	m.Files = files{store}
+	if s := services(store, false); s != nil {
+		m.Service = s
+	}
 	limit := r.Limit
 	if limit == 0 {
 		limit = DefaultLimit

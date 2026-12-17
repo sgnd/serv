@@ -4,7 +4,7 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.13.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**State: v0.14.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
 
 What runs on serv today, and what does not yet: [docs/compatibility.md](docs/compatibility.md).
 
@@ -190,7 +190,17 @@ and it stays running, with what it keeps in memory
 (`examples/counter-server`, plain `http.ListenAndServe`). Every request is
 one connection to it.
 
-Not there yet for Linux programs: connections out, folders that can be listed, files above 1 MiB,
+A Linux program reaches the SQL database of its app over HTTP at the
+address in `SERV_URL` (`http://127.0.0.1:7378`), with the same two calls a
+client outside uses: `POST /_serv/sql` for a statement that writes,
+`POST /_serv/sql/query` for one that reads, the body
+`{"sql":"...","args":[...]}` (`examples/notes-server`). Nothing leaves the
+machine for it: every node gives the same answer. What the statements of
+one request write is kept together when the request is answered, and
+dropped together when the program fails or the request was only a question
+(a GET).
+
+Not there yet for Linux programs: connections to anywhere else, folders that can be listed, files above 1 MiB,
 programs that are not statically linked, vector instructions, and a float
 rounding mode other than the default. Random bytes a program asks for are
 the same in every run (every node must be able to repeat it): a program

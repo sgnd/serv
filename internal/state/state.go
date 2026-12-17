@@ -101,6 +101,16 @@ type Store interface {
 	Del(key string) error
 }
 
+// SQLStore is the SQL service as an app sees it during one call. The Store
+// of a call is one when the machine has a SQL service. What Exec writes
+// takes effect only when the call succeeds.
+type SQLStore interface {
+	SQLQuery(sql string, args []byte) (answer []byte, err error)
+	SQLExec(sql string, args []byte) (answer []byte, err error)
+	// SQLSize is the size of the database in bytes, as the call sees it.
+	SQLSize() int
+}
+
 // Prefixes of the flat map. A NUL separates the prefix from the key, and a
 // queue name from its index, so names must not contain NUL.
 const (
@@ -489,7 +499,7 @@ func (m *Machine) call(req Request, commit bool) ([]byte, error) {
 		return nil, fmt.Errorf("%w: this machine has no runner", ErrAppFailed)
 	}
 	req.Query = !commit
-	tx := &overlay{m: m, writes: make(map[string][]byte)}
+	tx := &overlay{m: m, writes: make(map[string][]byte), now: req.Time}
 	out, err := run(m.Runner, hash, m.data[pApp+"code"], req, tx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrAppFailed, err)
@@ -516,6 +526,35 @@ func (m *Machine) call(req Request, commit bool) ([]byte, error) {
 type overlay struct {
 	m      *Machine
 	writes map[string][]byte
+	now    uint64 // the time of the call, for the SQL service
+}
+
+func (o *overlay) image() []byte {
+	if image, ok := o.writes[pSQL+"main"]; ok {
+		return image
+	}
+	return o.m.data[pSQL+"main"]
+}
+
+func (o *overlay) SQLSize() int { return len(o.image()) }
+
+func (o *overlay) SQLQuery(sql string, args []byte) ([]byte, error) {
+	if o.m.SQL == nil {
+		return nil, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
+	}
+	return o.m.SQL.Query(o.image(), o.now, sql, args)
+}
+
+func (o *overlay) SQLExec(sql string, args []byte) ([]byte, error) {
+	if o.m.SQL == nil {
+		return nil, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
+	}
+	image, answer, err := o.m.SQL.Exec(o.image(), o.now, sql, args)
+	if err != nil {
+		return nil, err
+	}
+	o.writes[pSQL+"main"] = image
+	return answer, nil
 }
 
 func (o *overlay) Get(key string) ([]byte, bool) {

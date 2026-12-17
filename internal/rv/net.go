@@ -10,7 +10,10 @@ import (
 // listens, and stays in memory between the requests it answers.
 //
 // There is no network behind them. A program can make a TCP socket, bind
-// and listen; it cannot connect anywhere. When every thread sleeps and no
+// and listen. It can connect to a port of its own computer (127.0.0.1)
+// where the Service of the machine listens, and nowhere else: what it sends
+// there is answered at once, by the same rule on every node, so nothing of
+// the conversation is outside the machine. When every thread sleeps and no
 // connection is open, the machine halts with Waiting. Deliver then hands it
 // one connection that already holds a request; the program accepts it,
 // reads, writes its answer and closes, and the machine waits again. What it
@@ -31,6 +34,8 @@ const (
 	eAFNOSUPPORT = 97
 	eNETUNREACH  = 101
 	eNOTCONN     = 107
+	eISCONN      = 106
+	eCONNREFUSED = 111
 	ePIPE        = 32
 	eNFILE       = 23
 
@@ -42,8 +47,23 @@ const (
 const (
 	sockPlain = iota
 	sockListening
-	sockConnection
+	sockConnection // a connection to the program, with a request
+	sockDialed     // a connection the program made, to a Service
 )
+
+// Service is what listens on ports of the program's own computer. It has
+// no memory of a connection: an answer depends on what was sent and on
+// what is stored, nothing else, so a machine with open connections can be
+// copied and hashed.
+type Service interface {
+	// Listens reports whether a program can connect to port.
+	Listens(port uint64) bool
+	// Answer is given everything the program sent and that was not
+	// answered yet. It returns how many bytes of it make one request
+	// (0: not all of it is there yet), the answer, and what the work costs
+	// in steps.
+	Answer(port uint64, sent []byte) (answer []byte, used int, cost uint64)
+}
 
 type socket struct {
 	kind   uint64
@@ -54,6 +74,7 @@ type socket struct {
 	pos    uint64 // bytes of it the program has read
 	out    []byte // the answer so far
 	noMore bool   // the program was told that nothing follows the request
+	port   uint64 // of a dialed socket: where it is connected to
 }
 
 type network struct {
@@ -244,7 +265,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			switch {
 			case s.kind == sockListening && m.net.arriving != nil:
 				s.events |= pollIn
-			case s.kind == sockConnection:
+			case s.kind == sockConnection || s.kind == sockDialed:
 				s.events |= pollOut
 				if s.pos < uint64(len(s.in)) || s.noMore {
 					s.events |= pollIn
@@ -265,10 +286,30 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 	case 200: // bind: any address will do, there is no network
 	case 201: // listen
 		s.kind = sockListening
-	case 203: // connect: there is nowhere to go
-		ret = failed(eNETUNREACH)
-	case 204, 205: // getsockname, getpeername
+	case 203: // connect(socket, address, length): to a port of this computer, or nowhere
+		const inet, local = 2, 127 | 1<<24 // 127.0.0.1 as its four bytes
+		where, _ := m.read(a1, 8)
+		port := where>>16&0xff<<8 | where>>24&0xff
+		switch {
+		case s.kind != sockPlain:
+			ret = failed(eISCONN)
+		case a2 < 16 || !inMemory(a1, 16):
+			ret = failed(eINVAL)
+		case where&0xffff != inet || where>>32 != local:
+			ret = failed(eNETUNREACH)
+		case m.Service == nil || !m.Service.Listens(port):
+			ret = failed(eCONNREFUSED)
+		default:
+			s.kind, s.port = sockDialed, port
+			if s.polled {
+				s.events |= pollOut
+				m.wake(kEventSet, 1)
+			}
+		}
+	case 204: // getsockname
 		m.address(a1, a2, 8080)
+	case 205: // getpeername
+		m.address(a1, a2, max(s.port, 1))
 	case 208, 210: // setsockopt, shutdown
 	case 209: // getsockopt(socket, level, name, value, length): no error, nothing set
 		if inMemory(m.X[13], 4) && inMemory(m.X[14], 4) {
@@ -297,7 +338,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 	case 63, 207: // read, recvfrom(socket, buffer, length, ...)
 		left := uint64(len(s.in)) - min(s.pos, uint64(len(s.in)))
 		switch {
-		case s.kind != sockConnection:
+		case s.kind != sockConnection && s.kind != sockDialed:
 			ret = failed(eNOTCONN)
 		case !inMemory(a1, a2):
 			ret = failed(eINVAL)
@@ -314,10 +355,12 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 		}
 	case 64, 206: // write, sendto(socket, buffer, length, ...)
 		switch {
-		case s.kind != sockConnection:
+		case s.kind != sockConnection && s.kind != sockDialed:
 			ret = failed(eNOTCONN)
 		case !inMemory(a1, a2):
 			ret = failed(eINVAL)
+		case s.kind == sockDialed && m.Service == nil:
+			ret = failed(ePIPE) // whoever listened is gone
 		case uint64(len(s.out))+a2 > MaxIO: // an answer has a size
 			ret = failed(ePIPE)
 		default:
@@ -327,6 +370,9 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			}
 			m.charge(a2)
 			ret = a2
+			if s.kind == sockDialed && !m.answer(s) {
+				ret = failed(ePIPE)
+			}
 		}
 	case 57: // close
 		if s.kind == sockConnection {
@@ -335,6 +381,29 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 		m.net.socks[a0-socketBase] = nil
 	}
 	return ret, true
+}
+
+// answer hands what the program sent on a dialed socket to the Service,
+// request by request, and puts the answers where the program reads them.
+// It reports false when an answer does not fit.
+func (m *Machine) answer(s *socket) bool {
+	for len(s.out) > 0 {
+		reply, used, cost := m.Service.Answer(s.port, s.out)
+		if used <= 0 || used > len(s.out) {
+			return true // not a whole request yet
+		}
+		s.out = s.out[used:]
+		m.Cycles += cost
+		s.in = append(s.in[min(s.pos, uint64(len(s.in))):], reply...)
+		s.pos = 0
+		if len(s.in) > MaxIO {
+			s.in = nil
+			return false
+		}
+		s.events |= pollIn
+		m.wake(kEventSet, 1)
+	}
+	return true
 }
 
 // pollSockets writes the events of sockets the poller has not told yet, at
@@ -368,7 +437,7 @@ func (m *Machine) hashNet(state []byte) []byte {
 			return
 		}
 		state = append(state, 1)
-		for _, v := range []uint64{s.kind, b2u(s.polled), s.data, s.events, s.pos, b2u(s.noMore)} {
+		for _, v := range []uint64{s.kind, b2u(s.polled), s.data, s.events, s.pos, b2u(s.noMore), s.port} {
 			state = binary.BigEndian.AppendUint64(state, v)
 		}
 		for _, b := range [][]byte{s.in, s.out} {

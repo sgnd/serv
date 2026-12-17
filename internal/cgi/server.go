@@ -46,15 +46,18 @@ func (r *Runner) Start(hash [32]byte, code []byte, store state.Store) {
 // fails, writes a file or takes too long is started for every request.
 func (r *Runner) start(hash [32]byte, code []byte, store state.Store) {
 	r.hash, r.started, r.server = hash, true, nil
-	m, err := rv.LoadELF(code, []string{"app"}, []string{"PORT=8080", "SERVER_SOFTWARE=serv"}, nil)
+	m, err := rv.LoadELF(code, []string{"app"}, []string{"PORT=8080", "SERVER_SOFTWARE=serv", "SERV_URL=" + InsideURL}, nil)
 	if err != nil {
 		return
 	}
 	m.Files = readOnly{store}
+	if s := services(store, true); s != nil {
+		m.Service = s
+	}
 	r.sum = nil
 	m.RunUntil(StartLimit)
 	if m.Halt == rv.Waiting && m.FilesLost == 0 && m.Pages() <= r.pages() {
-		m.Files = nil
+		m.Files, m.Service = nil, nil
 		sum := m.Hash()
 		r.server, r.sum = m, sum[:]
 	}
@@ -89,6 +92,9 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 	limit -= work
 	m := r.server.Clone()
 	m.Files = files{store}
+	if s := services(store, false); s != nil {
+		m.Service = s
+	}
 	lost := m.FilesLost
 	var text bytes.Buffer
 	// What the node says comes first, and a request cannot say it again:
@@ -130,7 +136,7 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 		return out, err
 	}
 	sum := m.Hash()
-	m.Files = nil
+	m.Files, m.Service = nil, nil
 	r.server, r.sum = m, sum[:]
 	return out, nil
 }

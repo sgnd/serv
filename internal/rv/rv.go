@@ -79,6 +79,9 @@ type Machine struct {
 	reserved uint64   // address of the last load-reserved plus one, or 0
 	// Files is where a program in Linux mode keeps its files; nil is no files.
 	Files Files
+	// Service answers what the program sends to a port of its own computer
+	// it connected to; see net.go. Nil: nothing listens anywhere.
+	Service Service
 	// FilesLost counts files whose content could not be kept.
 	FilesLost uint64
 	files     []*openFile // the files the program has open
