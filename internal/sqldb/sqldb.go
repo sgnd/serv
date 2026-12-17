@@ -10,6 +10,7 @@ package sqldb
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,7 +51,7 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 	if err != nil {
 		return nil, nil, err
 	}
-	defer func() { err = errors.Join(err, db.Close()) }()
+	defer func() { err = told(errors.Join(err, shut(db))) }()
 	values, err := decodeArgs(args)
 	if err != nil {
 		return nil, nil, err
@@ -108,7 +109,7 @@ func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer [
 	if err != nil {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, db.Close()) }()
+	defer func() { err = told(errors.Join(err, shut(db))) }()
 	values, err := decodeArgs(args)
 	if err != nil {
 		return nil, err
@@ -177,7 +178,7 @@ func (Engine) Columns(image []byte, now uint64, sql string) (columns []string, r
 	if err != nil {
 		return nil, false, err
 	}
-	defer func() { err = errors.Join(err, db.Close()) }()
+	defer func() { err = told(errors.Join(err, shut(db))) }()
 	stmt, tail, err := db.Prepare(sql)
 	if err != nil {
 		return nil, false, err
@@ -196,6 +197,43 @@ func (Engine) Columns(image []byte, now uint64, sql string) (columns []string, r
 	return columns, stmt.ReadOnly(), nil
 }
 
+// MaxWork is the most work one request may ask of the SQL machine, in
+// thousands of its steps. The count is the same on every node, so a
+// statement that runs too long fails on all of them alike.
+const MaxWork = 10_000
+
+// ErrWork is what a request that needs more than MaxWork fails with.
+var ErrWork = errors.New("the statement needs more than 10 million steps of the SQL machine")
+
+// budget is the context of a connection. SQLite asks it every thousand
+// steps whether to go on; it counts the questions and says no after left.
+type budget struct {
+	context.Context
+	left int
+}
+
+func (b *budget) Err() error {
+	if b.left <= 0 {
+		return ErrWork
+	}
+	b.left--
+	return nil
+}
+
+// shut closes a connection, also one whose budget is spent.
+func shut(db *sqlite3.Conn) error {
+	db.SetInterrupt(context.Background())
+	return db.Close()
+}
+
+// told is err as a caller is told it: a spent budget by its own name.
+func told(err error) error {
+	if errors.Is(err, sqlite3.INTERRUPT) {
+		return ErrWork
+	}
+	return err
+}
+
 // open returns a connection to a copy of image with the rules of this
 // package in force. unlock(true) lets the package's own BEGIN and COMMIT pass.
 func open(image []byte, now uint64) (db *sqlite3.Conn, unlock func(bool), err error) {
@@ -203,7 +241,7 @@ func open(image []byte, now uint64) (db *sqlite3.Conn, unlock func(bool), err er
 		return nil, nil, err
 	}
 	fail := func(err error) (*sqlite3.Conn, func(bool), error) {
-		return nil, nil, errors.Join(err, db.Close())
+		return nil, nil, errors.Join(err, shut(db))
 	}
 	if len(image) > 0 {
 		if err := serdes.Deserialize(db, "main", image); err != nil {
@@ -216,6 +254,7 @@ func open(image []byte, now uint64) (db *sqlite3.Conn, unlock func(bool), err er
 	if err != nil {
 		return fail(err)
 	}
+	db.SetInterrupt(&budget{left: MaxWork})
 	own := false
 	err = db.SetAuthorizer(func(action sqlite3.AuthorizerActionCode, _, name, _, _ string) sqlite3.AuthorizerReturnCode {
 		switch action {
@@ -246,7 +285,7 @@ func decodeArgs(raw []byte) ([]any, error) {
 	dec.UseNumber() // keep integers exact
 	var values []any
 	if err := dec.Decode(&values); err != nil {
-		return nil, fmt.Errorf("arguments must be a JSON array: %w", err)
+		return nil, errors.New("arguments must be a JSON array") // a text of our own: that of the decoder differs between Go versions
 	}
 	return values, nil
 }

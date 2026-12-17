@@ -102,7 +102,8 @@ type Store interface {
 }
 
 // SQLStore is the SQL service as an app sees it during one call. The Store
-// of a call is one when the machine has a SQL service. What Exec writes
+// of a call is one; on a machine without a SQL service every statement
+// fails. What Exec writes
 // takes effect only when the call succeeds.
 type SQLStore interface {
 	SQLQuery(sql string, args []byte) (answer []byte, err error)

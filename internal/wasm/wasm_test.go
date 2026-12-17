@@ -3,6 +3,7 @@ package wasm_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,13 +17,15 @@ import (
 )
 
 // buildGuestbook compiles examples/guestbook to WebAssembly.
-func buildGuestbook(t *testing.T) []byte {
+func buildGuestbook(t *testing.T) []byte { return build(t, "guestbook") }
+
+func build(t *testing.T, example string) []byte {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "guestbook.wasm")
-	cmd := exec.Command("go", "build", "-buildmode=c-shared", "-o", out, "../../examples/guestbook")
+	out := filepath.Join(t.TempDir(), example+".wasm")
+	cmd := exec.Command("go", "build", "-buildmode=c-shared", "-o", out, "../../examples/"+example)
 	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm")
 	if msg, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("building the guestbook: %v\n%s", err, msg)
+		t.Fatalf("building %s: %v\n%s", example, err, msg)
 	}
 	code, err := os.ReadFile(out)
 	if err != nil {
@@ -153,5 +156,43 @@ func TestAnAppSeesHeadersAndSetsThem(t *testing.T) {
 	}
 	if got := visit("host: example.org\ncookie: seen=1\n"); got != "200 text/plain; charset=utf-8\nwelcome back\n" {
 		t.Errorf("the second visit: %q", got)
+	}
+}
+
+// An app keeps its data in the SQL service: what a call writes is in the
+// state of every node, and a call that is only asked writes nothing.
+func TestAnAppUsesTheSQLService(t *testing.T) {
+	ctx := context.Background()
+	ledger := &chain.Mem{Now: func() uint64 { return 1_700_000_000 }}
+	n := newNode(t, ledger, chain.Address{1})
+	if _, err := n.Deploy(ctx, build(t, "notes")); err != nil {
+		t.Fatal(err)
+	}
+	for i, note := range []string{"first", "it's the second"} {
+		out, err := n.Write(ctx, state.EncodeCall([]byte("POST /notes\n"+note), nil))
+		if want := fmt.Sprintf("201 application/json\n{\"changes\":1,\"last_insert_rowid\":%d}", i+1); err != nil || string(out.Value) != want {
+			t.Fatalf("writing %q: %q, %v", note, out.Value, err)
+		}
+	}
+	const want = `{"columns":["id","body"],"rows":[[1,"first"],[2,"it's the second"]]}`
+	if got := query(t, n, "GET /notes"); got != want {
+		t.Errorf("the notes: %s", got)
+	}
+	if got := query(t, n, "POST /notes\nonly asked"); !strings.Contains(got, `"last_insert_rowid":3`) {
+		t.Errorf("a write that is only asked: %s", got)
+	}
+	if got := query(t, n, "GET /notes"); got != want {
+		t.Errorf("after a write that was only asked: %s", got)
+	}
+	// An error of the SQL reaches the app as an error, and the call's other writes stay its own.
+	if out, err := n.Write(ctx, state.EncodeCall([]byte("POST /notes\n"+strings.Repeat("x", 5000)), nil)); err != nil || !strings.HasPrefix(string(out.Value), "400") {
+		t.Errorf("a note that is too long: %q, %v", out.Value, err)
+	}
+	late := newNode(t, ledger, chain.Address{2})
+	if err := late.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := query(t, late, "GET /notes"); got != want || late.Status().Root != n.Status().Root {
+		t.Errorf("the node that replayed the log: %s, same root: %v", got, late.Status().Root == n.Status().Root)
 	}
 }

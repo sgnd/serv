@@ -2,6 +2,7 @@ package sqldb
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -93,5 +94,25 @@ func TestQueryRules(t *testing.T) {
 	got, err := Engine{}.Query(img, 7, `SELECT ?, ?, ?, ?, now()`, []byte(`["a", 9007199254740993, 1.5, null]`))
 	if err != nil || !strings.Contains(string(got), `"rows":[["a",9007199254740993,1.5,null,7]]`) {
 		t.Fatalf("Query = %s, %v", got, err)
+	}
+}
+
+// A statement that would run for ever fails after the same amount of work
+// on every node, as a read and as a write, and changes nothing.
+func TestAStatementHasALimitOfWork(t *testing.T) {
+	const endless = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c"
+	if _, err := (Engine{}).Query(nil, 0, endless, nil); !errors.Is(err, ErrWork) {
+		t.Errorf("a query without an end: %v", err)
+	}
+	image, _, err := (Engine{}).Exec(nil, 0, "CREATE TABLE t (x)", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := (Engine{}).Exec(image, 0, "INSERT INTO t "+strings.TrimSuffix(endless, " SELECT count(*) FROM c")+" SELECT x FROM c", nil); !errors.Is(err, ErrWork) {
+		t.Errorf("a write without an end: %v", err)
+	}
+	// Work below the limit is done.
+	if out, err := (Engine{}).Query(image, 0, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 100000) SELECT count(*) FROM c", nil); err != nil || !strings.Contains(string(out), "[[100000]]") {
+		t.Errorf("a query with an end: %s, %v", out, err)
 	}
 }

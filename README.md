@@ -138,8 +138,10 @@ curl -d '{"sql":"SELECT * FROM note"}'                                      loca
 
 SQL whose result would differ between nodes is refused: `random()`, the date
 and time functions (use `now()`, the time of the block), `PRAGMA`, `ATTACH`.
-Not there yet: SQL from inside an app's code, and a limit on how long one
-statement may run.
+One request may ask 10 million steps of the SQL machine; a statement that
+needs more fails, the same on every node. An app's own code uses the
+database too: `serv.Exec` and `serv.Query` of the SDK (`examples/notes`),
+or over HTTP from a Linux program (below).
 
 ## The machine and the court
 
@@ -197,8 +199,11 @@ client outside uses: `POST /_serv/sql` for a statement that writes,
 `{"sql":"...","args":[...]}` (`examples/notes-server`). Nothing leaves the
 machine for it: every node gives the same answer. What the statements of
 one request write is kept together when the request is answered, and
-dropped together when the program fails or the request was only a question
-(a GET).
+dropped together when the program ends, does not answer in time, or the
+request was only a question (a GET). An answer with an error status, such
+as 500, is an answer: what was written before it is kept. A program that
+is starting can read and cannot write. An answer of the database to a
+program holds at most half a MiB.
 
 Not there yet for Linux programs: connections to anywhere else, folders that can be listed, files above 1 MiB,
 programs that are not statically linked, vector instructions, and a float

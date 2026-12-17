@@ -19,6 +19,8 @@ package serv
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"unsafe"
@@ -47,6 +49,12 @@ func hostKVSet(kptr unsafe.Pointer, klen uint32, vptr unsafe.Pointer, vlen uint3
 
 //go:wasmimport serv kv_del
 func hostKVDel(kptr unsafe.Pointer, klen uint32)
+
+//go:wasmimport serv sql
+func hostSQL(write uint32, sptr unsafe.Pointer, slen uint32, aptr unsafe.Pointer, alen uint32) int64
+
+//go:wasmimport serv sql_result
+func hostSQLResult(ptr unsafe.Pointer, size uint32) int64
 
 // Serve reads the request, runs handle and sends its answer.
 func Serve(handle func(request []byte) []byte) {
@@ -152,6 +160,38 @@ func Set(key string, value []byte) {
 func Del(key string) {
 	k := []byte(key)
 	hostKVDel(ptr(k), uint32(len(k)))
+}
+
+// Exec runs SQL that writes to the app's database: one statement with
+// args for its parameters ("?"), or several without. It answers JSON:
+// {"changes":n,"last_insert_rowid":id}. What it writes takes effect when
+// the call ends without a failure.
+func Exec(statement string, args ...any) ([]byte, error) { return sql(1, statement, args) }
+
+// Query runs one SQL statement that reads and answers JSON:
+// {"columns":[...],"rows":[[...],...]}.
+func Query(statement string, args ...any) ([]byte, error) { return sql(0, statement, args) }
+
+func sql(write uint32, statement string, args []any) ([]byte, error) {
+	var encoded []byte
+	if len(args) > 0 {
+		var err error
+		if encoded, err = json.Marshal(args); err != nil {
+			return nil, err
+		}
+	}
+	s := []byte(statement)
+	n := hostSQL(write, ptr(s), uint32(len(s)), ptr(encoded), uint32(len(encoded)))
+	failed := n < 0
+	if failed {
+		n = -1 - n
+	}
+	out := make([]byte, n)
+	hostSQLResult(ptr(out), uint32(len(out)))
+	if failed {
+		return nil, errors.New(string(out))
+	}
+	return out, nil
 }
 
 // fetch calls get with a buffer, and again with a larger one when the value

@@ -60,9 +60,9 @@ type Service interface {
 	Listens(port uint64) bool
 	// Answer is given everything the program sent and that was not
 	// answered yet. It returns how many bytes of it make one request
-	// (0: not all of it is there yet), the answer, and what the work costs
-	// in steps.
-	Answer(port uint64, sent []byte) (answer []byte, used int, cost uint64)
+	// (0: not all of it is there yet), the answer, what the work costs in
+	// steps, and whether the service ends the connection after the answer.
+	Answer(port uint64, sent []byte) (answer []byte, used int, cost uint64, last bool)
 }
 
 type socket struct {
@@ -307,7 +307,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			}
 		}
 	case 204: // getsockname
-		m.address(a1, a2, 8080)
+		m.address(a1, a2, 8080+b2u(s.kind == sockDialed)) // a connection out leaves from another port
 	case 205: // getpeername
 		m.address(a1, a2, max(s.port, 1))
 	case 208, 210: // setsockopt, shutdown
@@ -359,8 +359,8 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			ret = failed(eNOTCONN)
 		case !inMemory(a1, a2):
 			ret = failed(eINVAL)
-		case s.kind == sockDialed && m.Service == nil:
-			ret = failed(ePIPE) // whoever listened is gone
+		case s.kind == sockDialed && (m.Service == nil || s.noMore):
+			ret = failed(ePIPE) // whoever listened is gone, or ended the connection
 		case uint64(len(s.out))+a2 > MaxIO: // an answer has a size
 			ret = failed(ePIPE)
 		default:
@@ -387,8 +387,9 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 // request by request, and puts the answers where the program reads them.
 // It reports false when an answer does not fit.
 func (m *Machine) answer(s *socket) bool {
-	for len(s.out) > 0 {
-		reply, used, cost := m.Service.Answer(s.port, s.out)
+	for len(s.out) > 0 && !s.noMore {
+		m.charge(uint64(len(s.out))) // the service reads all of it, every time
+		reply, used, cost, last := m.Service.Answer(s.port, s.out)
 		if used <= 0 || used > len(s.out) {
 			return true // not a whole request yet
 		}
@@ -401,6 +402,10 @@ func (m *Machine) answer(s *socket) bool {
 			return false
 		}
 		s.events |= pollIn
+		if last {
+			s.noMore, s.out = true, nil
+			s.events |= pollHangs
+		}
 		m.wake(kEventSet, 1)
 	}
 	return true

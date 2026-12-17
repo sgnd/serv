@@ -5,6 +5,7 @@
 package wasm
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -36,6 +37,7 @@ type call struct {
 	req      state.Request
 	store    state.Store
 	response []byte
+	result   []byte // the answer of the last SQL statement, or its error
 }
 
 type callKey struct{}
@@ -55,6 +57,8 @@ func New(ctx context.Context) (*Runtime, error) {
 	b.NewFunctionBuilder().WithFunc(hostKVGet).Export("kv_get")
 	b.NewFunctionBuilder().WithFunc(hostKVSet).Export("kv_set")
 	b.NewFunctionBuilder().WithFunc(hostKVDel).Export("kv_del")
+	b.NewFunctionBuilder().WithFunc(hostSQL).Export("sql")
+	b.NewFunctionBuilder().WithFunc(hostSQLResult).Export("sql_result")
 	if _, err := b.Instantiate(ctx); err != nil {
 		return nil, errors.Join(fmt.Errorf("setting up the serv imports: %w", err), rt.Close(ctx))
 	}
@@ -166,4 +170,35 @@ func hostKVDel(ctx context.Context, m api.Module, kptr, klen uint32) {
 	if err := current(ctx).store.Del(string(read(m, kptr, klen))); err != nil {
 		panic(err.Error())
 	}
+}
+
+// hostSQL runs one SQL request of the app: statements that write (write is
+// not 0) or one statement that reads. args is a JSON array, or empty. It
+// returns the length of the answer, which the app then fetches with
+// sql_result; a failure is told as -1 minus the length of its text. What a
+// statement writes is kept only when the call is.
+func hostSQL(ctx context.Context, m api.Module, write, sptr, slen, aptr, alen uint32) int64 {
+	c := current(ctx)
+	sql, ok := c.store.(state.SQLStore)
+	if !ok {
+		c.result = []byte("this app has no SQL service")
+		return -1 - int64(len(c.result))
+	}
+	var err error
+	statement, args := string(read(m, sptr, slen)), bytes.Clone(read(m, aptr, alen))
+	if write != 0 {
+		c.result, err = sql.SQLExec(statement, args)
+	} else {
+		c.result, err = sql.SQLQuery(statement, args)
+	}
+	if err != nil {
+		c.result = []byte(err.Error())
+		return -1 - int64(len(c.result))
+	}
+	return int64(len(c.result))
+}
+
+// hostSQLResult gives the answer, or the error, of the last hostSQL.
+func hostSQLResult(ctx context.Context, m api.Module, ptr, size uint32) int64 {
+	return fill(m, ptr, size, current(ctx).result)
 }

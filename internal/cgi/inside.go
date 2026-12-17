@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sgnd/serv/internal/rv"
 	"github.com/sgnd/serv/internal/state"
 )
 
@@ -30,6 +31,9 @@ const (
 
 	maxInsideHead = 8 << 10
 	maxInsideBody = state.MaxValue - 64 // as the node takes from a client outside
+	// An answer and its head fit what a connection holds, with room for a
+	// second answer the program has not read yet.
+	maxInsideAnswer = rv.MaxIO/2 - 512
 )
 
 // inside is the rv.Service of a program: the SQL service of its app.
@@ -49,71 +53,83 @@ func services(store state.Store, starting bool) *inside {
 func (s *inside) Listens(port uint64) bool { return s != nil && port == InsidePort }
 
 // Answer reads one HTTP request with a body of a known length and answers
-// it. A request it cannot read is answered with an error and takes all
-// that was sent with it.
-func (s *inside) Answer(_ uint64, sent []byte) (answer []byte, used int, cost uint64) {
+// it. A request it cannot read is answered with an error, takes all that
+// was sent with it and ends the connection. Every text it answers with is
+// its own or that of the SQL service: never one that differs between
+// versions of Go.
+func (s *inside) Answer(_ uint64, sent []byte) (answer []byte, used int, cost uint64, last bool) {
+	refuse := func(status int, text string) ([]byte, int, uint64, bool) {
+		return reply(status, text, true), len(sent), 0, true
+	}
 	end := bytes.Index(sent, []byte("\r\n\r\n"))
+	if end > maxInsideHead || end < 0 && len(sent) > maxInsideHead {
+		return refuse(431, "the head of the request is larger than "+strconv.Itoa(maxInsideHead)+" bytes")
+	}
 	if end < 0 {
-		if len(sent) > maxInsideHead {
-			return reply(431, "the head of the request is larger than "+strconv.Itoa(maxInsideHead)+" bytes", true), len(sent), 0
-		}
-		return nil, 0, 0
+		return nil, 0, 0, false
 	}
 	lines := strings.Split(string(sent[:end]), "\r\n")
-	length, known, closes := 0, false, false
+	length, known := 0, false
+	last = strings.HasSuffix(lines[0], " HTTP/1.0") // HTTP/1.0 ends a connection unless it is asked to stay
 	for _, line := range lines[1:] {
-		name, value, _ := strings.Cut(line, ":")
+		name, value, colon := strings.Cut(line, ":")
+		if !colon || name == "" || strings.ContainsAny(name, " \t") {
+			return refuse(400, "a header is a name, a colon and a value")
+		}
 		value = strings.TrimSpace(value)
 		switch strings.ToLower(name) {
 		case "content-length":
 			n, err := strconv.Atoi(value)
-			if err != nil || n < 0 || known {
-				return reply(400, "a request has one Content-Length, a whole number", true), len(sent), 0
+			if err != nil || known || strings.Trim(value, "0123456789") != "" {
+				return refuse(400, "a request has one Content-Length, a whole number")
 			}
 			length, known = n, true
 		case "transfer-encoding":
-			return reply(411, "send the body with a Content-Length", true), len(sent), 0
+			return refuse(411, "send the body with a Content-Length")
 		case "connection":
-			closes = strings.EqualFold(value, "close")
+			last = strings.EqualFold(value, "close") || last && !strings.EqualFold(value, "keep-alive")
 		}
 	}
 	if length > maxInsideBody {
-		return reply(413, "the body is larger than "+strconv.Itoa(maxInsideBody)+" bytes", true), len(sent), 0
+		return refuse(413, "the body is larger than "+strconv.Itoa(maxInsideBody)+" bytes")
 	}
 	used = end + 4 + length
 	if used > len(sent) {
-		return nil, 0, 0
+		return nil, 0, 0, false
 	}
-	body := sent[end+4 : used]
 	var req struct {
 		SQL  string          `json:"sql"`
 		Args json.RawMessage `json:"args"`
 	}
+	write := false
+	switch method, _, _ := strings.Cut(lines[0], " HTTP/1."); method {
+	case "POST /_serv/sql":
+		write = true
+	case "POST /_serv/sql/query":
+	default:
+		return reply(404, "inside an app there is POST /_serv/sql and POST /_serv/sql/query", last), used, 0, last
+	}
+	if write && s.starting {
+		return reply(403, "a program that starts cannot write: it has no request to write for", last), used, 0, last
+	}
+	if json.Unmarshal(sent[end+4:used], &req) != nil || req.SQL == "" {
+		return reply(400, `send JSON like {"sql":"SELECT ...","args":[]}`, last), used, 0, last
+	}
 	var out []byte
 	var err error
-	switch lines[0] {
-	case "POST /_serv/sql HTTP/1.1", "POST /_serv/sql HTTP/1.0":
-		if s.starting {
-			return reply(403, "a program that starts cannot write: it has no request to write for", closes), used, 0
-		}
-		if err = json.Unmarshal(body, &req); err == nil && req.SQL != "" {
-			out, err = s.store.SQLExec(req.SQL, req.Args)
-		}
-	case "POST /_serv/sql/query HTTP/1.1", "POST /_serv/sql/query HTTP/1.0":
-		if err = json.Unmarshal(body, &req); err == nil && req.SQL != "" {
-			out, err = s.store.SQLQuery(req.SQL, req.Args)
-		}
-	default:
-		return reply(404, "inside an app there is POST /_serv/sql and POST /_serv/sql/query", closes), used, 0
+	if write {
+		out, err = s.store.SQLExec(req.SQL, req.Args)
+	} else {
+		out, err = s.store.SQLQuery(req.SQL, req.Args)
 	}
 	cost = sqlSteps + uint64(s.store.SQLSize())/sqlImageStep
 	switch {
 	case err != nil:
-		return reply(400, err.Error(), closes), used, cost
-	case req.SQL == "":
-		return reply(400, `send JSON like {"sql":"SELECT ...","args":[]}`, closes), used, cost
+		return reply(400, err.Error(), last), used, cost, last
+	case len(out) > maxInsideAnswer:
+		return reply(413, "the answer is larger than "+strconv.Itoa(maxInsideAnswer)+" bytes: ask for fewer rows", last), used, cost, last
 	}
-	return respond(200, "application/json", out, closes), used, cost
+	return respond(200, "application/json", out, last), used, cost, last
 }
 
 func reply(status int, text string, closes bool) []byte {
