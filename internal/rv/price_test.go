@@ -8,7 +8,7 @@ import (
 
 // BenchmarkPrice tells what a step of each kind of work takes, in ns/step.
 // No kind may take much longer than plain instructions do: the limit of
-// steps of a request is also its limit of time.
+// steps of a request is also its limit of time. Run it before a release.
 //
 //	go test -run xxx -bench Price ./internal/rv
 func BenchmarkPrice(b *testing.B) {
