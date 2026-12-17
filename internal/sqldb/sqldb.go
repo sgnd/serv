@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/ncruces/go-sqlite3"
@@ -57,6 +58,7 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 		return nil, nil, err
 	}
 	unlock(true)
+	own(db)
 	err = db.Exec("BEGIN")
 	unlock(false)
 	if err != nil {
@@ -64,6 +66,7 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 	}
 	statements := 0
 	for rest := sql; strings.TrimSpace(rest) != ""; {
+		own(db)
 		stmt, tail, err := db.Prepare(rest)
 		if err != nil {
 			return nil, nil, err
@@ -76,7 +79,7 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 			return nil, nil, errors.Join(errors.New("with arguments, give one statement"), stmt.Close())
 		}
 		err = bind(stmt, values)
-		for err == nil && stmt.Step() {
+		for err == nil && step(db, stmt) {
 		}
 		if err = errors.Join(err, stmt.Err(), stmt.Close()); err != nil {
 			return nil, nil, err
@@ -87,12 +90,15 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 		return nil, nil, err
 	}
 	unlock(true)
+	own(db)
 	err = db.Exec("COMMIT")
 	unlock(false)
 	if err != nil {
 		return nil, nil, err
 	}
+	limit := db.SetInterrupt(context.Background()) // saving is not work of the statement
 	newImage, err = serdes.Serialize(db, "main")
+	db.SetInterrupt(limit)
 	if err != nil {
 		return nil, nil, fmt.Errorf("saving the database: %w", err)
 	}
@@ -114,6 +120,7 @@ func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer [
 	if err != nil {
 		return nil, err
 	}
+	own(db)
 	stmt, tail, err := db.Prepare(sql)
 	if err != nil {
 		return nil, err
@@ -140,7 +147,7 @@ func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer [
 	}
 	rows := [][]any{}
 	size := 0
-	for stmt.Step() {
+	for step(db, stmt) {
 		row := make([]any, len(columns))
 		for i := range row {
 			switch stmt.ColumnType(i) {
@@ -148,7 +155,11 @@ func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer [
 				row[i] = stmt.ColumnInt64(i)
 				size += 8
 			case sqlite3.FLOAT:
-				row[i] = stmt.ColumnFloat(i)
+				f := stmt.ColumnFloat(i)
+				if math.IsInf(f, 0) || math.IsNaN(f) {
+					return nil, errors.New("a number of the answer is not finite: JSON cannot hold it")
+				}
+				row[i] = f
 				size += 8
 			case sqlite3.TEXT:
 				s := stmt.ColumnText(i)
@@ -179,6 +190,7 @@ func (Engine) Columns(image []byte, now uint64, sql string) (columns []string, r
 		return nil, false, err
 	}
 	defer func() { err = told(errors.Join(err, shut(db))) }()
+	own(db)
 	stmt, tail, err := db.Prepare(sql)
 	if err != nil {
 		return nil, false, err
@@ -209,15 +221,33 @@ var ErrWork = errors.New("the statement needs more than 10 million steps of the 
 // steps whether to go on; it counts the questions and says no after left.
 type budget struct {
 	context.Context
-	left int
+	left  int
+	spent bool
 }
 
 func (b *budget) Err() error {
-	if b.left <= 0 {
+	if b.spent || b.left <= 0 {
+		b.spent = true
 		return ErrWork
 	}
 	b.left--
 	return nil
+}
+
+// own is called before a call of this package into SQLite. The binding
+// asks the budget once at the start of such a call too; that question is
+// not work of the statement, so it is given back. A spent budget stays
+// spent.
+func own(db *sqlite3.Conn) {
+	if b, ok := db.GetInterrupt().(*budget); ok && !b.spent {
+		b.left++
+	}
+}
+
+// step is stmt.Step, whose own question to the budget does not count.
+func step(db *sqlite3.Conn, stmt *sqlite3.Stmt) bool {
+	own(db)
+	return stmt.Step()
 }
 
 // shut closes a connection, also one whose budget is spent.
@@ -284,7 +314,7 @@ func decodeArgs(raw []byte) ([]any, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber() // keep integers exact
 	var values []any
-	if err := dec.Decode(&values); err != nil {
+	if err := dec.Decode(&values); err != nil || dec.More() {
 		return nil, errors.New("arguments must be a JSON array") // a text of our own: that of the decoder differs between Go versions
 	}
 	return values, nil

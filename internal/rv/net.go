@@ -395,12 +395,15 @@ func (m *Machine) answer(s *socket) bool {
 		}
 		s.out = s.out[used:]
 		m.Cycles += cost
-		s.in = append(s.in[min(s.pos, uint64(len(s.in))):], reply...)
+		s.in = s.in[min(s.pos, uint64(len(s.in))):]
 		s.pos = 0
-		if len(s.in) > MaxIO {
-			s.in = nil
+		if len(s.in)+len(reply) > MaxIO { // the program does not read: the connection ends after what it has
+			s.noMore, s.out = true, nil
+			s.events |= pollIn | pollHangs
+			m.wake(kEventSet, 1)
 			return false
 		}
+		s.in = append(s.in, reply...)
 		s.events |= pollIn
 		if last {
 			s.noMore, s.out = true, nil

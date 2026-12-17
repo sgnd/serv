@@ -48,7 +48,7 @@ func main() {
 			http.Error(w, "send the note as the body, at most 4 KiB", http.StatusBadRequest)
 			return
 		}
-		// Two statements of one request: they are kept together, when the request is answered.
+		// Two statements of one request: what they wrote is kept when the request is answered.
 		if _, err := sql("/_serv/sql", "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL)"); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

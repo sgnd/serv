@@ -22,7 +22,7 @@ func handle(r serv.Request) serv.Response {
 		if len(r.Body) == 0 || len(r.Body) > 4<<10 {
 			return serv.Text(400, "a note is 1 byte to 4 KiB\n")
 		}
-		// Two statements of one request: they are kept together, or not at all.
+		// Two statements of one request: what they wrote is kept when the request is answered.
 		if _, err := serv.Exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL)"); err != nil {
 			return serv.Text(500, err.Error()+"\n")
 		}

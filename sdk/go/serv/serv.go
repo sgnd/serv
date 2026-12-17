@@ -166,6 +166,11 @@ func Del(key string) {
 // args for its parameters ("?"), or several without. It answers JSON:
 // {"changes":n,"last_insert_rowid":id}. What it writes takes effect when
 // the call ends without a failure.
+//
+// An argument is nil, a bool, a string, a whole number or a float; they go
+// as JSON. A float with a whole value arrives as a whole number, a number
+// above the largest int64 as a float, and bytes as text in base64: for
+// exact bytes, encode them yourself and say so in the statement.
 func Exec(statement string, args ...any) ([]byte, error) { return sql(1, statement, args) }
 
 // Query runs one SQL statement that reads and answers JSON:

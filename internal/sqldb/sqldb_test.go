@@ -111,6 +111,19 @@ func TestAStatementHasALimitOfWork(t *testing.T) {
 	if _, _, err := (Engine{}).Exec(image, 0, "INSERT INTO t "+strings.TrimSuffix(endless, " SELECT count(*) FROM c")+" SELECT x FROM c", nil); !errors.Is(err, ErrWork) {
 		t.Errorf("a write without an end: %v", err)
 	}
+	// Rows of an answer and statements of a script are not work by themselves.
+	if out, err := (Engine{}).Query(image, 0, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 20000) SELECT x FROM c", nil); err != nil || !strings.HasSuffix(string(out), "[20000]]}") {
+		t.Errorf("an answer of 20,000 rows: %.40s, %v", out, err)
+	}
+	if _, _, err := (Engine{}).Exec(image, 0, strings.Repeat("SELECT 1;", 4000), nil); err != nil {
+		t.Errorf("a script of 4,000 statements: %v", err)
+	}
+	if _, err := (Engine{}).Query(nil, 0, "SELECT 1e999", nil); err == nil || strings.Contains(err.Error(), "json:") {
+		t.Errorf("a number that is not finite: %v", err)
+	}
+	if _, err := (Engine{}).Query(nil, 0, "SELECT ?", []byte("[1] junk")); err == nil {
+		t.Error("arguments with something after them were taken")
+	}
 	// Work below the limit is done.
 	if out, err := (Engine{}).Query(image, 0, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 100000) SELECT count(*) FROM c", nil); err != nil || !strings.Contains(string(out), "[[100000]]") {
 		t.Errorf("a query with an end: %s, %v", out, err)

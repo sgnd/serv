@@ -69,8 +69,11 @@ func (s *inside) Answer(_ uint64, sent []byte) (answer []byte, used int, cost ui
 		return nil, 0, 0, false
 	}
 	lines := strings.Split(string(sent[:end]), "\r\n")
-	length, known := 0, false
-	last = strings.HasSuffix(lines[0], " HTTP/1.0") // HTTP/1.0 ends a connection unless it is asked to stay
+	length, known, closes, stays := 0, false, false, false
+	old := strings.HasSuffix(lines[0], " HTTP/1.0")
+	if !old && !strings.HasSuffix(lines[0], " HTTP/1.1") {
+		return refuse(400, "a request is HTTP/1.1 or HTTP/1.0")
+	}
 	for _, line := range lines[1:] {
 		name, value, colon := strings.Cut(line, ":")
 		if !colon || name == "" || strings.ContainsAny(name, " \t") {
@@ -79,17 +82,25 @@ func (s *inside) Answer(_ uint64, sent []byte) (answer []byte, used int, cost ui
 		value = strings.TrimSpace(value)
 		switch strings.ToLower(name) {
 		case "content-length":
-			n, err := strconv.Atoi(value)
+			n, err := strconv.ParseUint(value, 10, 31) // the same on a node of any word size
 			if err != nil || known || strings.Trim(value, "0123456789") != "" {
 				return refuse(400, "a request has one Content-Length, a whole number")
 			}
-			length, known = n, true
+			length, known = int(n), true
 		case "transfer-encoding":
 			return refuse(411, "send the body with a Content-Length")
 		case "connection":
-			last = strings.EqualFold(value, "close") || last && !strings.EqualFold(value, "keep-alive")
+			for token := range strings.SplitSeq(value, ",") {
+				switch strings.ToLower(strings.TrimSpace(token)) {
+				case "close":
+					closes = true
+				case "keep-alive":
+					stays = true
+				}
+			}
 		}
 	}
+	last = closes || old && !stays // HTTP/1.0 ends a connection unless it is asked to stay
 	if length > maxInsideBody {
 		return refuse(413, "the body is larger than "+strconv.Itoa(maxInsideBody)+" bytes")
 	}
@@ -102,7 +113,7 @@ func (s *inside) Answer(_ uint64, sent []byte) (answer []byte, used int, cost ui
 		Args json.RawMessage `json:"args"`
 	}
 	write := false
-	switch method, _, _ := strings.Cut(lines[0], " HTTP/1."); method {
+	switch lines[0][:len(lines[0])-len(" HTTP/1.1")] {
 	case "POST /_serv/sql":
 		write = true
 	case "POST /_serv/sql/query":

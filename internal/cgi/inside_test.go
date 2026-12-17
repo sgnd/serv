@@ -137,6 +137,8 @@ func TestTheServiceInsideReadsRequests(t *testing.T) {
 		"a length below zero":      {"POST /_serv/sql HTTP/1.1\r\nContent-Length: -1\r\n\r\n", "HTTP/1.1 400 "},
 		"a body that is large":     {"POST /_serv/sql HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n", "HTTP/1.1 413 "},
 		"a space before the colon": {"POST /_serv/sql HTTP/1.1\r\nContent-Length : 2\r\n\r\n{}", "HTTP/1.1 400 "},
+		"another version of HTTP":  {"POST /_serv/sql HTTP/1.9\r\n\r\n", "HTTP/1.1 400 "},
+		"a length above an int32":  {"POST /_serv/sql HTTP/1.1\r\nContent-Length: 3000000000\r\n\r\n", "HTTP/1.1 400 "},
 		"a line without a colon":   {"POST /_serv/sql HTTP/1.1\r\nnonsense\r\n\r\n", "HTTP/1.1 400 "},
 		"a length with a sign":     {"POST /_serv/sql HTTP/1.1\r\nContent-Length: +2\r\n\r\n{}", "HTTP/1.1 400 "},
 		"a head that is large":     {"POST /_serv/sql HTTP/1.1\r\nX: " + strings.Repeat("x", maxInsideHead) + "\r\nContent-Length: 9\r\n\r\n", "HTTP/1.1 431 "},
@@ -149,10 +151,12 @@ func TestTheServiceInsideReadsRequests(t *testing.T) {
 	}
 	// The service ends the connection when the client asks, and for HTTP/1.0.
 	for request, want := range map[string]bool{
-		post("/_serv/sql/query", `{"sql":"SELECT 1"}`):                                                                               false,
-		strings.Replace(post("/_serv/sql/query", `{"sql":"SELECT 1"}`), "Host:", "Connection: close\r\nHost:", 1):                    true,
-		strings.Replace(post("/_serv/sql/query", `{"sql":"SELECT 1"}`), "HTTP/1.1", "HTTP/1.0", 1):                                   true,
-		strings.Replace(post("/_serv/sql/query", `{"sql":"SELECT 1"}`), "HTTP/1.1\r\n", "HTTP/1.0\r\nConnection: keep-alive\r\n", 1): false,
+		post("/_serv/sql/query", `{"sql":"SELECT 1"}`):                                                                                      false,
+		strings.Replace(post("/_serv/sql/query", `{"sql":"SELECT 1"}`), "Host:", "Connection: close\r\nHost:", 1):                           true,
+		strings.Replace(post("/_serv/sql/query", `{"sql":"SELECT 1"}`), "Host:", "Connection: TE, Close\r\nHost:", 1):                       true,
+		strings.Replace(post("/_serv/sql/query", `{"sql":"SELECT 1"}`), "Host:", "Connection: close\r\nConnection: keep-alive\r\nHost:", 1): true,
+		strings.Replace(post("/_serv/sql/query", `{"sql":"SELECT 1"}`), "HTTP/1.1", "HTTP/1.0", 1):                                          true,
+		strings.Replace(post("/_serv/sql/query", `{"sql":"SELECT 1"}`), "HTTP/1.1\r\n", "HTTP/1.0\r\nConnection: keep-alive\r\n", 1):        false,
 	} {
 		answer, _, _, last := s.Answer(InsidePort, []byte(request))
 		if last != want || strings.Contains(string(answer), "Connection: close") != want || !strings.HasPrefix(string(answer), "HTTP/1.1 200 ") {
