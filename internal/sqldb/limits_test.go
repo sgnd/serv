@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	sqlite3_wasm "github.com/ncruces/go-sqlite3-wasm/v6"
 	"time"
 )
 
@@ -121,5 +123,44 @@ func TestWorkOfADatabaseThatIsTooLarge(t *testing.T) {
 	_, _, work, err := Engine{}.Exec(nil, 1, "CREATE TABLE x(v);"+strings.Repeat("INSERT INTO x VALUES(zeroblob(15900000));", 5), nil)
 	if err == nil || work == 0 || work > MaxWork {
 		t.Errorf("%d, %v", work, err)
+	}
+}
+
+// The work of a statement is one number, also where it looks for functions
+// that are not there.
+func TestWorkIsTheSameEveryTime(t *testing.T) {
+	var sum strings.Builder
+	for name := range denied {
+		for range 900 / len(denied) {
+			sum.WriteString("+\"" + name + "\"(x)")
+		}
+	}
+	image, _, _, err := Engine{}.Exec(nil, 1, "CREATE TABLE a (x)", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if image, _, _, err = (Engine{}).Exec(image, 1, "ALTER TABLE a ADD COLUMN y AS (0"+sum.String()+")", nil); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[int64]bool{}
+	for range 50 {
+		db, _, err := open(image, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("DELETE FROM a"); err != nil {
+			t.Fatal(err)
+		}
+		left, _, err := db.Status(sqlite3_wasm.OpWork, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts[int64(left)] = true
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(counts) != 1 {
+		t.Errorf("%d different counts", len(counts))
 	}
 }
