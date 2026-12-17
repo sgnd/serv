@@ -33,22 +33,44 @@ const ProgramName = "app"
 // is started, when it is not simply "app": see Start.
 const StartName = ".serv/start"
 
-// Start is how the program of a package is started: what a container image
-// says about itself.
+// Start is how a program of a package is started: what a container image
+// says about itself. A package of several containers has one for each.
 type Start struct {
-	Args   []string // the program, found in PATH when it has no "/", and its arguments
-	Env    []string // "NAME=value"
-	Folder string   // where it is started
+	Container string   // its name, and the folder its files are in; empty: the package is one container
+	After     []string // the containers that have to end well before it starts
+	Front     int      // of the first: the port requests from outside go to; 0: where it listens
+	Args      []string // the program, found in PATH when it has no "/", and its arguments
+	Env       []string // "NAME=value"
+	Folder    string   // where it is started
 }
 
 // maxStart is the most bytes of the file of a Start.
 const maxStart = 64 << 10
 
-// Bytes is s as the file StartName: a line for each thing, with a line end
-// inside one written as \n and a backslash as \\.
-func (s Start) Bytes() []byte {
-	escape := strings.NewReplacer("\\", "\\\\", "\n", "\\n")
+const maxContainerName = 64
+
+// StartFile is the file StartName for these containers: a line for each
+// thing, with a line end inside one written as \n and a backslash as \\.
+// Requests from outside go to the first.
+func StartFile(all ...Start) []byte {
 	var out bytes.Buffer
+	for _, s := range all {
+		s.write(&out)
+	}
+	return out.Bytes()
+}
+
+func (s Start) write(out *bytes.Buffer) {
+	escape := strings.NewReplacer("\\", "\\\\", "\n", "\\n")
+	if s.Container != "" {
+		out.WriteString("container " + escape.Replace(s.Container) + "\n")
+	}
+	for _, name := range s.After {
+		out.WriteString("after " + escape.Replace(name) + "\n")
+	}
+	if s.Front != 0 {
+		out.WriteString("front " + strconv.Itoa(s.Front) + "\n")
+	}
 	for _, a := range s.Args {
 		out.WriteString("arg " + escape.Replace(a) + "\n")
 	}
@@ -56,19 +78,37 @@ func (s Start) Bytes() []byte {
 		out.WriteString("env " + escape.Replace(e) + "\n")
 	}
 	out.WriteString("folder " + escape.Replace(s.Folder) + "\n")
-	return out.Bytes()
 }
 
-// readStart reads what Bytes wrote.
-func readStart(text []byte) (Start, error) {
+// readStart reads what StartFile wrote.
+func readStart(text []byte) ([]Start, error) {
+	var all []Start
 	s := Start{}
 	if len(text) > maxStart || bytes.IndexByte(text, 0) >= 0 {
-		return s, fmt.Errorf("the file %q is longer than %d bytes or holds a zero byte", StartName, maxStart)
+		return nil, fmt.Errorf("the file %q is longer than %d bytes or holds a zero byte", StartName, maxStart)
 	}
 	for line := range strings.SplitSeq(strings.TrimSuffix(string(text), "\n"), "\n") {
 		kind, value, _ := strings.Cut(line, " ")
 		value = strings.NewReplacer("\\\\", "\\", "\\n", "\n").Replace(value)
 		switch kind {
+		case "container":
+			if value == "" || len(value) > maxContainerName || strings.ContainsAny(value, "/\x00") || strings.HasPrefix(value, ".") {
+				return nil, fmt.Errorf("the file %q gives a container the name %q, which is empty, too long, begins with a point or has a \"/\"", StartName, value)
+			}
+			if s.Container != "" {
+				all = append(all, s)
+			} else if len(s.Args)+len(s.Env)+len(s.Folder)+len(s.After)+s.Front > 0 {
+				return nil, fmt.Errorf("the file %q has lines before its first container", StartName)
+			}
+			s = Start{Container: value}
+		case "after":
+			s.After = append(s.After, value)
+		case "front":
+			port, err := strconv.ParseUint(value, 10, 16)
+			if err != nil || port == 0 || len(all) > 0 {
+				return nil, fmt.Errorf("the file %q has the line %q: it stands with the first container and names a port", StartName, line)
+			}
+			s.Front = int(port)
 		case "arg":
 			s.Args = append(s.Args, value)
 		case "env":
@@ -76,13 +116,24 @@ func readStart(text []byte) (Start, error) {
 		case "folder":
 			s.Folder = value
 		default:
-			return s, fmt.Errorf("the file %q has the line %q, which is no arg, env or folder", StartName, line)
+			return nil, fmt.Errorf("the file %q has the line %q, which says nothing that is known", StartName, line)
 		}
 	}
-	if len(s.Args) == 0 || s.Args[0] == "" {
-		return s, fmt.Errorf("the file %q names no program", StartName)
+	all = append(all, s)
+	if len(all) > rv.MaxContainers {
+		return nil, fmt.Errorf("the package has %d containers; the most is %d", len(all), rv.MaxContainers)
 	}
-	return s, nil
+	names := map[string]bool{}
+	for _, s := range all {
+		if len(s.Args) == 0 || s.Args[0] == "" {
+			return nil, fmt.Errorf("the file %q names no program", StartName)
+		}
+		if names[s.Container] {
+			return nil, fmt.Errorf("the file %q has two containers %q", StartName, s.Container)
+		}
+		names[s.Container] = true
+	}
+	return all, nil
 }
 
 const (
@@ -99,13 +150,19 @@ const (
 
 // pack is a package as a run sees it.
 type pack struct {
-	program []byte
-	args    []string            // how it is started: its name, and its arguments
-	env     []string            // what the package says is in its environment
-	folder  string              // and where it is started: a clean name
+	runs    []run               // the programs it starts, the first for the requests from outside
 	files   map[string][]byte   // by clean name
 	links   map[string]string   // a name, and the clean name it stands for
 	folders map[string][]string // a folder ("" is the top) and its entries in order, a folder with "/" at its end
+}
+
+// run is a program of a package, ready to be started.
+type run struct {
+	Start
+	program []byte
+	args    []string // its name, and its arguments
+	folder  string   // where it is started: a clean name, below that of its container
+	after   []int    // Start.After, as places in the list from 1
 }
 
 var gzipMagic = []byte("\x1f\x8b\x08")
@@ -223,7 +280,7 @@ func unpack(code []byte) (*pack, error) {
 		}
 	}
 	if !isTar(code) {
-		return &pack{program: code, args: []string{ProgramName}}, nil
+		return &pack{runs: []run{{program: code, args: []string{ProgramName}}}}, nil
 	}
 	p := &pack{files: map[string][]byte{}, links: map[string]string{}}
 	folders := map[string]bool{}
@@ -387,51 +444,77 @@ func unpack(code []byte) (*pack, error) {
 	return p, nil
 }
 
-// start finds the program of a package, its arguments, its environment and
-// its folder. looked is what following the links of the package took so far.
+// start finds the programs of a package. looked is what following the links
+// of the package took so far.
 func (p *pack) start(looked int) error {
-	read := func(name string) ([]byte, bool) {
-		if looked > maxLooked {
-			return nil, false
-		}
-		name, work := p.follow(strings.TrimPrefix(path.Clean("/"+name), "/"))
-		looked += work
-		data, ok := p.files[name]
-		return data, ok
-	}
-	s, name := Start{Args: []string{ProgramName}}, "/"+ProgramName
-	if text, ok := p.files[StartName]; ok {
+	all := []Start{{Args: []string{"/" + ProgramName}}}
+	text, told := p.files[StartName]
+	if told {
 		var err error
-		if s, err = readStart(text); err != nil {
+		if all, err = readStart(text); err != nil {
 			return err
 		}
-		p.env = s.Env
-		p.folder, _ = p.follow(strings.TrimPrefix(path.Clean("/"+s.Folder), "/"))
-		if _, ok := p.folders[p.folder]; !ok {
+	}
+	for _, s := range all {
+		r := run{Start: s}
+		for _, name := range s.After {
+			i := slices.IndexFunc(all, func(o Start) bool { return o.Container == name })
+			if i < 0 || name == s.Container {
+				return fmt.Errorf("the container %q waits for %q, which is no other container of the package", s.Container, name)
+			}
+			r.after = append(r.after, i+1)
+		}
+		root := ""
+		if s.Container != "" {
+			root = s.Container + "/"
+		}
+		find := func(name string) string {
+			name, work := p.follow(strings.TrimSuffix(root+strings.TrimPrefix(path.Clean("/"+name), "/"), "/"))
+			looked += work
+			return name
+		}
+		read := func(name string) ([]byte, bool) {
+			if looked > maxLooked {
+				return nil, false
+			}
+			data, ok := p.files[find(name)]
+			return data, ok
+		}
+		r.folder = find(s.Folder)
+		if _, ok := p.folders[r.folder]; !ok && told {
 			return fmt.Errorf("the package is started in the folder %q, which it does not have", s.Folder)
 		}
-		if name = s.Args[0]; !strings.Contains(name, "/") {
-			name = p.search(read, name)
+		r.folder = strings.TrimPrefix(strings.TrimPrefix(r.folder, strings.TrimSuffix(root, "/")), "/")
+		name := s.Args[0]
+		if !strings.Contains(name, "/") {
+			name = s.search(read, name)
 		} else if !strings.HasPrefix(name, "/") {
-			name = "/" + p.folder + "/" + name
+			name = "/" + r.folder + "/" + name
 		}
-	}
-	var err error
-	p.program, p.args, err = rv.FindProgram(read, name, s.Args)
-	if err != nil || !bytes.HasPrefix(p.program, []byte("\x7fELF")) {
-		why := ""
-		if err != nil {
-			why = " (" + err.Error() + ")"
+		if !told {
+			s.Args = []string{ProgramName}
 		}
-		return fmt.Errorf("the package has no program to start%s: it is the file %q at its top, or what the file %q names; an ELF file, or a text that begins with \"#!\" and the name of one in the package", why, ProgramName, StartName)
+		var err error
+		r.program, r.args, err = rv.FindProgram(read, name, s.Args)
+		if err != nil || !bytes.HasPrefix(r.program, []byte("\x7fELF")) {
+			why := ""
+			if err != nil {
+				why = " (" + err.Error() + ")"
+			}
+			if s.Container != "" {
+				return fmt.Errorf("the container %q has no program to start%s: it must be an ELF file, or a text that begins with \"#!\" and the name of one", s.Container, why)
+			}
+			return fmt.Errorf("the package has no program to start%s: it is the file %q at its top, or what the file %q names; an ELF file, or a text that begins with \"#!\" and the name of one in the package", why, ProgramName, StartName)
+		}
+		p.runs = append(p.runs, r)
 	}
 	return nil
 }
 
 // search looks for a program in the folders PATH names.
-func (p *pack) search(read func(string) ([]byte, bool), name string) string {
+func (s Start) search(read func(string) ([]byte, bool), name string) string {
 	folders := "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-	for _, e := range p.env {
+	for _, e := range s.Env {
 		if value, ok := strings.CutPrefix(e, "PATH="); ok {
 			folders = value
 			break
@@ -449,24 +532,26 @@ func (p *pack) search(read func(string) ([]byte, bool), name string) string {
 
 // environment is what serv tells the program and what the package says. A
 // program takes the first of two with one name, so of each name only one is
-// told: first what serv says about a request.
-func (p *pack) environment(serv []string) []string {
+// told: first what serv says about a request. One of several containers is
+// told nothing about where the database is: who wrote them down did that.
+func (s Start) environment(serv []string) []string {
 	out := serv
 	names := map[string]bool{}
 	for _, e := range serv {
 		name, _, _ := strings.Cut(e, "=")
 		names[name] = true
 	}
-	for _, e := range p.env {
-		if name, _, ok := strings.Cut(e, "="); ok && name != "" && !names[name] {
-			names[name] = true
-			out = append(out, e)
+	add := func(all ...string) {
+		for _, e := range all {
+			if name, _, ok := strings.Cut(e, "="); ok && name != "" && !names[name] {
+				names[name] = true
+				out = append(out, e)
+			}
 		}
 	}
-	for _, e := range []string{"DATABASE_URL=" + databaseURL, "REDIS_URL=" + redisURL} {
-		if name, _, _ := strings.Cut(e, "="); !names[name] {
-			out = append(out, e)
-		}
+	add(s.Env...)
+	if s.Container == "" {
+		add("DATABASE_URL="+databaseURL, "REDIS_URL="+redisURL)
 	}
 	return out
 }

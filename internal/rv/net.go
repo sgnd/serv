@@ -112,6 +112,8 @@ type socket struct {
 	waits   bool      // a call that finds nothing waits for it, as sockets do unless told not to
 	port    uint64    // its own, 0 when it has none yet
 	peer    uint64    // the one it is connected to
+	place   uint64    // of the container it was made in
+	from    uint64    // of the container at the other end
 	shares  bool      // others may listen on the same port
 	queue   []*socket // of a listener: the connections nobody has accepted yet
 	talk    Talk      // of a dialed socket: what is remembered at the other side; or nil
@@ -153,8 +155,8 @@ func (m *Machine) Deliver(request []byte, wall uint64) bool {
 	// What the program said until now is told to nobody: it begins anew.
 	m.response, m.output, m.errors, m.kept = nil, nil, nil, 0
 	_, socks := m.objects()
-	listen := listeners(socks)
-	m.arriving = &socket{kind: sockConnection, in: slices.Clone(request), port: m.front(listen), peer: 1}
+	listen := m.listeners(socks)
+	m.arriving = &socket{kind: sockConnection, in: slices.Clone(request), port: m.front(listen), peer: 1, place: m.first().place}
 	for _, s := range listen {
 		if s.port == m.arriving.port {
 			s.news++
@@ -198,7 +200,7 @@ func (m *Machine) KeepFiles() { m.flushAll() }
 func (m *Machine) rest(alarm bool) bool {
 	open := (*socket)(nil)
 	_, socks := m.walk()
-	front := m.front(listeners(socks))
+	front := m.front(m.listeners(socks))
 	listening := front != 0 && (m.Front == 0 || front == m.Front || !alarm)
 	for _, s := range socks {
 		if s == m.arriving {
@@ -209,8 +211,8 @@ func (m *Machine) rest(alarm bool) bool {
 		}
 	}
 	switch {
-	case listening && open == nil && m.arriving == nil:
-		m.Halt = Waiting
+	case listening && open == nil && m.arriving == nil && !(alarm && m.settling(socks)):
+		m.Halt, m.settle = Waiting, 0
 		return true
 	case open != nil && !open.noMore:
 		// The program sleeps with a connection open: it waits for more of
@@ -223,8 +225,29 @@ func (m *Machine) rest(alarm bool) bool {
 	return false
 }
 
-// address writes the address every socket has: 127.0.0.1 and a port.
-func (m *Machine) address(addr, lenAddr, port uint64) {
+// addressOf is the address of a container for the program whose turn it is,
+// as its four bytes.
+func (m *Machine) addressOf(place uint64) uint64 {
+	if place == 0 || place == m.self().place {
+		return 127 | 1<<24
+	}
+	return 127 | 1<<16 | place<<24
+}
+
+// placeOf is the container at an address; ok is false when it is the
+// address of another computer.
+func (m *Machine) placeOf(address uint64) (place uint64, ok bool) {
+	switch {
+	case address == 127|1<<24 || address == 0: // 0.0.0.0 leads here too
+		return m.self().place, true
+	case address&0xffffff == 127|1<<16:
+		return address >> 24, true
+	}
+	return 0, false
+}
+
+// address writes the address of a socket: that of a container, and a port.
+func (m *Machine) address(addr, lenAddr, port, place uint64) {
 	if addr == 0 || !inMemory(addr, 16) || !inMemory(lenAddr, 4) {
 		return
 	}
@@ -232,7 +255,7 @@ func (m *Machine) address(addr, lenAddr, port uint64) {
 		m.write(lenAddr, 4, 16)
 		return
 	}
-	m.write(addr, 8, 2|(port>>8)<<16|(port&0xff)<<24|127<<32|1<<56) // family 2, port, 127.0.0.1
+	m.write(addr, 8, 2|(port>>8)<<16|(port&0xff)<<24|m.addressOf(place)<<32) // family 2, port, address
 	m.write(addr+8, 8, 0)
 	m.write(lenAddr, 4, 16)
 }
@@ -250,7 +273,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 		case a0 != inet || a1&0xf != stream:
 			return failed(eAFNOSUPPORT), true
 		}
-		return m.addSocket(&socket{waits: a1&nonBlocking == 0}, a1), true
+		return m.addSocket(&socket{waits: a1&nonBlocking == 0, place: m.self().place}, a1), true
 	case 20: // epoll_create1
 		return m.addSocket(&socket{kind: sockPoller}, a0), true
 	case 19: // eventfd2(number, flags)
@@ -340,24 +363,25 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 		}
 		s.kind = sockListening
 	case 203: // connect(socket, address, length): to a port of this computer, or nowhere
-		const inet, local = 2, 127 | 1<<24 // 127.0.0.1 as its four bytes; 0.0.0.0 leads here too
+		const inet = 2
 		where, _ := m.read(a1, 8)
 		port := where>>16&0xff<<8 | where>>24&0xff
+		place, here := m.placeOf(where >> 32)
 		switch {
 		case s.kind != sockPlain && s.kind != sockDatagram:
 			ret = failed(eISCONN)
 		case a2 < 16 || !inMemory(a1, 16):
 			ret = failed(eINVAL)
-		case where&0xffff != inet || where>>32 != local && where>>32 != 0:
+		case where&0xffff != inet || !here:
 			ret = failed(eNETUNREACH)
 		case s.kind == sockDatagram: // any port: what is sent tells whether anybody is there
 			s.peer = port
 		default:
 			var found bool
-			if ret, found = m.connect(s, port); found {
+			if ret, found = m.connect(s, place, port); found {
 				break
 			}
-			if m.Service == nil || !m.Service.Listens(port) {
+			if place != m.self().place || m.Service == nil || !m.Service.Listens(port) {
 				ret = failed(eCONNREFUSED)
 				break
 			}
@@ -365,9 +389,9 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			m.happened(s)
 		}
 	case 204: // getsockname
-		m.address(a1, a2, s.port)
+		m.address(a1, a2, s.port, s.place)
 	case 205: // getpeername
-		m.address(a1, a2, s.peer)
+		m.address(a1, a2, s.peer, s.from)
 	case 210: // shutdown(socket, how)
 		if (a1 == 1 || a1 == 2) && s.kind == sockPair && s.other != nil {
 			s.other.noMore = true // it reads what is there, and then the end
@@ -399,7 +423,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			m.waitsAgain(s, c)
 			return ret, true
 		}
-		m.address(a1, a2, c.peer)
+		m.address(a1, a2, c.peer, c.from)
 	case 63, 207: // read, recvfrom(socket, buffer, length, ...)
 		left := uint64(len(s.in)) - min(s.pos, uint64(len(s.in)))
 		switch {
@@ -520,7 +544,7 @@ func (m *Machine) answer(s *socket) bool {
 func (m *Machine) ready(s *socket) uint64 {
 	switch s.kind {
 	case sockListening:
-		return b2u(len(s.queue) > 0 || m.arriving != nil && m.arriving.port == s.port) * pollIn
+		return b2u(len(s.queue) > 0 || m.arriving != nil && m.arriving.port == s.port && s.place == m.first().place) * pollIn
 	case sockConnection, sockDialed:
 		switch {
 		case s.noMore:
@@ -880,7 +904,7 @@ func (m *Machine) hashSockets(state []byte, socks []*socket) []byte {
 	}
 	state = binary.BigEndian.AppendUint64(state, uint64(len(socks)))
 	for _, s := range socks {
-		for _, v := range []uint64{s.kind, s.news, s.pos, b2u(s.noMore), b2u(s.waits), b2u(s.watched), s.port, s.peer, b2u(s.shares), place(s.other), uint64(len(s.watch)), uint64(len(s.queue))} {
+		for _, v := range []uint64{s.kind, s.news, s.pos, b2u(s.noMore), b2u(s.waits), b2u(s.watched), s.port, s.peer, s.place, s.from, b2u(s.shares), place(s.other), uint64(len(s.watch)), uint64(len(s.queue))} {
 			state = binary.BigEndian.AppendUint64(state, v)
 		}
 		for _, c := range s.queue {

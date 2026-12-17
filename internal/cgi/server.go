@@ -56,7 +56,7 @@ func (r *Runner) start(hash [32]byte, code []byte, now uint64, store state.Store
 	}
 	m.SetTime(now)
 	m.Room = r.pages()
-	m.RunUntil(StartLimit)
+	m.RunUntil(r.pack.startLimit())
 	m.KeepFiles()
 	if m.Halt == rv.Waiting && m.FilesLost == 0 && used(m) <= r.pages() {
 		m.Files, m.Service = nil, nil

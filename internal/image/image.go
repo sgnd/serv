@@ -198,7 +198,7 @@ func Pack(ctx context.Context, archive []byte, engine state.SQLEngine, log io.Wr
 		names = append(names, name)
 	}
 	fmt.Fprintf(log, "serv: the files of the image go to the chain, where anyone reads them, and so do these variables with their values: %s\n", strings.Join(names, ", "))
-	files[cgi.StartName] = node{kind: tar.TypeReg, data: start.Bytes()}
+	files[cgi.StartName] = node{kind: tar.TypeReg, data: cgi.StartFile(start)}
 	code, err := write(files)
 	if err != nil {
 		return nil, err

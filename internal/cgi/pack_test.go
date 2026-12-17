@@ -38,7 +38,7 @@ func TestAPackageHoldsAProgramAndItsFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(p.program, elf) || string(p.files["pages/a.txt"]) != "a" || string(p.files["top.txt"]) != "top" || len(p.files) != 5 {
+	if !bytes.Equal(p.runs[0].program, elf) || string(p.files["pages/a.txt"]) != "a" || string(p.files["top.txt"]) != "top" || len(p.files) != 5 {
 		t.Errorf("the files: %q", p.files)
 	}
 	for folder, want := range map[string]string{"": "app pages/ templates/ top.txt", "pages": "a.txt deep/", "pages/deep": "b.txt", "templates": "page.html"} {
@@ -47,7 +47,7 @@ func TestAPackageHoldsAProgramAndItsFiles(t *testing.T) {
 		}
 	}
 	// A bare program is a package of itself.
-	if bare, err := unpack(elf); err != nil || !bytes.Equal(bare.program, elf) || len(bare.files) != 0 {
+	if bare, err := unpack(elf); err != nil || !bytes.Equal(bare.runs[0].program, elf) || len(bare.files) != 0 {
 		t.Errorf("a bare program: %v", err)
 	}
 	for name, files := range map[string]map[string][]byte{
@@ -247,7 +247,7 @@ func TestAPackageStartedByAnother(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(p.args, " "); got != "/bin/python -I /app" || !bytes.Equal(p.program, elf) {
+	if got := strings.Join(p.runs[0].args, " "); got != "/bin/python -I /app" || !bytes.Equal(p.runs[0].program, elf) {
 		t.Errorf("started as %q", got)
 	}
 	if got := strings.Join(p.folders[""], " "); got != "a app b bin/ usr/" {
@@ -256,7 +256,7 @@ func TestAPackageStartedByAnother(t *testing.T) {
 	p.follow("a/x")
 	for line, want := range map[string]string{"#!/usr/bin/env python3\n": "/usr/bin/env python3 /app", "#!/usr/bin/python3\t-u": "/usr/bin/python3 -u /app"} {
 		p, err := pack(map[string]string{"app": line, "usr/bin/python3": string(elf), "usr/bin/env": string(elf)}, nil)
-		if err != nil || strings.Join(p.args, " ") != want {
+		if err != nil || strings.Join(p.runs[0].args, " ") != want {
 			t.Errorf("%q: %v", line, err)
 		}
 	}
@@ -391,15 +391,15 @@ func TestLinksAreBounded(t *testing.T) {
 // its environment, and its folder.
 func TestAPackageSaysHowItIsStarted(t *testing.T) {
 	start := Start{Args: []string{"run", "a\nb", `c\n\`}, Env: []string{"PATH=/none:/opt", "PORT=9", "REQUEST_METHOD=no", "X=1"}, Folder: "/srv"}
-	code, err := Pack(elf, map[string][]byte{StartName: start.Bytes(), "opt/run": elf, "srv/x": nil})
+	code, err := Pack(elf, map[string][]byte{StartName: StartFile(start), "opt/run": elf, "srv/x": nil})
 	if err != nil {
 		t.Fatal(err)
 	}
 	p, err := unpack(code)
-	if err != nil || !slices.Equal(p.args, start.Args) || p.folder != "srv" || !slices.Equal(p.env, start.Env) {
-		t.Fatalf("%q in %q with %q, %v", p.args, p.folder, p.env, err)
+	if err != nil || !slices.Equal(p.runs[0].args, start.Args) || p.runs[0].folder != "srv" || !slices.Equal(p.runs[0].Env, start.Env) {
+		t.Fatalf("%q in %q with %q, %v", p.runs[0].args, p.runs[0].folder, p.runs[0].Env, err)
 	}
-	if got := p.environment([]string{"REQUEST_METHOD=GET"}); !slices.Equal(got, []string{"REQUEST_METHOD=GET", "PATH=/none:/opt", "PORT=9", "X=1", "DATABASE_URL=" + databaseURL, "REDIS_URL=" + redisURL}) {
+	if got := p.runs[0].environment([]string{"REQUEST_METHOD=GET"}); !slices.Equal(got, []string{"REQUEST_METHOD=GET", "PATH=/none:/opt", "PORT=9", "X=1", "DATABASE_URL=" + databaseURL, "REDIS_URL=" + redisURL}) {
 		t.Errorf("the environment: %q", got)
 	}
 	for name, text := range map[string]string{
@@ -418,7 +418,7 @@ func TestAPackageSaysHowItIsStarted(t *testing.T) {
 // Looking for the program of a package is bounded as its links are.
 func TestLookingForTheProgramIsBounded(t *testing.T) {
 	p := &pack{files: map[string][]byte{}, links: map[string]string{"s": "s/" + strings.Repeat("a/", 90)}, folders: map[string][]string{"": nil}}
-	p.files[StartName] = Start{Args: []string{"none"}, Env: []string{"PATH=" + strings.Repeat("s:", 30000)}}.Bytes()
+	p.files[StartName] = StartFile(Start{Args: []string{"none"}, Env: []string{"PATH=" + strings.Repeat("s:", 30000)}})
 	begin := time.Now()
 	if err := p.start(0); err == nil {
 		t.Error("a program that is not there was found")

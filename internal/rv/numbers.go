@@ -238,6 +238,7 @@ func (m *Machine) grew(n uint64) {
 // is none of them.
 func (m *Machine) device(name string) (n number, found bool) {
 	kind := uint64(0)
+	name = m.seen(name)
 	switch name {
 	case "dev/null":
 		kind = sockNull

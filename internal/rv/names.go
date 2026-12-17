@@ -73,9 +73,9 @@ func (m *Machine) datagram(s *socket) uint64 {
 		}
 		switch call {
 		case recvfrom:
-			m.address(name, nameLen, namesPort)
+			m.address(name, nameLen, namesPort, 0)
 		case recvmsg:
-			m.address(name, addr+8, namesPort)
+			m.address(name, addr+8, namesPort, 0)
 			m.write(addr+40, 8, 0) // nothing beside it
 			m.write(addr+48, 4, 0)
 		}

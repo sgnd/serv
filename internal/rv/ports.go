@@ -20,9 +20,11 @@ const (
 	reusePort = 15 // the option that lets several sockets listen on one port
 )
 
-// listeners are the sockets somebody listens on.
-func listeners(socks []*socket) []*socket {
-	return slices.DeleteFunc(slices.Clone(socks), func(s *socket) bool { return s.kind != sockListening })
+// listeners are the sockets the first container listens on: requests from
+// outside go there.
+func (m *Machine) listeners(socks []*socket) []*socket {
+	place := m.first().place
+	return slices.DeleteFunc(slices.Clone(socks), func(s *socket) bool { return s.kind != sockListening || s.place != place })
 }
 
 // front is the port requests from outside go to: the one the machine was
@@ -48,7 +50,7 @@ func (m *Machine) bind(s *socket, port uint64) uint64 {
 	_, socks := m.walk()
 	taken := func(port uint64) bool {
 		return slices.ContainsFunc(socks, func(o *socket) bool {
-			return (o.kind == sockListening || o.kind == sockPlain) && o.port == port && !(o.shares && s.shares)
+			return (o.kind == sockListening || o.kind == sockPlain) && o.port == port && o.place == s.place && !(o.shares && s.shares)
 		})
 	}
 	if port != 0 && taken(port) {
@@ -63,13 +65,13 @@ func (m *Machine) bind(s *socket, port uint64) uint64 {
 	return 0
 }
 
-// connect connects s to the program that listens on port; found is false
-// when there is none.
-func (m *Machine) connect(s *socket, port uint64) (ret uint64, found bool) {
+// connect connects s to the program that listens on a port of a container;
+// found is false when there is none.
+func (m *Machine) connect(s *socket, place, port uint64) (ret uint64, found bool) {
 	_, socks := m.walk()
 	var to *socket
 	for _, l := range socks { // of several that share a port: the one with the least to do
-		if l.kind == sockListening && l.port == port && (to == nil || len(l.queue) < len(to.queue)) {
+		if l.kind == sockListening && l.port == port && l.place == place && (to == nil || len(l.queue) < len(to.queue)) {
 			to = l
 		}
 	}
@@ -83,8 +85,8 @@ func (m *Machine) connect(s *socket, port uint64) (ret uint64, found bool) {
 		s.port = firstPort + m.dialed%ports
 		m.dialed++
 	}
-	end := &socket{kind: sockPair, port: port, peer: s.port, other: s}
-	s.kind, s.peer, s.other = sockPair, port, end
+	end := &socket{kind: sockPair, port: port, peer: s.port, place: place, from: s.place, other: s}
+	s.kind, s.peer, s.from, s.other = sockPair, port, place, end
 	to.queue = append(to.queue, end)
 	m.grew(1024)
 	m.happened(to)
@@ -99,7 +101,7 @@ func (m *Machine) accept(l *socket) *socket {
 		l.queue = slices.Delete(l.queue, 0, 1)
 		return s
 	}
-	if m.arriving != nil && m.arriving.port == l.port {
+	if m.arriving != nil && m.arriving.port == l.port && l.place == m.first().place {
 		s := m.arriving
 		m.arriving = nil
 		return s

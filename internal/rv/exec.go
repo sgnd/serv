@@ -84,7 +84,7 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 		return answer(wrong)
 	}
 	if len(args) == 0 {
-		args = []string{name}
+		args = []string{m.seen(name)}
 	}
 	worked := func() {
 		if w, ok := m.Files.(Worker); ok {
@@ -93,14 +93,14 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 	}
 	read := func(file string) ([]byte, bool) {
 		if !strings.HasPrefix(file, "/") {
-			file = m.Folder + "/" + file
+			file = "/" + m.Folder + "/" + file
 		}
-		data, ok := m.Files.Read(strings.TrimPrefix(path.Clean("/"+file), "/"))
+		data, ok := m.Files.Read(m.rooted(strings.TrimPrefix(path.Clean(file), "/")))
 		m.Cycles += callSteps
 		m.charge(uint64(len(data)))
 		return data, ok
 	}
-	program, args, err := FindProgram(read, "/"+name, args)
+	program, args, err := FindProgram(read, "/"+m.seen(name), args)
 	worked()
 	switch {
 	case errors.Is(err, errNoProgram):
@@ -111,6 +111,7 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 	m.flushAll() // what it wrote, the next program can read
 
 	next := &Machine{Linux: true, Files: m.Files, Room: m.Room}
+	next.self().root = m.self().root
 	err = next.begin(program, args, env)
 	worked()
 	m.Cycles += next.Cycles

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sgnd/serv/internal/rv"
@@ -72,20 +74,23 @@ func Compiled(ctx context.Context, code []byte, engine state.SQLEngine) (modules
 	return modules, end, nil
 }
 
-// load is the program of the package, ready to start without a request.
+// load is the programs of the package, ready to start without a request.
 func (p *pack) load(files *tree) (*rv.Machine, error) {
-	env := p.environment([]string{"SERVER_SOFTWARE=serv", "SERV_URL=" + InsideURL})
-	port := false
-	for _, e := range env {
-		port = port || strings.HasPrefix(e, "PORT=")
+	var programs []rv.Program
+	for _, r := range p.runs {
+		env := r.environment([]string{"SERVER_SOFTWARE=serv", "SERV_URL=" + InsideURL})
+		if r.Container == "" && !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "PORT=") }) {
+			env = append(env, "PORT="+strconv.Itoa(rv.FrontPort))
+		}
+		programs = append(programs, rv.Program{Code: r.program, Args: r.args, Env: env, Folder: r.folder, Root: r.Container, After: r.after})
 	}
-	if !port {
-		env = append(env, "PORT=8080")
-	}
-	m, err := rv.LoadELF(p.program, p.args, env, nil, files)
+	m, err := rv.Start(programs, files)
 	if err != nil {
 		return nil, err
 	}
-	m.Folder = p.folder
+	m.Front = uint64(p.runs[0].Front)
 	return m, nil
 }
+
+// startLimit is the most steps the programs may take until they listen.
+func (p *pack) startLimit() uint64 { return StartLimit * uint64(len(p.runs)) }

@@ -83,7 +83,7 @@ func (m *Machine) begin(program []byte, args, env []string) error {
 		var code []byte
 		found := false
 		if files != nil {
-			code, found = files.Read(strings.TrimPrefix(path.Clean("/"+main.loader), "/"))
+			code, found = files.Read(m.rooted(strings.TrimPrefix(path.Clean("/"+main.loader), "/")))
 			m.charge(uint64(len(code)))
 		}
 		if !found {

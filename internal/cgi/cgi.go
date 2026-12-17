@@ -109,11 +109,15 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 		"SERV_URL="+InsideURL,
 	)
 	files := &tree{store: store, pack: r.pack}
-	m, err := rv.LoadELF(r.pack.program, r.pack.args, r.pack.environment(env), body, files)
+	if len(r.pack.runs) > 1 {
+		return nil, errors.New("the containers did not all start: none listened on the port requests go to")
+	}
+	p := r.pack.runs[0]
+	m, err := rv.LoadELF(p.program, p.args, p.environment(env), body, files)
 	if err != nil {
 		return nil, err
 	}
-	m.Folder = r.pack.folder
+	m.Folder = p.folder
 	if s := services(store); s != nil {
 		m.Service = s
 	}

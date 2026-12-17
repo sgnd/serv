@@ -34,7 +34,11 @@ type process struct {
 	parent  *process // nil: nobody waits for it
 	group   uint64
 	memory  *memory
-	folder  string   // where it is, while it is not its turn
+	folder  string   // where it is, while it is not its turn; as it calls it
+	root    string   // the folder in Files its names are below; see containers.go
+	place   uint64   // of its container, from 1; 0: there is only one
+	main    bool     // its container was started with it, and ends with it
+	after   []uint64 // the containers that have to end well before it starts
 	numbers []number // of its files and sockets
 	holds   int      // the thread, plus one, that sleeps until this process has memory of its own
 
@@ -250,7 +254,7 @@ func (m *Machine) clone(flags, stack, parentTID, tls, childTID uint64) uint64 {
 			return failed(eNOMEM)
 		}
 	}
-	child := &process{parent: me, group: me.group, memory: me.memory, folder: m.Folder, actions: me.actions, numbers: slices.Clone(me.numbers)}
+	child := &process{parent: me, group: me.group, memory: me.memory, folder: m.Folder, root: me.root, place: me.place, actions: me.actions, numbers: slices.Clone(me.numbers)}
 	m.Cycles += 1000 + 2*uint64(len(child.numbers))
 	t.process = child
 	tid, ok := m.addThread(t)
@@ -314,6 +318,9 @@ func (m *Machine) end(p *process, status uint64) {
 	m.leave(p)
 	m.recount()
 	p.ended, p.status = true, status
+	if p.main {
+		m.contained(p)
+	}
 	for _, o := range slices.Clone(m.processes) {
 		if o.parent == p { // it goes on, and nobody waits for it
 			o.parent = nil
@@ -491,7 +498,9 @@ func (m *Machine) hashProcesses(state []byte) []byte {
 		if p.parent != nil {
 			parent = p.parent.id
 		}
-		add(p.id, parent, p.group, uint64(p.holds), b2u(p.ended), p.status, p.pending)
+		add(p.id, parent, p.group, uint64(p.holds), b2u(p.ended), p.status, p.pending, p.place, b2u(p.main), uint64(len(p.after)))
+		add(p.after...)
+		state = append(append(state, p.root...), 0)
 		for _, a := range p.actions {
 			add(a.handler, a.flags, a.mask)
 		}
@@ -524,7 +533,7 @@ func (m *Machine) hashProcesses(state []byte) []byte {
 	}
 	state = m.hashFiles(state, files)
 	state = m.hashSockets(state, socks)
-	add(m.grown, m.inputRead, m.randoms, uint64(len(m.input)))
+	add(m.settle, m.grown, m.inputRead, m.randoms, uint64(len(m.input)))
 	for _, b := range [][]byte{m.input, m.output, m.errors} {
 		sum := sha256.Sum256(b)
 		state = append(state, sum[:]...)

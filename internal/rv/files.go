@@ -339,7 +339,7 @@ func (m *Machine) fileName(folder, addr uint64) (name string, wrong uint64) {
 	}
 	if raw[0] != '/' {
 		if f := m.file(folder); f != nil && f.folder {
-			raw = append([]byte(f.name+"/"), raw...)
+			raw = append([]byte(m.seen(f.name)+"/"), raw...)
 		} else if int32(folder) != here {
 			return "", eBADF
 		} else if m.Folder != "" {
@@ -347,7 +347,7 @@ func (m *Machine) fileName(folder, addr uint64) (name string, wrong uint64) {
 		}
 	}
 	m.charge(uint64(16 * len(raw)))
-	name = strings.TrimPrefix(path.Clean("/"+string(raw)), "/")
+	name = m.rooted(strings.TrimPrefix(path.Clean("/"+string(raw)), "/"))
 	if len(name) <= MaxFileName {
 		if f, ok := m.Files.(Follower); ok { // from here on a file has one name
 			name = f.Follow(name)
@@ -667,7 +667,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(wrong), true
 		}
 		if _, ok := m.list(name); ok {
-			m.Folder = name
+			m.Folder = m.seen(name)
 			return 0, true
 		}
 		if m.exists(name) {
@@ -682,7 +682,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if !f.folder {
 			return failed(eNOTDIR), true
 		}
-		m.Folder = f.name
+		m.Folder = m.seen(f.name)
 		return 0, true
 	case 48, 439: // faccessat, faccessat2(folder, path, mode): what is there may be used
 		name, wrong := m.fileName(a0, a1)
