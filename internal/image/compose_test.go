@@ -95,12 +95,13 @@ func TestImagesBecomeOneApp(t *testing.T) {
 	}
 }
 
-func TestTheKeyDoesNotGoToTheChain(t *testing.T) {
+func TestKeysOfServStayHere(t *testing.T) {
 	const key = "0xABCDEF0123456789"
 	img := saved(t, about, archive(t, entry{name: "opt/run", data: string(elf)}))
 	for name, c := range map[string]Container{
 		"a variable": {Env: []string{"K=" + strings.ToLower(key[2:])}},
 		"its name":   {Env: []string{"SERV_KEY=x"}},
+		"another":    {Env: []string{"SERV_READ_KEY=x"}},
 		"a file":     {Mounts: []Mount{{Target: "x", File: []byte("SERV_KEY=" + key)}}},
 		"the image":  {Archive: saved(t, about, archive(t, entry{name: "opt/run", data: string(elf)}, entry{name: "app/config", data: key}))},
 	} {
@@ -108,7 +109,7 @@ func TestTheKeyDoesNotGoToTheChain(t *testing.T) {
 		if c.Archive == nil {
 			c.Archive = img
 		}
-		if _, err := Compose(context.Background(), []Container{c}, nil, []string{"0x99", key + " "}, sqldb.Engine{}, io.Discard); err == nil || !strings.Contains(err.Error(), "the key of your account") {
+		if _, err := Compose(context.Background(), []Container{c}, nil, []string{"0x99", key + " "}, sqldb.Engine{}, io.Discard); err == nil || !strings.Contains(err.Error(), "take it out") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

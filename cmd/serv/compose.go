@@ -37,9 +37,9 @@ func upFile() (string, error) {
 }
 
 // withoutKey is the environment of this process for a program it starts,
-// which must not see the key of the account.
+// which must not see the keys of serv.
 func withoutKey() []string {
-	return slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "SERV_KEY=") })
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool { name, _, _ := strings.Cut(kv, "="); return isSecret(name) })
 }
 
 // upCompose brings up a compose file: all its services are one app.
@@ -65,8 +65,16 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 		fmt.Fprintln(stdout, "serv:", note)
 	}
 	onChain := p.Chain != nil && p.Chain.RPC != ""
-	if onChain && !p.Chain.Public {
-		return fmt.Errorf("%s: anyone can read what is on a chain, for good: the files of the images and the values of all variables, passwords and keys among them. Take the secrets out, then say so with \"public: true\" under \"x-serv\"", file)
+	var want privacy
+	if onChain {
+		readers, err := readersFrom(p.Chain.Readers, root.ReadFile)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		want = privacy{p.Chain.Public, readers}
+	}
+	if want.public {
+		fmt.Fprintln(stdout, "serv: the app is public: anyone can read the files of the images and the values of all variables, for good")
 	}
 
 	var containers []image.Container
@@ -104,7 +112,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 		}
 		rent, follow = p.Chain.Rent, 2*time.Second
 	}
-	n, banner, err := nodeFor(ctx, client, p.Name, rent, runner(rt), stdout)
+	n, banner, err := nodeFor(ctx, client, p.Name, rent, runner(rt), want, stdout)
 	if err != nil {
 		return err
 	}
@@ -115,8 +123,8 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 }
 
 // composeEnv gives the variables a compose file can name: those of this
-// process, then those of the file .env beside it. The key of the account is
-// none of them: keys are those that were there.
+// process, then those of the file .env beside it. The keys of serv are none
+// of them: keys are those that were there.
 func composeEnv(root *os.Root, stdout io.Writer) (env func(string) (string, bool), keys []string, err error) {
 	values := map[string]string{}
 	text, err := root.ReadFile(".env")
@@ -124,7 +132,7 @@ func composeEnv(root *os.Root, stdout io.Writer) (env func(string) (string, bool
 		return nil, nil, err
 	}
 	pairs, unset, err := compose.EnvFile(text, func(name string) (string, bool) {
-		if name == "SERV_KEY" {
+		if isSecret(name) {
 			return "", false
 		}
 		return os.LookupEnv(name)
@@ -138,11 +146,13 @@ func composeEnv(root *os.Root, stdout io.Writer) (env func(string) (string, bool
 	for _, e := range slices.Concat(pairs, os.Environ()) {
 		name, value, _ := strings.Cut(e, "=")
 		values[name] = value
-		if name == "SERV_KEY" {
+		if isSecret(name) && value != "" {
 			keys = append(keys, value)
 		}
 	}
-	delete(values, "SERV_KEY") // what is in the file goes to the chain
+	for _, name := range secrets { // what is in the file goes to every node
+		delete(values, name)
+	}
 	return func(name string) (string, bool) { v, ok := values[name]; return v, ok }, keys, nil
 }
 

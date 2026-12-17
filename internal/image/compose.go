@@ -67,11 +67,11 @@ func Compose(ctx context.Context, containers []Container, inside []string, secre
 		secret = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(secret)), "0x")
 		for name, n := range files {
 			if secret != "" && bytes.Contains(bytes.ToLower(n.data), []byte(secret)) {
-				return nil, fmt.Errorf("the key of your account is in %q, and all of that goes to the chain where anyone reads it: take it out", name)
+				return nil, fmt.Errorf("a key of serv is in %q, and all of that goes to every node of the app: take it out", name)
 			}
 		}
 	}
-	fmt.Fprintf(log, "serv: the files of the images go to the chain, where anyone reads them, and so do these variables with their values: %s\n", strings.Join(variables, ", "))
+	fmt.Fprintf(log, "serv: every node of the app gets the files of the images and these variables with their values: %s\n", strings.Join(variables, ", "))
 	return finish(ctx, files, true, engine, log)
 }
 
@@ -111,8 +111,8 @@ func together(ctx context.Context, containers []Container, inside []string, log 
 		}
 		for _, e := range s.Env {
 			name, _, _ := strings.Cut(e, "=")
-			if name == "SERV_KEY" {
-				return nil, nil, fmt.Errorf("%s: SERV_KEY is the key of your account and all variables go to the chain: take it out", c.Name)
+			if name == "SERV_KEY" || name == "SERV_READ_KEY" {
+				return nil, nil, fmt.Errorf("%s: %s is a key of serv and every node of the app gets all variables: take it out", c.Name, name)
 			}
 			public[name] = true
 		}

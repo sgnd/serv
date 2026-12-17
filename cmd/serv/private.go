@@ -1,0 +1,150 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/node"
+	"github.com/sgnd/serv/internal/seal"
+)
+
+// secrets are the variables of this process that nothing else may see: the
+// key of the account and the key that private apps are read with.
+var secrets = []string{"SERV_KEY", "SERV_READ_KEY"}
+
+// keyCommand shows the public part of the reading key, and makes the key
+// when there is none.
+func keyCommand(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("serv key", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	key, err := readingKey(true, stderr)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, key.Public())
+	return nil
+}
+
+// readingKey is the key this computer reads private apps with: SERV_READ_KEY,
+// or a file in the folder for settings. With create it is made when there is
+// none; else it is nil then.
+func readingKey(create bool, log io.Writer) (*seal.Private, error) {
+	if text := os.Getenv("SERV_READ_KEY"); text != "" {
+		key, err := seal.ParsePrivate(text)
+		if err != nil {
+			return nil, fmt.Errorf("SERV_READ_KEY: %w", err)
+		}
+		return key, nil
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return nil, fmt.Errorf("no folder for the reading key; set SERV_READ_KEY: %w", err)
+	}
+	file := filepath.Join(dir, "serv", "read.key")
+	text, err := os.ReadFile(file)
+	switch {
+	case err == nil:
+		key, err := seal.ParsePrivate(string(text))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		return key, nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, err
+	case !create:
+		return nil, nil
+	}
+	key, err := seal.New()
+	if err != nil {
+		return nil, err
+	}
+	secret, err := key.Text()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // never over one that is there
+	if err != nil {
+		return nil, err
+	}
+	_, err = f.WriteString(secret + "\n")
+	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return nil, fmt.Errorf("writing %s: %w", file, err)
+	}
+	fmt.Fprintf(log, "serv: a new reading key is in %s. Keep a copy of that file in a safe place: without it, and without a node that can read your private apps, what they hold is lost for good\n", file)
+	return key, nil
+}
+
+// privacy is what the owner of an app says about who may read it.
+type privacy struct {
+	public  bool
+	readers []seal.Public // beside the owner
+}
+
+// readersFrom reads the public keys of readers: each is the text serv key
+// prints, or the name of a file with it.
+func readersFrom(list []string, read func(string) ([]byte, error)) ([]seal.Public, error) {
+	var readers []seal.Public
+	for _, text := range list {
+		p, err := seal.ParsePublic(text)
+		if err != nil {
+			b, fileErr := read(text)
+			if fileErr != nil {
+				return nil, fmt.Errorf("the reader %.60q is neither a public reading key (see serv key) nor a file with one: %w", text, fileErr)
+			}
+			if p, err = seal.ParsePublic(string(b)); err != nil {
+				return nil, fmt.Errorf("%s: %w", text, err)
+			}
+		}
+		readers = append(readers, p)
+	}
+	return readers, nil
+}
+
+// settle makes the app as private or as public as its owner says. Others
+// take it as it is.
+func settle(ctx context.Context, n *node.Node, app string, owner, me chain.Address, key *seal.Private, want privacy, stdout io.Writer) error {
+	if owner != me {
+		return nil
+	}
+	written := n.Status().Applied > 0
+	switch {
+	case want.public && n.Private():
+		return fmt.Errorf("app %q is private and stays so: take \"public\" out, or use another name", app)
+	case want.public && len(want.readers) > 0:
+		return fmt.Errorf("app %q is public: everybody reads it, and \"readers\" says nothing", app)
+	case want.public:
+		return nil
+	case written && !n.Private():
+		return fmt.Errorf("app %q is public: anyone can read what it wrote, for good. Say so with \"public: true\" (serv node: -public), or use another name for a private one", app)
+	}
+	changed, err := n.SetReaders(ctx, append([]seal.Public{key.Public()}, want.readers...))
+	if err != nil {
+		return fmt.Errorf("app %q: %w", app, err)
+	}
+	if changed {
+		names := []string{"you (" + key.Public().Name() + ")"}
+		for _, p := range want.readers {
+			names = append(names, p.Name())
+		}
+		fmt.Fprintf(stdout, "serv: %s: private; who can read it: %s\n", app, strings.Join(names, ", "))
+	}
+	return nil
+}
+
+// isSecret reports whether a variable is one of secrets.
+func isSecret(name string) bool { return slices.Contains(secrets, name) }

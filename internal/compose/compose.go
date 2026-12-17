@@ -36,8 +36,9 @@ type Chain struct {
 	RPC      string         `yaml:"rpc"`
 	Contract string         `yaml:"contract"`
 	Rent     string         `yaml:"rent"`
-	Front    string         `yaml:"front"`  // the service requests from outside go to
-	Public   bool           `yaml:"public"` // the owner knows that all of it can be read
+	Front    string         `yaml:"front"`   // the service requests from outside go to
+	Public   bool           `yaml:"public"`  // everybody can read it on the chain
+	Readers  []string       `yaml:"readers"` // who else can read a private one: public reading keys, or files with one
 	Rest     map[string]any `yaml:",inline"`
 }
 

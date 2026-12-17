@@ -34,6 +34,7 @@ import (
 	"github.com/sgnd/serv/internal/evm"
 	"github.com/sgnd/serv/internal/image"
 	"github.com/sgnd/serv/internal/node"
+	"github.com/sgnd/serv/internal/seal"
 	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/state"
 	"github.com/sgnd/serv/internal/wasm"
@@ -48,11 +49,12 @@ Usage:
         Run one node on a chain held in memory. Everything is lost on exit.
 
   serv node   -rpc url [-contract 0x...] [-rent 0x...] [-app name] [-addr host:port]
-              [-redis host:port] [-postgres host:port]
+              [-redis host:port] [-postgres host:port] [-public]
         Run one node on an EVM chain. The account's private key is read from
         the environment variable SERV_KEY. Without -contract a new log
         contract is put on the chain and its address is printed. An app that
-        does not exist yet is created with this account as its owner.
+        does not exist yet is created with this account as its owner, and is
+        private unless -public is given: see serv key.
 
   serv host   -rpc url -contract 0x... -apps file [-rent 0x...] [-addr host:port]
         Run one node for many apps that are on the chain already: the names
@@ -92,6 +94,13 @@ Usage:
         was paid is not paid back.
         Amounts are in the smallest unit of the token. A node started with
         -rent serves an app only while its rent is paid.
+
+  serv key
+        Print the public reading key of this computer, and make the key when
+        there is none. A private app is sealed on the chain; only its owner
+        and the readers the owner names can read it, among them every node
+        that runs it. Give this key to the owner of an app to be named. The
+        secret part is in a file only you can read, or in SERV_READ_KEY.
 
   serv deploy [-node url] file
         Give a running node the code of the app: WebAssembly, a Linux program
@@ -136,6 +145,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return courtCommand(ctx, args[1:], stdout, stderr)
 	case "rent":
 		return rentCommand(ctx, args[1:], stdout, stderr)
+	case "key":
+		return keyCommand(args[1:], stdout, stderr)
 	case "deploy":
 		return deploy(ctx, args[1:], stdout, stderr)
 	default:
@@ -177,6 +188,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	redis := fs.String("redis", "", "local address for Redis clients, such as 127.0.0.1:6379; empty: none")
 	postgres := fs.String("postgres", "", "local address for Postgres clients, such as 127.0.0.1:5432; empty: none")
 	rent := fs.String("rent", "", "address of the rent contract; empty: the node asks no rent")
+	public := fs.Bool("public", false, "everybody can read the app on the chain; else a new app is private")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -192,7 +204,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
-	n, banner, err := openApp(ctx, client, *app, runner(rt), stdout)
+	n, banner, err := openApp(ctx, client, *app, runner(rt), &privacy{public: *public}, stdout)
 	if err != nil {
 		return err
 	}
@@ -317,7 +329,7 @@ func openHosted(ctx context.Context, client *evm.Client, app, rent string) (*nod
 		return nil, nil, err
 	}
 	free := func() { _ = rt.Close(context.Background()) } // nothing to do about it
-	n, _, err := openApp(ctx, client, app, runner(rt), io.Discard)
+	n, _, err := openApp(ctx, client, app, runner(rt), nil, io.Discard)
 	if err == nil && rent != "" {
 		err = askRent(ctx, n, client, rent, app, io.Discard)
 	}
@@ -363,7 +375,8 @@ func runner(rt *wasm.Runtime) state.Runner {
 
 // openApp returns a node for app on the client's chain, in sync with it. An
 // app nobody created yet is created with the client's account as its owner.
-func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runner, stdout io.Writer) (*node.Node, string, error) {
+// want says who may read an app of this account; nil takes it as it is.
+func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runner, want *privacy, stdout io.Writer) (*node.Node, string, error) {
 	id := appID(app)
 	owner, err := client.Owner(ctx, id)
 	if err != nil {
@@ -374,10 +387,24 @@ func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runne
 			return nil, "", err
 		}
 		fmt.Fprintf(stdout, "serv: app %q created, owner %s\n", app, client.Address())
+		owner = client.Address()
+	}
+	key, err := readingKey(want != nil && !want.public, stdout)
+	if err != nil {
+		return nil, "", err
 	}
 	n := node.New(client, id, client.Address(), rt)
+	n.Read(owner, key)
 	if err := n.Sync(ctx); err != nil {
+		if errors.Is(err, seal.ErrNoKey) {
+			err = fmt.Errorf("%w; its owner %s can name you: give them what serv key prints", err, owner)
+		}
 		return nil, "", fmt.Errorf("replaying the log of %q: %w", app, err)
+	}
+	if want != nil {
+		if err := settle(ctx, n, app, owner, client.Address(), key, *want, stdout); err != nil {
+			return nil, "", err
+		}
 	}
 	banner := fmt.Sprintf("app %q, contract %s, account %s, %d entries replayed", app, client.Contract(), client.Address(), n.Status().Applied)
 	return n, banner, nil
@@ -402,6 +429,8 @@ type appConfig struct {
 	Code     string   `yaml:"code"`      // the app: a WebAssembly file, a Linux program, or a package of one
 	Files    string   `yaml:"files"`     // folder of files a Linux program finds when it runs; packed with the code
 	Site     string   `yaml:"site"`      // folder of the static site
+	Public   bool     `yaml:"public"`    // everybody can read it on the chain; absent: it is private
+	Readers  []string `yaml:"readers"`   // who else can read it: public reading keys (serv key), or files with one
 }
 
 func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -489,7 +518,11 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				return fmt.Errorf("building %q: %w", name, err)
 			}
 		}
-		n, banner, err := nodeFor(ctx, client, name, rent, runner(rt), stdout)
+		readers, err := readersFrom(app.Readers, root.ReadFile)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		n, banner, err := nodeFor(ctx, client, name, rent, runner(rt), privacy{app.Public, readers}, stdout)
 		if err != nil {
 			return err
 		}
@@ -509,7 +542,6 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				if !bytes.HasPrefix(code, []byte("\x7fELF")) {
 					return fmt.Errorf("%s: files: goes with code that is one Linux program; %q is something else (a package brings its own files)", name, app.Code)
 				}
-				// Everything in the folder goes to the chain, where anyone reads it.
 				files, err := readSite(root, app.Files)
 				if err != nil {
 					return err
@@ -564,11 +596,11 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 // nodeFor returns a node for the app: on the client's chain, and while its
 // rent is paid when rent names the contract for that; without a client on a
 // chain in memory.
-func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state.Runner, stdout io.Writer) (*node.Node, string, error) {
+func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state.Runner, want privacy, stdout io.Writer) (*node.Node, string, error) {
 	if client == nil {
 		return node.New(&chain.Mem{}, appID(app), chain.Address{}, rt), fmt.Sprintf("app %q, chain in memory (lost on exit)", app), nil
 	}
-	n, banner, err := openApp(ctx, client, app, rt, stdout)
+	n, banner, err := openApp(ctx, client, app, rt, &want, stdout)
 	if err == nil && rent != "" {
 		err = askRent(ctx, n, client, rent, app, stdout)
 	}
