@@ -32,6 +32,9 @@ func (o *overlay) grows(n int) error {
 
 // commit makes the writes those of the machine.
 func (o *overlay) commit() {
+	if o.m.data == nil {
+		o.m.data = map[string][]byte{}
+	}
 	for k, v := range o.writes {
 		if v == nil {
 			delete(o.m.data, k)
@@ -123,20 +126,10 @@ func (o *overlay) Now() uint64 { return o.now }
 // Unpaid is for what asks from outside: a call that runs is paid for.
 func (o *overlay) Unpaid() string { return "" }
 
-func (o *overlay) Cache(key string) ([]byte, bool)       { return cached(o, key, o.now) }
-func (o *overlay) CacheExpiry(key string) (uint64, bool) { return cacheExpiry(o, key) }
-func (o *overlay) QueueLen(name string) uint64           { return queueLen(o, name) }
-
-// Write carries out an entry for the cache, the queue or the database as a
-// part of the call.
+// Write carries out an entry for the database as a part of the call.
 func (o *overlay) Write(_ context.Context, entry []byte) (Result, error) {
 	if len(entry) > 0 {
 		switch entry[0] {
-		case OpCacheSet, OpQueuePush, OpQueuePop:
-			if err := o.grows(len(entry)); err != nil {
-				return Result{}, err
-			}
-			return serve(o, o.now, entry)
 		case OpSQL:
 			r := reader{b: entry[1:]}
 			sql, args := r.value(), r.value()

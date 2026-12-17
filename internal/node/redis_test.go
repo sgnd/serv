@@ -85,6 +85,9 @@ func answer(t *testing.T, in *bufio.Reader) string {
 		return strconv.Quote(string(text[:size]))
 	case '*':
 		count, _ := strconv.Atoi(line[1:])
+		if count < 0 {
+			return "[]"
+		}
 		items := make([]string, count)
 		for i := range items {
 			items[i] = answer(t, in)
@@ -169,7 +172,7 @@ func TestRedisRefusals(t *testing.T) {
 		want  string
 		words []string
 	}{
-		"a command that is not there":  {"-ERR unknown command 'INCR'", []string{"INCR", "n"}},
+		"a command that is not there":  {"-ERR unknown command 'BLPOP'", []string{"BLPOP", "n", "0"}},
 		"a name with a line end":       {"-ERR unknown command 'X??+OK'", []string{"X\r\n+OK"}},
 		"too few words":                {"-ERR wrong number of arguments for 'get'", []string{"GET"}},
 		"too many words":               {"-ERR wrong number of arguments for 'get'", []string{"GET", "a", "b"}},
@@ -177,11 +180,12 @@ func TestRedisRefusals(t *testing.T) {
 		"a key with a zero":            {"-ERR a key is 1 to 256 bytes", []string{"SET", "a\x00b", "v"}},
 		"a list with a zero":           {"-ERR a key is 1 to 256 bytes", []string{"RPUSH", "q\x00b", "v"}},
 		"a key too long":               {"-ERR a key is 1 to 256 bytes", []string{"SET", strings.Repeat("k", 257), "v"}},
-		"an option that is not there":  {"-ERR this option of SET", []string{"SET", "k", "v", "NX"}},
-		"a time to live of nothing":    {"-ERR the time to live", []string{"SET", "k", "v", "EX", "0"}},
-		"a time to live that is words": {"-ERR the time to live", []string{"EXPIRE", "k", "soon"}},
+		"an option that is not there":  {"-ERR syntax error", []string{"SET", "k", "v", "ZZ"}},
+		"a time to live of nothing":    {"-ERR invalid expire time", []string{"SET", "k", "v", "EX", "0"}},
+		"a time to live that is words": {"-ERR value is not an integer", []string{"EXPIRE", "k", "soon"}},
 		"another database":             {"-ERR there is one database", []string{"SELECT", "1"}},
 		"the newer protocol":           {"-NOPROTO", []string{"HELLO", "3"}},
+		"a name of serv's own":         {"-ERR unknown command ' MARK'", []string{" MARK", "k"}},
 		"a password":                   {"-NOPROTO", []string{"HELLO", "2", "AUTH", "u", "p"}},
 	} {
 		if got := do(c.words...); !strings.HasPrefix(got, c.want) {
@@ -207,7 +211,7 @@ func TestRedisClosesOnWhatIsNotACommand(t *testing.T) {
 	for name, text := range map[string]string{
 		"a web request":         "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n",
 		"a plain line":          "SET k v\r\n",
-		"too many words":        "*65\r\n",
+		"too many words":        "*1025\r\n",
 		"a word too large":      "*1\r\n$99999999\r\n",
 		"a word that overruns":  "*1\r\n$3\r\nPINGX\r\n",
 		"no words":              "*0\r\n",
@@ -329,4 +333,15 @@ func TestRedisEndsWithOpenConnections(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the server waits for a silent client")
 	}
+}
+
+func dialRedis(t *testing.T, addr string) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+	return c, bufio.NewReader(c)
 }

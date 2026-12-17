@@ -76,10 +76,18 @@ type postgres struct{ *wire.Postgres }
 
 func (p postgres) Clone() rv.Talk { return postgres{p.Postgres.Clone()} }
 
+// redis is the same of a Redis client.
+type redis struct{ *wire.Redis }
+
+func (r redis) Clone() rv.Talk { return redis{r.Redis.Clone()} }
+
 // Dial implements rv.Service.
 func (s *inside) Dial(port uint64) rv.Talk {
-	if port == postgresPort {
+	switch port {
+	case postgresPort:
 		return postgres{wire.NewPostgres()}
+	case redisPort:
+		return redis{&wire.Redis{Inside: true}}
 	}
 	return nil
 }
@@ -90,7 +98,7 @@ func (s *inside) Answer(port uint64, talk rv.Talk, sent []byte) (answer []byte, 
 	case InsidePort:
 		return s.http(sent)
 	case redisPort:
-		return s.redis(sent)
+		return s.redis(talk, sent)
 	}
 	p, ok := talk.(postgres)
 	if !ok || s.whole == nil {
@@ -106,8 +114,9 @@ func (s *inside) Answer(port uint64, talk rv.Talk, sent []byte) (answer []byte, 
 }
 
 // redis answers one command.
-func (s *inside) redis(sent []byte) (answer []byte, used int, cost uint64, last bool) {
-	if s.whole == nil {
+func (s *inside) redis(talk rv.Talk, sent []byte) (answer []byte, used int, cost uint64, last bool) {
+	r, ok := talk.(redis)
+	if !ok || s.whole == nil {
 		return nil, len(sent), 0, true
 	}
 	var out bytes.Buffer
@@ -123,9 +132,9 @@ func (s *inside) redis(sent []byte) (answer []byte, used int, cost uint64, last 
 	}
 	used = len(sent) - from.Len() - in.Buffered()
 	db := &counted{Database: s.whole}
-	last = wire.Redis(context.Background(), db, w, args)
+	last = r.Answer(context.Background(), db, w, args)
 	_ = w.Flush() // to memory: it cannot fail
-	return out.Bytes(), used, db.cost + uint64(used+out.Len())/4, last
+	return out.Bytes(), used, db.cost + uint64(used+out.Len())/4 + r.Size()/64, last
 }
 
 // counted is the services of an app, and what their work costs in steps.
@@ -166,20 +175,10 @@ func (c *counted) rows(answer []byte) {
 	c.told += len(answer)
 }
 
-func (c *counted) Cache(key string) ([]byte, bool) {
-	v, ok := c.Database.Cache(key)
-	c.cost += valueSteps + uint64(len(v))/8
-	return v, ok
-}
-
-func (c *counted) CacheExpiry(key string) (uint64, bool) {
-	c.cost += valueSteps
-	return c.Database.CacheExpiry(key)
-}
-
-func (c *counted) QueueLen(name string) uint64 {
-	c.cost += valueSteps
-	return c.Database.QueueLen(name)
+func (c *counted) Redis(ctx context.Context, commands [][][]byte) ([]byte, uint64, error) {
+	reply, work, err := c.Database.Redis(ctx, commands)
+	c.cost += work
+	return reply, work, err
 }
 
 func (c *counted) Write(ctx context.Context, entry []byte) (state.Result, error) {

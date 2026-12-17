@@ -303,8 +303,8 @@ func TestOnAChain(t *testing.T) {
 		if v, ok := m.KV("name"); !ok || string(v) != "serv" {
 			t.Errorf("KV(name) on the fresh node = %q, %v", v, ok)
 		}
-		if m.QueueLen("jobs") != 1 {
-			t.Errorf("queue length on the fresh node = %d, want 1", m.QueueLen("jobs"))
+		if m.QueueLen("jobs", 0) != 1 {
+			t.Errorf("queue length on the fresh node = %d, want 1", m.QueueLen("jobs", 0))
 		}
 	})
 

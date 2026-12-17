@@ -49,7 +49,7 @@ func TestQueueIsFirstInFirstOut(t *testing.T) {
 	var m Machine
 	apply(t, &m, 0, EncodeQueuePush("jobs", []byte("one")))
 	apply(t, &m, 0, EncodeQueuePush("jobs", []byte("two")))
-	if n := m.QueueLen("jobs"); n != 2 {
+	if n := m.QueueLen("jobs", 0); n != 2 {
 		t.Fatalf("QueueLen = %d, want 2", n)
 	}
 	for _, want := range []string{"one", "two"} {

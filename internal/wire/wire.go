@@ -24,9 +24,11 @@ type Store interface {
 	Now() uint64
 	// Unpaid says why the app is not served now, or nothing.
 	Unpaid() string
-	Cache(key string) ([]byte, bool)
-	CacheExpiry(key string) (uint64, bool)
-	QueueLen(name string) uint64
+	// Redis carries out commands of Redis, all of them or with an error
+	// none, and returns the answers of the protocol one after another, and
+	// the work in steps. The names of the commands are there, and have as
+	// many words as they take: see state.RedisCommand.
+	Redis(ctx context.Context, commands [][][]byte) (reply []byte, work uint64, err error)
 	SQLQuery(sql string, args []byte) (answer []byte, err error)
 	SQLColumns(sql string) (columns, kinds []string, reads bool, err error)
 	// Write carries out an entry of the log, see the Encode functions of

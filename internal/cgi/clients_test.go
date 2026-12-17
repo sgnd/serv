@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/rv"
 	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/state"
 )
@@ -109,14 +111,14 @@ func TestServicesWaitForTheRest(t *testing.T) {
 	s := services(state.Scratch(sqldb.Engine{}, 1))
 	command := "*2\r\n$4\r\nECHO\r\n$2\r\nhi\r\n"
 	for n := range len(command) {
-		if answer, used, _, last := s.Answer(redisPort, nil, []byte(command[:n])); used != 0 || answer != nil || last {
+		if answer, used, _, last := s.Answer(redisPort, s.Dial(redisPort), []byte(command[:n])); used != 0 || answer != nil || last {
 			t.Fatalf("after %d bytes: %q", n, answer)
 		}
 	}
-	if answer, used, _, _ := s.Answer(redisPort, nil, []byte(command+"*1")); used != len(command) || string(answer) != "$2\r\nhi\r\n" {
+	if answer, used, _, _ := s.Answer(redisPort, s.Dial(redisPort), []byte(command+"*1")); used != len(command) || string(answer) != "$2\r\nhi\r\n" {
 		t.Errorf("%d, %q", used, answer)
 	}
-	if _, used, _, last := s.Answer(redisPort, nil, []byte("GET / HTTP/1.1\r\n")); !last || used == 0 {
+	if _, used, _, last := s.Answer(redisPort, s.Dial(redisPort), []byte("GET / HTTP/1.1\r\n")); !last || used == 0 {
 		t.Error("what is no command does not end the connection")
 	}
 	talk := s.Dial(postgresPort)
@@ -195,12 +197,53 @@ func TestOneMessageHasALimit(t *testing.T) {
 	// What one call writes to the cache and the queue has a limit too.
 	big := "*3\r\n$5\r\nRPUSH\r\n$1\r\nq\r\n$48000\r\n" + strings.Repeat("q", 48000) + "\r\n"
 	for i := 0; ; i++ {
-		out, _, _, _ := s.Answer(redisPort, nil, []byte(big))
+		out, _, _, _ := s.Answer(redisPort, s.Dial(redisPort), []byte(big))
 		if out[0] == '-' {
 			break
 		}
 		if i > state.MaxWritten/48000 {
 			t.Fatal("a call writes without an end")
 		}
+	}
+}
+
+// A connection of a Redis client remembers its transaction, and a copy of it
+// goes on alone.
+func TestARedisTransactionIsCopied(t *testing.T) {
+	s := services(state.Scratch(sqldb.Engine{}, 1))
+	talk := s.Dial(redisPort)
+	say := func(talk rv.Talk, words ...string) string {
+		sent := fmt.Sprintf("*%d\r\n", len(words))
+		for _, w := range words {
+			sent += fmt.Sprintf("$%d\r\n%s\r\n", len(w), w)
+		}
+		answer, used, cost, last := s.Answer(redisPort, talk, []byte(sent))
+		if used != len(sent) || cost == 0 || last {
+			t.Fatalf("%v: %d used, %d steps, %v", words, used, cost, last)
+		}
+		return string(answer)
+	}
+	if got := say(talk, "AUTH", "any"); got != "+OK\r\n" { // only the app gets here
+		t.Error(got)
+	}
+	seen := map[[32]byte]bool{talk.Hash(): true}
+	for _, words := range [][]string{{"WATCH", "a"}, {"MULTI"}, {"INCR", "a"}, {"INCR", "a"}} {
+		size := talk.Size()
+		say(talk, words...)
+		if seen[talk.Hash()] || words[0] != "MULTI" && talk.Size() <= size {
+			t.Errorf("after %v it has the same hash or size", words)
+		}
+		seen[talk.Hash()] = true
+	}
+	other := talk.Clone()
+	if other.Hash() != talk.Hash() || other.Size() != talk.Size() {
+		t.Error("the copy is another")
+	}
+	say(other, "INCR", "a")
+	if got := say(talk, "EXEC"); got != "*2\r\n:1\r\n:2\r\n" {
+		t.Errorf("%q", got)
+	}
+	if got := say(other, "EXEC"); got != "*-1\r\n" { // a changed since
+		t.Errorf("%q", got)
 	}
 }
