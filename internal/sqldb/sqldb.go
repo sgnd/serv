@@ -13,7 +13,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -305,7 +307,8 @@ func open(image []byte, now uint64) (db *sqlite3.Conn, unlock func(bool), err er
 	}
 	// The authorizer is not asked for what a table already computes, nor for
 	// a column that ALTER TABLE adds: there the functions themselves refuse.
-	for name := range denied {
+	// In one order: SQLite counts its search through them as work.
+	for _, name := range slices.Sorted(maps.Keys(denied)) {
 		refuse := func(ctx sqlite3.Context, _ ...sqlite3.Value) {
 			ctx.ResultError(errors.New("not authorized to use function: " + name))
 		}
