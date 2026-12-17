@@ -68,14 +68,14 @@ volumes: {pg: {}, media: {}}
 		if s.Build != nil {
 			b = *s.Build
 		}
-		fmt.Fprintf(&got, "%s %d %q %q %q %q %q %v %v %v\n", s.Name, s.Kind, s.Image, b, s.Entrypoint, s.Command, s.Env, s.Ports, s.Mounts, s.After)
+		fmt.Fprintf(&got, "%s %d %q %q %q %q %q %v %v %v %v\n", s.Name, s.Kind, s.Image, b, s.Entrypoint, s.Command, s.Env, s.Ports, s.Mounts, s.After, s.Ready)
 	}
-	want := `myshop [admin: left out, it is only for a profile worker: "mem_limit" does nothing here web: "restart" does nothing here, a program that ends stays ended]
-web 0 "" {"." "" "" []} [] ["gunicorn" "my app" "-b" "0.0.0.0:8000"] ["DATABASE_URL=postgres://u:p@db/shop" "DEBUG=false" "PORT=8000" "MODE=prod" "QUOTED=a b" "BARE=1"] [{80 8000}] [{media  srv/media false} { conf/app.ini etc/app.ini false} {  srv/node_modules false}] [migrate]
-cache 2 "redis:7" {"" "" "" []} [] [] [] [] [] []
-db 1 "postgres:16-alpine" {"" "" "" []} [] [] [] [{5432 5432}] [] []
-migrate 0 "" {"." "Dockerfile.dev" "tools" ["V=3"]} ["python" "manage.py"] ["migrate"] ["A=b=c" "FROM_HERE=yes"] [] [] []
-worker 0 "example.com/worker:3" {"" "" "" []} [] [] [] [] [] []
+	want := `myshop [admin: left out, it is only for a profile db: its ports are for the other services only worker: "mem_limit" does nothing here web: "restart" does nothing here, a program that ends stays ended web: it starts when db listens; the health check is not run]
+web 0 "" {"." "" "" []} [] ["gunicorn" "my app" "-b" "0.0.0.0:8000"] ["DATABASE_URL=postgres://u:p@db/shop" "DEBUG=false" "PORT=8000" "MODE=prod" "QUOTED=a b" "BARE=1"] [{80 8000}] [{media  srv/media false} { conf/app.ini etc/app.ini false} {  srv/node_modules false}] [migrate] [db]
+cache 2 "redis:7" {"" "" "" []} [] [] [] [] [] [] []
+db 1 "postgres:16-alpine" {"" "" "" []} [] ["postgres" "-c" "shared_buffers=8MB" "-c" "max_connections=50"] ["POSTGRES_INITDB_ARGS=--wal-segsize=1"] [{5432 5432}] [{pg  var/lib/postgresql/data false}] [] []
+migrate 0 "" {"." "Dockerfile.dev" "tools" ["V=3"]} ["python" "manage.py"] ["migrate"] ["A=b=c" "FROM_HERE=yes"] [] [] [] []
+worker 0 "example.com/worker:3" {"" "" "" []} [] [] [] [] [] [] []
 `
 	if got.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", got.String(), want)
@@ -88,7 +88,7 @@ func TestWhatIsRefused(t *testing.T) {
 		"two fronts":         `services: {a: {image: x, ports: ["1:1"]}, b: {image: x, ports: ["2:2"]}}`,
 		"a key serv has not": "x-serv: {frnt: a}\nservices: {a: {image: x, ports: [\"1:1\"]}}",
 		"a front not there":  "x-serv: {front: c}\nservices: {a: {image: x, ports: [\"1:1\"]}}",
-		"two databases":      `services: {a: {image: x, ports: ["1:1"]}, b: {image: postgres}, c: {image: postgres}}`,
+		"two caches":         `services: {a: {image: x, ports: ["1:1"]}, b: {image: redis}, c: {image: redis}}`,
 		"only a database":    `services: {b: {image: postgres, ports: ["1:1"]}}`,
 		"neither":            `services: {a: {ports: ["1:1"]}}`,
 		"mysql":              `services: {a: {image: "mysql:8", ports: ["1:1"]}}`,
@@ -134,10 +134,9 @@ func TestWhatIsSaid(t *testing.T) {
 		t.Errorf("names: %q", got)
 	}
 	want := `a: /data can be written, also where the file says it is read only
-d: its "command" does nothing here, serv has this service itself
-d: the files in /docker-entrypoint-initdb.d are not run: make the tables in a container that runs before the others
 the variable NONE is not set: it stands for nothing
-a: it does not wait until b is healthy, both start together`
+a: it starts when b listens; the health check is not run
+a: it starts when d listens; the health check is not run`
 	if got := strings.Join(p.Notes, "\n"); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
