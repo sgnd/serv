@@ -116,7 +116,7 @@ apps:
     readers: [node-of-a-friend.pub]   # files with what serv key printed, or the text itself
 ```
 
-Take a reader out, run `serv up` again, and it reads nothing that is written from then on. What it read before, it has read. And a node that runs an app sees what the app sees: name only those you trust with the data.
+Take a reader out, run `serv up` again, and serv prints who is taken off: it reads nothing that is written once your other nodes know, a few seconds later. What it read before, it has read. And a node that runs an app sees what the app sees: name only those you trust with the data.
 
 An app that everybody may read and check says `public: true` (`serv node -public`). An app is private from its first entry on or never.
 

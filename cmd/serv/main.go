@@ -210,7 +210,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
-	n, banner, err := openApp(ctx, client, *app, runner(rt), &privacy{public: *public}, stdout)
+	n, banner, err := openApp(ctx, client, *app, runner(rt), &privacy{public: *public, keep: true}, stdout)
 	if err != nil {
 		return err
 	}
@@ -530,7 +530,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		n, banner, err := nodeFor(ctx, client, name, rent, runner(rt), privacy{app.Public, readers}, stdout)
+		n, banner, err := nodeFor(ctx, client, name, rent, runner(rt), privacy{public: app.Public, readers: readers}, stdout)
 		if err != nil {
 			return err
 		}

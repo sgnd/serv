@@ -44,6 +44,10 @@ func sealed(t *testing.T, l *Log, sender chain.Address, data string) []byte {
 func TestOnlyReadersOpenAnEntry(t *testing.T) {
 	mine, node, stranger := reader(t), reader(t), reader(t)
 	a, b := For(app, owner, mine), For(app, owner, node)
+	if b, err := a.Seal(owner, []byte("\x01x")); !errors.Is(err, ErrOpen) {
+		t.Errorf("nobody said it is public: %q, %v", b, err)
+	}
+	a.Public()
 	if got := sealed(t, a, owner, "\x01public"); string(got) != "\x01public" || a.Private() {
 		t.Errorf("a public app writes %q", got)
 	}
@@ -143,7 +147,10 @@ func TestAReaderIsTakenOff(t *testing.T) {
 	one, _ := a.Readers([]Public{mine.Public(), node.Public()})
 	take(t, a, one)
 	take(t, b, one)
-	before := a.Hide([32]byte{7})
+	before := a.Cover()([32]byte{7})
+	if b.Cover()([32]byte{7}) != before {
+		t.Error("two readers cannot compare")
+	}
 	late := sealed(t, b, other, "\x01late")
 	two, err := a.Readers([]Public{mine.Public()})
 	if err != nil {
@@ -160,8 +167,8 @@ func TestAReaderIsTakenOff(t *testing.T) {
 	if _, ok, err := a.Open(chain.Entry{Sender: other, Data: late}); ok || !errors.Is(err, ErrOld) {
 		t.Errorf("it writes with the old key: %v", err)
 	}
-	if a.Hide([32]byte{7}) != before {
-		t.Error("two nodes cannot compare any more")
+	if a.Cover()([32]byte{7}) == before {
+		t.Error("who was taken off can check a guess")
 	}
 	if before == [32]byte{7} {
 		t.Error("the value is told")

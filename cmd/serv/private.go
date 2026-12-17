@@ -77,13 +77,20 @@ func readingKey(create bool, log io.Writer) (*seal.Private, error) {
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // never over one that is there
+	f, err := os.CreateTemp(filepath.Dir(file), "read.key.*") // only this account can read it
 	if err != nil {
 		return nil, err
 	}
+	defer os.Remove(f.Name()) //nolint:errcheck // a name too many harms nobody
 	_, err = f.WriteString(secret + "\n")
 	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return nil, fmt.Errorf("writing %s: %w", file, err)
+	}
+	// It has its name once it is whole, and never takes that of one that is there.
+	if err := os.Link(f.Name(), file); errors.Is(err, fs.ErrExist) { // another serv was faster
+		return readingKey(false, log)
+	} else if err != nil {
+		return nil, err
 	}
 	fmt.Fprintf(log, "serv: a new reading key is in %s. Keep a copy of that file in a safe place: without it, and without a node that can read your private apps, what they hold is lost for good\n", file)
 	return key, nil
@@ -93,6 +100,7 @@ func readingKey(create bool, log io.Writer) (*seal.Private, error) {
 type privacy struct {
 	public  bool
 	readers []seal.Public // beside the owner
+	keep    bool          // nothing is said about readers: they stay who they are
 }
 
 // readersFrom reads the public keys of readers: each is the text serv key
@@ -100,6 +108,9 @@ type privacy struct {
 func readersFrom(list []string, read func(string) ([]byte, error)) ([]seal.Public, error) {
 	var readers []seal.Public
 	for _, text := range list {
+		if seal.IsPrivate(text) { // it is never repeated
+			return nil, errors.New("one of the readers is a secret reading key: give what serv key prints, and make a new key if this one was seen by others")
+		}
 		p, err := seal.ParsePublic(text)
 		if err != nil {
 			b, fileErr := read(text)
@@ -115,23 +126,33 @@ func readersFrom(list []string, read func(string) ([]byte, error)) ([]seal.Publi
 	return readers, nil
 }
 
-// settle makes the app as private or as public as its owner says. Others
-// take it as it is.
+// settle makes the app as private or as public as its owner says. Who is not
+// its owner cannot change that, and is told when it is public and they did
+// not say so: anybody can take a name and let others write to it.
 func settle(ctx context.Context, n *node.Node, app string, owner, me chain.Address, key *seal.Private, want privacy, stdout io.Writer) error {
-	if owner != me {
-		return nil
-	}
 	written := n.Status().Applied > 0
+	if owner != me {
+		fmt.Fprintf(stdout, "serv: %s belongs to %s, not to your account\n", app, owner)
+	}
 	switch {
 	case want.public && n.Private():
 		return fmt.Errorf("app %q is private and stays so: take \"public\" out, or use another name", app)
 	case want.public && len(want.readers) > 0:
 		return fmt.Errorf("app %q is public: everybody reads it, and \"readers\" says nothing", app)
 	case want.public:
+		n.Public()
 		return nil
 	case written && !n.Private():
 		return fmt.Errorf("app %q is public: anyone can read what it wrote, for good. Say so with \"public: true\" (serv node: -public), or use another name for a private one", app)
+	case owner != me && !written:
+		return fmt.Errorf("app %q of %s has nothing in it yet, not even who may read it: its owner starts it first", app, owner)
+	case owner != me && len(want.readers) > 0:
+		fmt.Fprintf(stdout, "serv: %s: only its owner says who reads it; your readers do nothing\n", app)
+		return nil
+	case owner != me, want.keep && n.Private():
+		return nil
 	}
+	was := n.Readers()
 	changed, err := n.SetReaders(ctx, append([]seal.Public{key.Public()}, want.readers...))
 	if err != nil {
 		return fmt.Errorf("app %q: %w", app, err)
@@ -142,6 +163,9 @@ func settle(ctx context.Context, n *node.Node, app string, owner, me chain.Addre
 			names = append(names, p.Name())
 		}
 		fmt.Fprintf(stdout, "serv: %s: private; who can read it: %s\n", app, strings.Join(names, ", "))
+		if off := slices.DeleteFunc(was, func(name string) bool { return slices.Contains(n.Readers(), name) }); len(off) > 0 {
+			fmt.Fprintf(stdout, "serv: %s: taken off, they read nothing that comes after this: %s\n", app, strings.Join(off, ", "))
+		}
 	}
 	return nil
 }

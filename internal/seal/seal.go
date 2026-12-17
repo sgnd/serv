@@ -62,6 +62,9 @@ var (
 	// ErrOld is the ErrBad of an entry that was sealed right before the app
 	// got a new data key. It can be written again.
 	ErrOld = fmt.Errorf("%w: sealed with a data key of before", ErrBad)
+	// ErrOpen means that an entry would go out in the open, and neither the
+	// log nor who runs the node says that this app is a public one.
+	ErrOpen = errors.New("nothing says yet whether the app is private: its owner writes first")
 )
 
 // Private is the key a reader opens data keys with.
@@ -125,6 +128,10 @@ func ParsePrivate(text string) (*Private, error) {
 	return private(key), nil
 }
 
+// IsPrivate reports whether text is meant to be a secret key: it must not be
+// shown then.
+func IsPrivate(text string) bool { return strings.HasPrefix(strings.TrimSpace(text), privateMark) }
+
 // String is the public key as text.
 func (p Public) String() string { return publicMark + hex.EncodeToString(p.key.Bytes()) }
 
@@ -161,6 +168,7 @@ type Log struct {
 	reader *Private      // nil: this node reads public apps only
 
 	mu      sync.Mutex
+	public  bool                  // it may be written in the open: its first entry was, or Open was told so
 	keys    [][keySize]byte       // by number; those of before stay, for who replays
 	readers map[[idSize]byte]bool // who has the newest one
 
@@ -183,11 +191,31 @@ func For(app chain.AppID, owner chain.Address, reader *Private) *Log {
 	return &Log{app: app, owner: owner, reader: reader}
 }
 
+// Public says that what the app writes may go out in the open, for as long as
+// its log does not make it private.
+func (l *Log) Public() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.public = true
+}
+
 // Private reports whether the entries read so far made the app private.
 func (l *Log) Private() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.keys) > 0
+}
+
+// Who are the names of the readers that have the newest data key.
+func (l *Log) Who() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var names []string
+	for id := range l.readers {
+		names = append(names, hex.EncodeToString(id[:6]))
+	}
+	slices.Sort(names)
+	return names
 }
 
 // Readers is the entry that opens the app to these readers and nobody else;
@@ -254,12 +282,15 @@ func (l *Log) grant(number uint32, key [keySize]byte, readers []Public) ([]byte,
 }
 
 // Seal makes the entry that goes to the chain of data. For a public app
-// that is data itself.
+// that is data itself; it is ErrOpen when nothing says that it is one.
 func (l *Log) Seal(sender chain.Address, data []byte) ([]byte, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.keys) == 0 || len(data) > 0 && data[0] == opKeys {
+	switch {
+	case len(data) > 0 && data[0] == opKeys, len(l.keys) == 0 && l.public:
 		return data, nil
+	case len(l.keys) == 0:
+		return nil, ErrOpen
 	}
 	if len(data) > MaxData {
 		return nil, fmt.Errorf("%w: %d bytes, limit %d in a private app", chain.ErrEntryTooLarge, len(data), MaxData)
@@ -286,6 +317,12 @@ func (l *Log) Seal(sender chain.Address, data []byte) ([]byte, error) {
 func (l *Log) Open(e chain.Entry) (data []byte, ok bool, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	defer func() {
+		// An app is private from its first entry on, or never.
+		if e.Seq == 0 && len(l.keys) == 0 && (err == nil || errors.Is(err, ErrBad)) {
+			l.public = true
+		}
+	}()
 	first := byte(0)
 	if len(e.Data) > 0 {
 		first = e.Data[0]
@@ -362,23 +399,42 @@ func (l *Log) take(e chain.Entry) error {
 		return err
 	}
 	if number == next {
-		key, err := l.mine(number, e.Data)
-		if err != nil {
-			return err
-		}
+		key := l.found[number].value
 		if key == nil {
-			key = l.found[number].value
+			if key, err = l.mine(number, e.Data); err != nil {
+				return err
+			}
 		}
 		if key == nil {
 			return ErrNoKey
 		}
+		if number > 0 { // only who has the key before it can have made this one
+			before, err := l.before(number, *key, e.Data[beforeAt:keysHead])
+			if err != nil || before != l.keys[number-1] {
+				return fmt.Errorf("%w: data key %d does not come from the one before it; the chain may show a log that is not the real one", ErrNoKey, number)
+			}
+		}
 		l.keys = append(l.keys, *key)
+		delete(l.found, number)
 		l.readers = map[[idSize]byte]bool{}
 	}
 	for grant := range slices.Chunk(e.Data[keysHead:], idSize+grantSize) {
 		l.readers[[idSize]byte(grant)] = true
 	}
 	return nil
+}
+
+// before opens the data key that came before that number. l.mu is held.
+func (l *Log) before(number uint32, key [keySize]byte, sealed []byte) (before [keySize]byte, err error) {
+	aead, err := chacha20poly1305.NewX(l.derive("before", number, key))
+	if err != nil {
+		return before, err
+	}
+	b, err := aead.Open(nil, sealed[:chacha20poly1305.NonceSizeX], sealed[chacha20poly1305.NonceSizeX:], nil)
+	if err != nil {
+		return before, err
+	}
+	return [keySize]byte(b), nil
 }
 
 // Find looks further on in the log for the keys of a reader that Open
@@ -401,11 +457,17 @@ func (l *Log) Find(entries []chain.Entry) {
 		}
 		next := uint32(len(l.keys) + len(l.found))
 		var newest []byte
-		if len(l.found) > 0 {
+		switch {
+		case len(l.found) > 0:
 			newest = l.found[next-1].check
+		case next > 0:
+			newest = l.check(next-1, l.keys[next-1])
 		}
 		number, err := l.read(e, next, newest)
 		if err != nil {
+			continue
+		}
+		if int(number) < len(l.keys) { // more readers of a key that is known
 			continue
 		}
 		k := l.found[number]
@@ -418,17 +480,13 @@ func (l *Log) Find(entries []chain.Entry) {
 		l.found[number] = k
 		// Who has a key has those before it.
 		for k.value != nil && number > uint32(len(l.keys)) && l.found[number-1].value == nil {
-			aead, err := chacha20poly1305.NewX(l.derive("before", number, *k.value))
-			if err != nil {
-				break
-			}
-			b, err := aead.Open(nil, k.before[:chacha20poly1305.NonceSizeX], k.before[chacha20poly1305.NonceSizeX:], nil)
+			before, err := l.before(number, *k.value, k.before)
 			number--
 			k = l.found[number]
-			if err != nil || len(b) != keySize || !hmac.Equal(l.check(number, [keySize]byte(b)), k.check) {
+			if err != nil || !hmac.Equal(l.check(number, before), k.check) {
 				break
 			}
-			k.value = (*[keySize]byte)(b)
+			k.value = &before
 			l.found[number] = k
 		}
 	}
@@ -467,18 +525,23 @@ func (l *Log) open(e chain.Entry) ([]byte, error) {
 	return text[4:][:n], nil
 }
 
-// Hide makes a value that is told to everybody, such as the root of the
-// state, one that nobody can check a guess with. Who can read the app can
-// still compare two of them. For a public app it is the value itself.
-func (l *Log) Hide(value [32]byte) [32]byte {
+// Cover gives what makes a value that is told to everybody, such as the root
+// of the state, one that nobody can check a guess with, as the log is now:
+// who was taken off cannot either. Readers at the same entry can still
+// compare two of them. For a public app it is the value itself.
+func (l *Log) Cover() func(value [32]byte) [32]byte {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.keys) == 0 {
-		return value
+		return func(value [32]byte) [32]byte { return value }
 	}
-	h := hmac.New(sha256.New, l.derive("what is told", 0, l.keys[0]))
-	h.Write(value[:])
-	return [32]byte(h.Sum(nil))
+	number := uint32(len(l.keys) - 1)
+	key := l.derive("what is told", number, l.keys[number])
+	return func(value [32]byte) [32]byte {
+		h := hmac.New(sha256.New, key)
+		h.Write(value[:])
+		return [32]byte(h.Sum(nil))
+	}
 }
 
 // about binds a sealed key to what it is for.

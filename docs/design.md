@@ -240,7 +240,9 @@ owner of the app in the contract can write such an entry. When a reader is
 taken off, the next one brings a new data key, with the one before it sealed
 inside: who is named later walks back from the newest key and reads the
 whole log. An entry sealed with an older key does nothing, and who wrote it
-at that very moment writes it again.
+at that very moment writes it again. The reader that was taken off can open
+such an entry: for the few seconds until every node has read the new key, it
+can still see what is written.
 
 All nodes must agree on which entries do nothing. One that nobody who may
 write sealed is such an entry, for every reader alike. One that this node
@@ -251,6 +253,14 @@ an owner cannot give two readers different keys unseen.
 `/_serv/status` tells the root of the state. Of a private app it tells a
 keyed hash of it, since a guess of a small state could be checked with the
 root itself.
+
+A node never takes silence for "public": it writes in the open only when the
+first entry of the log was, or who runs it says so. But **it believes the
+node of the chain it asks** about who owns an app and what its first entry
+is. One that lies can give a node that starts anew a log of its own making,
+and read what that node then writes. Use a node of the chain that is yours
+or that you trust. A node that runs already sees the lie: every new data key
+must hold the one before it.
 
 The reading key is made by serv, apart from the key of the account: that one
 is secp256k1, which a quantum computer gets from a signature.

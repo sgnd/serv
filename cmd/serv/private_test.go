@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/seal"
 	"github.com/sgnd/serv/internal/state"
@@ -165,7 +164,43 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	if _, err := open("blog", &privacy{}); err == nil || !strings.Contains(err.Error(), "public: true") {
 		t.Errorf("it becomes private: %v", err)
 	}
-	if err := settle(ctx, p, "blog", chain.Address{9}, mine.Address(), nil, privacy{}, &out); err != nil {
-		t.Errorf("an app of somebody else is taken as it is: %v", err)
+
+	// Somebody else took the name, and lets this account write to it.
+	theirOpen := func(app string, want *privacy) error {
+		t.Setenv("SERV_READ_KEY", secret)
+		defer t.Setenv("SERV_READ_KEY", "")
+		_, _, err := openApp(ctx, theirs, app, nil, want, &out)
+		return err
+	}
+	if err := mine.CreateApp(ctx, appID("taken")); err != nil {
+		t.Fatal(err)
+	}
+	for _, app := range []string{"taken", "blog"} {
+		if err := theirOpen(app, &privacy{}); err == nil {
+			t.Errorf("%s: what is meant to be private goes into an open app of somebody else", app)
+		}
+	}
+	if err := theirOpen("blog", &privacy{public: true}); err != nil {
+		t.Errorf("a public app of somebody else: %v", err)
+	}
+
+	// Without a word about readers they stay; with a list, who is missing is named.
+	if _, err := open("shop", &privacy{readers: readers}); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if _, err := open("shop", &privacy{keep: true}); err != nil || out.Len() > 0 {
+		t.Errorf("%v, %s", err, out.String())
+	}
+	if _, err := open("shop", &privacy{}); err != nil || !strings.Contains(out.String(), "taken off, they read nothing that comes after this: "+other.Public().Name()) {
+		t.Errorf("%v, %s", err, out.String())
+	}
+}
+
+// A secret key in the wrong place is not shown.
+func TestASecretKeyAmongTheReaders(t *testing.T) {
+	_, err := readersFrom([]string{"serv-read-secret-0123456789"}, func(name string) ([]byte, error) { return nil, errors.New(name) })
+	if err == nil || strings.Contains(err.Error(), "0123456789") {
+		t.Errorf("it says %v", err)
 	}
 }

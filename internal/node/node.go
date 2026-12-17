@@ -25,6 +25,11 @@ import (
 // reports: the source of the entries lied or the node skipped one.
 var ErrDiverged = errors.New("log does not match the chain head")
 
+// ErrBehind means that the chain says there are more entries than it gives.
+// A node of the chain may need a moment; nothing is taken from an answer
+// that leaves entries out.
+var ErrBehind = errors.New("the chain holds entries that it does not give")
+
 const readBatch = 256
 
 type Node struct {
@@ -32,6 +37,7 @@ type Node struct {
 	app    chain.AppID
 	sender chain.Address
 	seals  *seal.Log   // opens what was read and seals what is written
+	shut   atomic.Bool // the log got a key that this node has not: it cannot go on, and what it writes does nothing
 	begun  atomic.Bool // it has read the first entry of the log, which says whether the app is private, or saw that there is none
 
 	// now is what questions are answered from. It is never changed, only
@@ -57,9 +63,10 @@ type Node struct {
 // moment is the app after some entry.
 type moment struct {
 	machine *state.Machine
-	next    uint64     // seq of the next entry to apply
-	head    chain.Hash // head of the applied entries
-	clock   uint64     // time of the newest applied entry
+	next    uint64                  // seq of the next entry to apply
+	head    chain.Hash              // head of the applied entries
+	clock   uint64                  // time of the newest applied entry
+	cover   func([32]byte) [32]byte // see seal.Log.Cover
 }
 
 // writer is a Write that waits for what its entry gives back.
@@ -115,7 +122,7 @@ func (n *Node) Now() uint64 {
 
 // New returns a node for app on c. runner runs the app's code; nil gives a
 // node that serves the built-in services only and refuses calls to an app.
-// The node reads public apps only; see Read.
+// The node is for a public app, and writes it in the open; see Read.
 func New(c chain.Chain, app chain.AppID, sender chain.Address, runner state.Runner) *Node {
 	n := &Node{
 		chain: c, app: app, sender: sender, seals: seal.For(app, sender, nil),
@@ -124,13 +131,22 @@ func New(c chain.Chain, app chain.AppID, sender chain.Address, runner state.Runn
 		slots:   make(chan struct{}, perApp),
 		first:   make(chan struct{}, 1),
 	}
-	n.now.Store(&moment{machine: n.machine.Picture()})
+	n.seals.Public()
+	n.now.Store(&moment{machine: n.machine.Picture(), cover: n.seals.Cover()})
 	return n
 }
 
 // Read gives the node the key it reads a private app with, before the first
-// Sync. owner is the account that created the app.
+// Sync. owner is the account that created the app. From then on the node
+// writes in the open only when the log says that the app is public, or
+// Public does.
 func (n *Node) Read(owner chain.Address, key *seal.Private) { n.seals = seal.For(n.app, owner, key) }
+
+// Public says that an app that has no entry yet is to be a public one.
+func (n *Node) Public() { n.seals.Public() }
+
+// Readers are the names of the keys a private app is open to now.
+func (n *Node) Readers() []string { return n.seals.Who() }
 
 // Private reports whether what the app writes is sealed.
 func (n *Node) Private() bool { return n.seals.Private() }
@@ -245,7 +261,7 @@ type Status struct {
 
 func (n *Node) Status() Status {
 	now := n.now.Load()
-	return Status{Applied: now.next, Head: now.head, Root: n.seals.Hide(now.machine.Root())}
+	return Status{Applied: now.next, Head: now.head, Root: now.cover(now.machine.Root())}
 }
 
 // Sync applies every entry the chain holds that the node has not applied yet.
@@ -257,14 +273,41 @@ func (n *Node) Sync(ctx context.Context) error {
 // while others go on writing the end may never come. Several callers may
 // read the same entries at the same time; each is applied once.
 func (n *Node) syncLog(ctx context.Context, enough func() bool) error {
+	for again := false; ; again = true {
+		from := n.now.Load().next
+		if err := n.readLog(ctx, enough); err != nil {
+			return err
+		}
+		count, head, err := n.chain.Head(ctx, n.app)
+		if err != nil {
+			return fmt.Errorf("reading the chain head: %w", err)
+		}
+		now := n.now.Load()
+		switch {
+		case count == now.next && head != now.head:
+			return ErrDiverged
+		case count <= now.next:
+			n.begun.Store(true)
+			return nil
+		case enough != nil && enough():
+			return nil
+		case again && now.next == from: // it had the time to show them
+			return fmt.Errorf("%w: %d of %d", ErrBehind, now.next, count)
+		case again:
+			return nil // others go on writing
+		}
+	}
+}
+
+// readLog applies what the chain gives, until that is nothing or enough.
+func (n *Node) readLog(ctx context.Context, enough func() bool) error {
 	for enough == nil || !enough() {
 		entries, err := n.chain.Read(ctx, n.app, n.now.Load().next, readBatch)
 		if err != nil {
 			return fmt.Errorf("reading the log: %w", err)
 		}
 		if len(entries) == 0 {
-			n.begun.Store(true)
-			break
+			return nil
 		}
 		err = n.apply(entries)
 		if errors.Is(err, seal.ErrNoKey) { // it may have been named as a reader later
@@ -273,16 +316,10 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) error {
 			}
 			err = n.apply(entries)
 		}
+		n.shut.Store(errors.Is(err, seal.ErrNoKey))
 		if err != nil {
 			return err
 		}
-	}
-	count, head, err := n.chain.Head(ctx, n.app)
-	if err != nil {
-		return fmt.Errorf("reading the chain head: %w", err)
-	}
-	if now := n.now.Load(); count == now.next && head != now.head {
-		return ErrDiverged
 	}
 	return nil
 }
@@ -290,7 +327,9 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) error {
 // findKeys reads on to the end of the log, for what it says about keys.
 func (n *Node) findKeys(ctx context.Context) error {
 	for {
-		entries, err := n.chain.Read(ctx, n.app, n.seals.Seen(n.now.Load().next), readBatch)
+		next := n.now.Load().next
+		from := n.seals.Seen(next)
+		entries, err := n.chain.Read(ctx, n.app, from, readBatch)
 		if err != nil {
 			return fmt.Errorf("reading the log: %w", err)
 		}
@@ -298,6 +337,9 @@ func (n *Node) findKeys(ctx context.Context) error {
 			return nil
 		}
 		n.seals.Find(entries)
+		if n.seals.Seen(next) <= from {
+			return fmt.Errorf("%w: asked for entry %d, got others", ErrDiverged, from)
+		}
 	}
 }
 
@@ -331,6 +373,7 @@ func (n *Node) apply(entries []chain.Entry) error {
 			next:    e.Seq + 1,
 			head:    chain.Link(was.head, e),
 			clock:   max(was.clock, e.Time),
+			cover:   n.seals.Cover(),
 		}
 		// Both at once: who has the result of an entry also reads what it
 		// did, and a writer that comes later does not wait for its result.
@@ -388,6 +431,11 @@ func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
 func (n *Node) append(ctx context.Context, data []byte) (state.Result, error) {
 	if !n.begun.Load() { // it does not know yet whether the app is private: nothing may go out in the open
 		if err := n.syncLog(ctx, n.begun.Load); err != nil && !n.begun.Load() {
+			return state.Result{}, err
+		}
+	}
+	if n.shut.Load() { // what it seals does nothing and is paid for; maybe it was named again
+		if err := n.syncLog(ctx, func() bool { return !n.shut.Load() }); err != nil {
 			return state.Result{}, err
 		}
 	}

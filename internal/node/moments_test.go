@@ -231,7 +231,7 @@ func (e *endless) Read(ctx context.Context, app chain.AppID, from uint64, limit 
 }
 
 func (e *endless) Head(ctx context.Context, app chain.AppID) (uint64, chain.Hash, error) {
-	if e.away {
+	if e.away && e.reads == 2 {
 		return 0, chain.Hash{}, errors.New("the chain is away")
 	}
 	return e.Chain.Head(ctx, app)

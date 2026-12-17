@@ -147,3 +147,113 @@ func TestAPrivateAppGetsANewKey(t *testing.T) {
 		t.Errorf("%v: %+v, %+v", err, a.Status(), again.Status())
 	}
 }
+
+// blind is a chain whose node leaves entries out of its answers.
+type blind struct {
+	chain.Chain
+	off bool
+}
+
+func (b *blind) Read(ctx context.Context, app chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
+	if b.off {
+		return nil, nil
+	}
+	return b.Chain.Read(ctx, app, from, limit)
+}
+
+// Silence is not taken for "public": nothing goes out in the open unless the
+// log or who runs the node says that it may.
+func TestNothingGoesOutInTheOpenByMistake(t *testing.T) {
+	ctx := t.Context()
+	secret := state.EncodeKVSet("k", []byte("a secret"))
+	owner, second, app := chain.Address{1}, chain.Address{2}, chain.AppID{7}
+	mine := readingKey(t)
+	count := func(c chain.Chain) uint64 { n, _, _ := c.Head(ctx, app); return n }
+
+	mem := &chain.Mem{}
+	c := &blind{Chain: mem}
+	a := New(c, app, owner, nil)
+	a.Read(owner, mine)
+	early := New(c, app, second, nil) // it sees the log while that is empty
+	early.Read(owner, readingKey(t))
+	if err := early.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []*Node{a, early} {
+		if _, err := n.Write(ctx, secret); !errors.Is(err, seal.ErrOpen) || count(mem) != 0 {
+			t.Errorf("an app with nothing in it: %v, %d entries", err, count(mem))
+		}
+	}
+	if _, err := a.SetReaders(ctx, []seal.Public{mine.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := early.Write(ctx, secret); err == nil || count(mem) != 1 {
+		t.Errorf("who saw it empty: %v, %d entries", err, count(mem))
+	}
+
+	// The chain says there are entries, and gives none.
+	c.off = true
+	for name, n := range map[string]*Node{"not told": New(c, app, second, nil), "told it is public": New(c, app, second, nil)} {
+		if name == "not told" {
+			n.Read(owner, mine)
+		}
+		if err := n.Sync(ctx); !errors.Is(err, ErrBehind) {
+			t.Errorf("%s: it takes that for an empty log: %v", name, err)
+		}
+		if _, err := n.Write(ctx, secret); err == nil || count(mem) != 1 {
+			t.Errorf("%s: %v, %d entries", name, err, count(mem))
+		}
+	}
+
+	// A public app of somebody else says itself that it is public.
+	mem = &chain.Mem{}
+	if _, err := New(mem, app, owner, nil).Write(ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	b := New(mem, app, second, nil)
+	b.Read(owner, nil)
+	if err := b.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Write(ctx, secret); err != nil {
+		t.Error(err)
+	}
+}
+
+// A node that was taken off pays for nothing that does nothing.
+func TestANodeThatWasTakenOffDoesNotWrite(t *testing.T) {
+	ctx := t.Context()
+	c, app, owner, second := &chain.Mem{}, chain.AppID{7}, chain.Address{1}, chain.Address{2}
+	mine, hers := readingKey(t), readingKey(t)
+	a, b := New(c, app, owner, nil), New(c, app, second, nil)
+	a.Read(owner, mine)
+	b.Read(owner, hers)
+	both := []seal.Public{mine.Public(), hers.Public()}
+	name := func(who []seal.Public) {
+		t.Helper()
+		if _, err := a.SetReaders(ctx, who); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name(both)
+	for range 3 { // again and again: it catches up each time
+		if err := b.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		name(both[:1])
+		if err := b.Sync(ctx); !errors.Is(err, seal.ErrNoKey) {
+			t.Fatal(err)
+		}
+		before, _, _ := c.Head(ctx, app)
+		if _, err := b.Write(ctx, state.EncodeKVSet("k", nil)); !errors.Is(err, seal.ErrNoKey) {
+			t.Errorf("it writes: %v", err)
+		}
+		if after, _, _ := c.Head(ctx, app); after != before {
+			t.Error("it pays for an entry that does nothing")
+		}
+		name(both)
+	}
+	if _, err := b.Write(ctx, state.EncodeKVSet("k", []byte("v"))); err != nil {
+		t.Errorf("named again: %v", err)
+	}
+}

@@ -44,6 +44,9 @@ func (n *Node) Handler() http.Handler {
 // The handler has no sign-in: whoever reaches it reads and changes all of the
 // app, and writes with the node's account. It is for a local address only,
 // as the port of a database is; visitors get Handler.
+//
+// A page of another site in a browser on this computer gets nothing from it
+// either, not even whether something is there.
 func (n *Node) Services() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_serv/status", n.status)
@@ -144,7 +147,15 @@ func (n *Node) Services() http.Handler {
 	})
 	mux.HandleFunc(strings.TrimSuffix(s3Root, "/"), n.serveS3) // the list of buckets, without the slash
 	mux.HandleFunc(s3Root, n.serveS3)
-	return Guard(n.rented(mux))
+	inner := n.rented(mux)
+	return Guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" || site == "same-site" {
+			http.Error(w, "another site gets nothing here", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		inner.ServeHTTP(w, r)
+	}))
 }
 
 // status tells where the node stands: nothing about what the app holds.
