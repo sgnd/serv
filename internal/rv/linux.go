@@ -287,19 +287,13 @@ func (m *Machine) syscall() bool {
 		case !inMemory(a1, a2):
 			ret = fail(eINVAL)
 		case a0 == 2: // standard error: kept apart, and cut off when it is full
-			for i := range min(a2, MaxIO-min(uint64(len(m.errors)), MaxIO)) {
-				b, _ := m.read(a1+i, 1) // in range: checked above
-				m.errors = append(m.errors, byte(b))
-			}
+			m.errors = append(m.errors, m.bytes(a1, min(a2, MaxIO-min(uint64(len(m.errors)), MaxIO)))...) // in range: checked above
 			m.charge(a2)
 			ret = a2
 		case done > MaxIO || a2 > MaxIO-done: // the program can write over the machine's notes: trust none
 			ret = fail(eNOMEM)
 		default:
-			for i := range a2 {
-				b, _ := m.read(a1+i, 1) // in range: checked above
-				m.write(OutputBase+done+i, 1, b)
-			}
+			m.Load(OutputBase+done, m.bytes(a1, a2)) // in range: checked above
 			m.write(kOutputLen, 8, done+a2)
 			m.charge(a2)
 			ret = a2
@@ -314,9 +308,8 @@ func (m *Machine) syscall() bool {
 		default:
 			size = min(size, MaxIO) // the program can write over the machine's notes: trust none
 			n := min(a2, size-min(done, size))
-			for i := range n {
-				b, _ := m.read(InputBase+done+i, 1)
-				m.write(a1+i, 1, b)
+			if n > 0 {
+				m.Load(a1, m.bytes(InputBase+done, n))
 			}
 			m.write(kInputRead, 8, done+n)
 			m.charge(n)
@@ -553,12 +546,7 @@ func (m *Machine) LinuxErrors() []byte { return slices.Clone(m.errors) }
 // LinuxOutput is what a program in Linux mode wrote to standard output so far.
 func (m *Machine) LinuxOutput() []byte {
 	n := min(m.kernel(kOutputLen), MaxIO)
-	out := make([]byte, n)
-	for i := range out {
-		v, _ := m.read(OutputBase+uint64(i), 1)
-		out[i] = byte(v)
-	}
-	return out
+	return m.bytes(OutputBase, n)
 }
 
 // atomic runs an instruction of the A extension. A load-reserved marks its
@@ -824,6 +812,13 @@ func (m *Machine) drop(addr, length uint64) {
 // step. Moving more costs more steps, so the step limit of a run also
 // limits the work of its system calls.
 const bytesAStep = 16
+
+// What a program pays in steps for work that is not an instruction of its
+// own: every system call, and every page of memory it did not have.
+const (
+	callSteps = 50
+	pageSteps = 128
+)
 
 // vector is readv, writev and pread64: each is the plain call, for every
 // piece or from another place.

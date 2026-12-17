@@ -82,6 +82,7 @@ type Machine struct {
 	skipped  uint64   // nanoseconds the clock jumped while every thread slept
 	resched  bool     // the running thread gives up its turn after this step
 	reserved uint64   // address of the last load-reserved plus one, or 0
+	kept     uint64   // bytes of files kept since the run or the request began
 	// Room is the most pages of memory the program may take; 0 is no limit.
 	Room int
 	// Files is where a program in Linux mode keeps its files; nil is no files.
@@ -212,8 +213,10 @@ func (m *Machine) page(addr uint64) *page {
 	p := m.pages[n]
 	if p == nil || !m.mine[n] {
 		fresh := new(page)
-		if p != nil {
+		if p != nil { // paid for by whoever made the copy of the machine
 			fresh.data = p.data
+		} else if m.Linux {
+			m.Cycles += pageSteps
 		}
 		if m.pages == nil {
 			m.pages = make(map[uint64]*page)
@@ -230,6 +233,19 @@ func (m *Machine) page(addr uint64) *page {
 	p.root.Store(nil)
 	e.number, e.page, e.writes = n+1, p, true
 	return p
+}
+
+// bytes copies n bytes of memory at addr, which must be in memory.
+func (m *Machine) bytes(addr, n uint64) []byte {
+	out := make([]byte, n)
+	for rest := out; len(rest) > 0; {
+		size := min(uint64(len(rest)), PageSize-addr%PageSize)
+		if p := m.at(addr); p != nil {
+			copy(rest[:size], p.data[addr%PageSize:])
+		}
+		rest, addr = rest[size:], addr+size
+	}
+	return out
 }
 
 // share gives m the memory of from. Both go on with it: whoever writes to a
@@ -294,6 +310,7 @@ func hashRange(b []byte) [32]byte {
 // Proof is what shows the content of one leaf of memory to someone who
 // holds only the root: the leaf, then its sibling at every height.
 func (m *Machine) Proof(leaf uint64) []byte {
+	clear(m.near[:]) // as in MemoryRoot: it makes roots of pages
 	numbers := m.pageNumbers()
 	value := m.node(numbers, 0, leaf)
 	out := append(make([]byte, 0, LeafSize*(1+TreeDepth)), value[:]...)
@@ -686,6 +703,7 @@ func (m *Machine) Step() {
 		}
 		writes = false
 		if m.Linux {
+			m.Cycles += callSteps
 			if !m.syscall() {
 				return
 			}

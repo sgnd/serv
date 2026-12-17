@@ -367,7 +367,7 @@ func TestLinksAreBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, looked := p.follow("x"); looked > 1000 {
-		t.Errorf("a link to itself was followed for %d names", looked)
+	if _, looked := p.follow("x"); looked > 100_000 {
+		t.Errorf("a link to itself was followed for %d steps", looked)
 	}
 }

@@ -157,7 +157,8 @@ depends on when a node runs the request.
 Known limits of files: a program works on its own copy of a file, so two
 open copies of one file do not see each other and the last one closed
 wins; a folder is there only while a file is in it; a file a program
-writes is at most 1 MiB. A request may take 250 million steps, and bytes moved by system calls count as steps. A
+writes is at most 1 MiB, and one request keeps at most 64 MiB; memory asked for
+at a high address (`MAP_FIXED`) uses up the addresses below it. A request may take 250 million steps, and bytes moved by system calls count as steps. A
 read-only request still holds the node's lock while it runs.
 
 Not there yet: the judge on the chain does not know Linux mode (a result of

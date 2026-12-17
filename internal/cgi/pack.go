@@ -308,7 +308,7 @@ func unpack(code []byte) (*pack, error) {
 	for name := range p.links {
 		dir, entry := strings.TrimPrefix(path.Dir(name), "."), path.Base(name)
 		end, work := p.follow(name)
-		if looked += work; looked > 1<<20 { // a chain of chains: an image needs a few thousand
+		if looked += work; looked > 1<<24 { // a chain of chains: an image needs a few thousand
 			return nil, errors.New("the links of the package lead on too far")
 		}
 		if _, folder := p.folders[end]; folder {
@@ -363,7 +363,8 @@ func (p *pack) start() {
 }
 
 // follow is the name of what name stands for, when it or a folder on the
-// way to it is a link, and how many names were looked up for it.
+// way to it is a link, and what finding
+// it out cost, in steps.
 func (p *pack) follow(name string) (string, int) {
 	if len(p.links) == 0 {
 		return name, 0
@@ -375,7 +376,7 @@ func (p *pack) follow(name string) (string, int) {
 			if end < len(name) && name[end] != '/' {
 				continue
 			}
-			looked++
+			looked += 24 + end/2 // a name of 200 bytes takes longer to look up than one of 10
 			if target, ok := p.links[name[:end]]; ok {
 				name = strings.TrimPrefix(path.Clean("/"+target+name[end:]), "/")
 				changed = true
@@ -431,7 +432,7 @@ type tree struct {
 // Follow implements rv.Follower.
 func (t *tree) Follow(name string) string {
 	name, looked := t.pack.follow(name)
-	t.work += 4 * uint64(looked)
+	t.work += uint64(looked)
 	return name
 }
 
@@ -531,5 +532,8 @@ func (t *tree) List(folder string) (entries []string, ok bool, work uint64) {
 		}
 	}
 	entries = slices.DeleteFunc(entries, func(e string) bool { return isFolder[e] })
-	return entries, ok || folder == "", work + uint64(len(entries))
+	for _, e := range entries { // put in order, compared and copied
+		work += 20 + uint64(len(e))
+	}
+	return entries, ok || folder == "", work
 }

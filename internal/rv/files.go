@@ -81,8 +81,8 @@ func (m *Machine) sum(f *openFile) [32]byte {
 	return digest
 }
 
-// OpenSize is how many bytes the files hold that the program has open to
-// write to.
+// OpenSize is how many bytes the machine holds for the program outside its
+// memory: files it has open to write to, and what is in its sockets.
 func (m *Machine) OpenSize() uint64 {
 	var n uint64
 	for _, f := range m.files {
@@ -90,7 +90,15 @@ func (m *Machine) OpenSize() uint64 {
 			n += uint64(len(f.data))
 		}
 	}
-	return n
+	if m.net != nil {
+		n += uint64(len(m.net.response))
+		for _, s := range m.net.socks {
+			if s != nil {
+				n += uint64(len(s.in) + len(s.out) + 32*len(s.watch))
+			}
+		}
+	}
+	return n + uint64(len(m.errors))
 }
 
 const (
@@ -99,6 +107,9 @@ const (
 	maxPath   = 1024
 	// MaxFileName is the longest name of a file, in bytes.
 	MaxFileName = 200
+	// MaxKept is the most bytes of files one run, or one request to a
+	// server, may have kept, every time a file is kept counted.
+	MaxKept = 64 << 20
 
 	eIO          = 5
 	eFAULT       = 14
@@ -186,6 +197,11 @@ func (m *Machine) fileName(folder, addr uint64) (name string, wrong uint64) {
 	}
 	m.charge(uint64(16 * len(raw)))
 	name = strings.TrimPrefix(path.Clean("/"+string(raw)), "/")
+	if len(name) <= MaxFileName {
+		if f, ok := m.Files.(Follower); ok { // from here on a file has one name
+			name = f.Follow(name)
+		}
+	}
 	if len(name) > MaxFileName {
 		return "", eNAMETOOLONG
 	}
@@ -206,7 +222,9 @@ func (m *Machine) flush(f *openFile) bool {
 	if !f.dirty || f.gone {
 		return true
 	}
-	if m.Files == nil || m.Files.Write(f.name, f.data) != nil {
+	m.charge(2 * uint64(len(f.data)))
+	m.kept += uint64(len(f.data))
+	if m.Files == nil || m.kept > MaxKept || m.Files.Write(f.name, f.data) != nil {
 		m.FilesLost++
 		return false
 	}
@@ -237,9 +255,6 @@ func (m *Machine) stat(addr uint64, name string, size uint64, folder bool) uint6
 		mode = 0o040755
 	}
 	number := fnv.New64a() // a loader takes two files with one number for the same file
-	if f, ok := m.Files.(Follower); ok {
-		name = f.Follow(name)
-	}
 	number.Write([]byte(name))
 	m.write(addr+8, 8, number.Sum64())
 	m.write(addr+16, 4, mode)
@@ -330,8 +345,8 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if !inMemory(a1, n) {
 			return failed(eINVAL), true
 		}
-		for i := range n {
-			m.write(a1+i, 1, uint64(f.data[f.pos+i]))
+		if n > 0 { // pos can be past the end
+			m.Load(a1, f.data[f.pos:f.pos+n])
 		}
 		f.pos += n
 		m.charge(n)
@@ -353,12 +368,10 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eFBIG), true
 		}
 		if end := f.pos + a2; end > uint64(len(f.data)) {
+			m.charge(end - uint64(len(f.data)))
 			f.data = append(f.data, make([]byte, end-uint64(len(f.data)))...)
 		}
-		for i := range a2 {
-			b, _ := m.read(a1+i, 1) // in range: checked above
-			f.data[f.pos+i] = byte(b)
-		}
+		copy(f.data[f.pos:], m.bytes(a1, a2)) // in range: checked above
 		f.pos += a2
 		f.dirty = f.dirty || a2 > 0
 		m.charge(a2)
@@ -390,6 +403,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case a1 <= uint64(len(f.data)):
 			f.data = f.data[:a1]
 		default:
+			m.charge(a1 - uint64(len(f.data)))
 			f.data = append(f.data, make([]byte, a1-uint64(len(f.data)))...)
 		}
 		f.dirty = true
@@ -399,7 +413,6 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if f == nil {
 			return 0, false
 		}
-		m.charge(uint64(len(f.data)))
 		if !m.flush(f) {
 			return failed(eIO), true
 		}
@@ -534,7 +547,6 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		}
 		for _, f := range m.files { // what was written to it and is not kept yet goes along
 			if f != nil && f.dirty && !f.gone && f.name == from {
-				m.charge(uint64(len(f.data)))
 				if !m.flush(f) {
 					return failed(eIO), true
 				}
@@ -562,7 +574,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case !m.Files.Remove(from): // it came with the program
 			return failed(eROFS), true
 		}
-		if m.Files.Write(to, data) != nil {
+		if m.kept += uint64(len(data)); m.kept > MaxKept || m.Files.Write(to, data) != nil {
 			m.FilesLost++
 			return failed(eIO), true
 		}

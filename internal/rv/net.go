@@ -150,7 +150,7 @@ func (m *Machine) Deliver(request []byte, wall uint64) bool {
 	if m.Halt != Waiting || m.net == nil || len(request) > MaxIO {
 		return false
 	}
-	m.net.response = nil
+	m.net.response, m.kept = nil, 0
 	m.net.arriving = &socket{kind: sockConnection, in: slices.Clone(request)}
 	for _, s := range m.net.socks {
 		if s != nil && s.kind == sockListening {
@@ -356,9 +356,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			ret = failed(eAGAIN)
 		default:
 			n := min(a2, left)
-			for i := range n {
-				m.write(a1+i, 1, uint64(s.in[s.pos+i]))
-			}
+			m.Load(a1, s.in[min(s.pos, uint64(len(s.in))):][:n])
 			s.pos += n
 			m.charge(n)
 			ret = n
@@ -374,10 +372,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 		case uint64(len(s.out))+a2 > MaxIO: // an answer has a size
 			ret = failed(ePIPE)
 		default:
-			for i := range a2 {
-				b, _ := m.read(a1+i, 1)
-				s.out = append(s.out, byte(b))
-			}
+			s.out = append(s.out, m.bytes(a1, a2)...)
 			m.charge(a2)
 			ret = a2
 			if s.kind == sockDialed && !m.answer(s) {
@@ -446,7 +441,9 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 // It reports false when an answer does not fit.
 func (m *Machine) answer(s *socket) bool {
 	for len(s.out) > 0 && !s.noMore {
-		m.charge(uint64(len(s.out))) // the service reads all of it, every time
+		// The service reads the head of what there is every time.
+		m.Cycles += 1000 + min(uint64(len(s.out)), 16<<10)
+		m.charge(uint64(len(s.out)))
 		reply, used, cost, last := m.Service.Answer(s.port, s.out)
 		if used <= 0 || used > len(s.out) {
 			return true // not a whole request yet
@@ -712,10 +709,7 @@ func (m *Machine) pipeCall(s *socket) uint64 {
 			return wait()
 		}
 		n = min(n, room)
-		for i := range n {
-			b, _ := m.read(addr+i, 1) // in range: checked above
-			r.in = append(r.in, byte(b))
-		}
+		r.in = append(r.in, m.bytes(addr, n)...) // in range: checked above
 		m.charge(n)
 		m.happened(r)
 		return n

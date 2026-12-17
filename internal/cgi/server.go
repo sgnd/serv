@@ -52,12 +52,15 @@ func (r *Runner) start(hash [32]byte, code []byte, store state.Store) {
 	r.sum = nil
 	m.Room = r.pages()
 	m.RunUntil(StartLimit)
-	if m.Halt == rv.Waiting && m.FilesLost == 0 && m.Pages() <= r.pages() {
+	if m.Halt == rv.Waiting && m.FilesLost == 0 && used(m) <= r.pages() {
 		m.Files, m.Service = nil, nil
 		sum := m.Hash()
 		r.server, r.sum = m, sum[:]
 	}
 }
+
+// used is the memory of a server in pages, with what the machine holds for it.
+func used(m *rv.Machine) int { return m.Pages() + int(m.OpenSize()/rv.PageSize) }
 
 func (r *Runner) pages() int {
 	if r.Pages > 0 {
@@ -122,7 +125,7 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 	case m.Halt != rv.Waiting:
 		return nil, fmt.Errorf("the program stopped with fault %d at %#x", m.Halt, m.PC)
 	}
-	if m.Pages() > r.pages() {
+	if used(m) > r.pages() {
 		return nil, fmt.Errorf("the program holds more than %d MiB of memory", r.pages()>>8)
 	}
 	status, kind, extra, answer, err := parseAnswer(m.Response())

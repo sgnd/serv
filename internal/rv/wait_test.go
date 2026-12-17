@@ -470,3 +470,64 @@ func TestCopiesShareMemory(t *testing.T) {
 }
 
 func first(m *Machine) uint64 { v, _ := m.read(scratch, 8); return v }
+
+// linked is a shelf where the folder l is another name of the folder d.
+type linked struct{ shelf }
+
+func (linked) Follow(name string) string {
+	if rest, ok := strings.CutPrefix(name, "l/"); ok {
+		return "d/" + rest
+	}
+	return name
+}
+
+// A file has one name, also when it was opened through a link.
+func TestAFileOpenedThroughALinkIsRemoved(t *testing.T) {
+	s := linked{shelf{}}
+	m := fileMachine(s)
+	m.Load(nameAt, []byte("l/a\x00"))
+	m.Load(nameAt+64, []byte("d/a\x00"))
+	m.Load(scratch, []byte("text"))
+	fd := uint64(sys(m, 56, atHere, nameAt, 0x42))
+	sys(m, callPut, fd, scratch, 4)
+	sys(m, 82, fd)
+	sys(m, callPut, fd, scratch, 4)
+	if got := sys(m, 35, atHere, nameAt+64, 0); got != 0 {
+		t.Errorf("remove: %d", got)
+	}
+	if sys(m, 57, fd); len(s.shelf) != 0 {
+		t.Errorf("it is back: %q", s.shelf)
+	}
+}
+
+// One run keeps only so much, however cheap it would be to make.
+func TestOneRunKeepsALimitedAmount(t *testing.T) {
+	s := shelf{}
+	m := fileMachine(s)
+	kept := 0
+	for i := range 100 {
+		m.Load(nameAt, []byte{'a' + byte(i/10), '0' + byte(i%10), 0})
+		fd := uint64(sys(m, 56, atHere, nameAt, 0x42))
+		sys(m, 46, fd, MaxIO)
+		if got := sys(m, 57, fd); got == 0 {
+			kept++
+		} else if got != -eIO {
+			t.Fatalf("close: %d", got)
+		}
+	}
+	if kept != MaxKept/MaxIO || len(s) != kept || m.FilesLost != uint64(100-kept) {
+		t.Errorf("%d files of 1 MiB were kept, %d lost", kept, m.FilesLost)
+	}
+}
+
+// A root that a proof made is forgotten by the next write too.
+func TestAWriteAfterAProof(t *testing.T) {
+	m, plain := linuxMachine(ecallWord), linuxMachine(ecallWord)
+	m.write(scratch, 8, 1)
+	m.Proof(scratch >> leafBits)
+	m.write(scratch, 8, 2)
+	plain.write(scratch, 8, 2)
+	if m.MemoryRoot() != plain.MemoryRoot() {
+		t.Error("the root is the one before the write")
+	}
+}
