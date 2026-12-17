@@ -184,8 +184,8 @@ curl http://127.0.0.1:7379/list
 
 In Go, `cgi.Serve(handler)` from the standard library is all it takes. The
 block time and the sender of a request are in `SERV_TIME` and `SERV_SENDER`.
-A request may take 50 million steps (about five seconds; bytes read and written count too). A program that fails or runs longer
-changes nothing.
+A request may take 250 million steps (about five seconds; bytes read and
+written count too). A program that fails or runs longer changes nothing.
 
 A program that listens on a port instead is a server: serv starts it once
 and it stays running, with what it keeps in memory
@@ -199,8 +199,28 @@ the app is then a package, a tar archive with the program as the file
 `serv.yaml`, `files:` names the folder and `serv up` packs it with the
 code; an archive made with `tar` works the same. What the program writes is stored for
 the app and lies over the files of the package: a file can be written
-over, a folder lists both. Links are not there yet, a file holds at most
-1 MiB, and a package with its program at most 16 MiB.
+over, a folder lists both. A file a program writes holds at most 1 MiB, a
+package at most 64 MiB, and 128 MiB when it is unpacked.
+
+The file system of a container image is such a package. That is how an app
+in Python or JavaScript runs: the image of the language for
+`linux/riscv64`, and in it your script as the executable file `/app`, with
+the interpreter in its first line:
+
+```dockerfile
+FROM --platform=linux/riscv64 python:3.13-alpine
+COPY app.py /app
+```
+
+```sh
+head -1 app.py                                      # #!/usr/local/bin/python3
+docker build -o type=tar,dest=app.tar . && gzip app.tar
+```
+
+and `code: app.tar.gz` in `serv.yaml`. The script listens on the port in
+`PORT`. The image of Python brings no compiled modules, and compiling them
+at every start takes longer than a start may: see the row of Python in
+[docs/compatibility.md](docs/compatibility.md).
 
 A Linux program reaches the SQL database of its app over HTTP at the
 address in `SERV_URL` (`http://127.0.0.1:7378`), with the same two calls a

@@ -273,3 +273,63 @@ func TestDeepPackagesAreBounded(t *testing.T) {
 		t.Errorf("a package of 370,000 folders: %v", err)
 	}
 }
+
+// shelf is a store of a test, in memory.
+type shelf map[string][]byte
+
+func (s shelf) Get(k string) ([]byte, bool)  { v, ok := s[k]; return v, ok }
+func (s shelf) Set(k string, v []byte) error { s[k] = bytes.Clone(v); return nil }
+func (s shelf) Del(k string) error           { delete(s, k); return nil }
+func (s shelf) Keys(p string) ([]string, int) {
+	var keys []string
+	for k := range s {
+		if strings.HasPrefix(k, p) {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	return keys, len(s)
+}
+
+// What a program sees of its files: the package, what is stored over it, and
+// never a name that is none.
+func TestTheFilesOfAProgram(t *testing.T) {
+	code, err := Pack(elf, map[string][]byte{"pages/a": []byte("old"), "conf": nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := unpack(code)
+	p.links["now"] = "pages"
+	s := shelf{"other": nil}
+	for _, odd := range []string{"", "pages//x", "pages/", "pages/./h", "pages/../up", "nul\x00", strings.Repeat("n", rv.MaxFileName+1)} {
+		s[filePrefix+odd] = nil
+	}
+	f := &tree{store: s, pack: p}
+	list := func(folder string) string {
+		entries, ok, _ := f.List(folder)
+		return fmt.Sprint(strings.Join(entries, " "), " ", ok)
+	}
+	if got := list("pages"); got != "a true" {
+		t.Errorf("names that are none are told: %q", got)
+	}
+	for name, data := range map[string]string{"now/b": "new", "pages/a": "over", "deep/er/c": ""} {
+		if err := f.Write(name, []byte(data)); err != nil {
+			t.Fatal(name, err)
+		}
+	}
+	if got := list("now"); got != "a b true" {
+		t.Errorf("through a link: %q", got)
+	}
+	if got := list("deep"); got != "er/ true" {
+		t.Errorf("a stored folder: %q", got)
+	}
+	if data, _ := f.Read("pages/a"); string(data) != "over" {
+		t.Errorf("written over: %q", data)
+	}
+	if !f.Remove("pages/a") || f.Remove("pages/a") || f.Remove("conf") || !f.Remove("deep/er/c") {
+		t.Error("only what is stored can be removed")
+	}
+	if data, _ := f.Read("now/a"); string(data) != "old" || list("deep") != " false" {
+		t.Errorf("after removal: %q, %q", data, list("deep"))
+	}
+}

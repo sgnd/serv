@@ -358,6 +358,9 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				return err
 			}
 			if app.Files != "" {
+				if !bytes.HasPrefix(code, []byte("\x7fELF")) {
+					return fmt.Errorf("%s: files: goes with code that is one Linux program; %q is something else (a package brings its own files)", name, app.Code)
+				}
 				// Everything in the folder goes to the chain, where anyone reads it.
 				files, err := readSite(root, app.Files)
 				if err != nil {
@@ -370,7 +373,12 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				if code, err = cgi.Pack(code, packed); err != nil {
 					return fmt.Errorf("%s: %w", name, err)
 				}
-				fmt.Fprintf(stdout, "serv: %s: %d files packed with the code\n", name, len(files))
+				fmt.Fprintf(stdout, "serv: %s: %d files packed with the code (names that begin with a point are left out)\n", name, len(files))
+			}
+			if cgi.IsProgram(code) { // before it is paid for
+				if err := cgi.Check(code); err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
 			}
 			if cur, ok := n.AppHash(); ok && cur == sha256.Sum256(code) {
 				fmt.Fprintf(stdout, "serv: %s: code unchanged\n", name)

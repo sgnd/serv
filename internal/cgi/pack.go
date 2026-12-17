@@ -53,6 +53,12 @@ func IsProgram(code []byte) bool {
 	return bytes.HasPrefix(code, []byte("\x7fELF")) || isTar(code) || bytes.HasPrefix(code, gzipMagic)
 }
 
+// Check reports why code, for which IsProgram is true, can be no app.
+func Check(code []byte) error {
+	_, err := unpack(code)
+	return err
+}
+
 func isTar(code []byte) bool {
 	return len(code) >= tarBlock && string(code[257:262]) == "ustar"
 }

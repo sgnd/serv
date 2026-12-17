@@ -24,6 +24,9 @@ import (
 const (
 	MaxImage  = 64 << 20 // bytes of one database
 	MaxAnswer = 4 << 20  // bytes of one query answer
+	// MaxWritten is the most bytes a write answers with (RETURNING): what
+	// fits every way to ask, also from inside an app.
+	MaxWritten = 500_000
 )
 
 // denied are the SQL functions whose result depends on the node, not the log.
@@ -99,6 +102,9 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(answer) > MaxWritten { // before anything is kept
+		return nil, nil, fmt.Errorf("the rows a write answers with are above the limit of %d bytes; nothing was written", MaxWritten)
+	}
 	unlock(true)
 	own(db)
 	err = db.Exec("COMMIT")
@@ -153,7 +159,7 @@ func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer [
 	}
 	columns := columnNames(stmt)
 	rows, err := collect(db, stmt)
-	if err != nil {
+	if err := errors.Join(err, stmt.Err()); err != nil {
 		return nil, err
 	}
 	return json.Marshal(map[string]any{"columns": columns, "rows": rows})
@@ -167,7 +173,8 @@ func columnNames(stmt *sqlite3.Stmt) []string {
 	return names
 }
 
-// collect runs stmt to its end and returns its rows.
+// collect runs stmt to its end and returns its rows. Whether it ended well
+// is for the caller to ask: stmt.Err.
 func collect(db *sqlite3.Conn, stmt *sqlite3.Stmt) ([][]any, error) {
 	rows := [][]any{}
 	size := 0
@@ -200,7 +207,7 @@ func collect(db *sqlite3.Conn, stmt *sqlite3.Stmt) ([][]any, error) {
 		}
 		rows = append(rows, row)
 	}
-	return rows, stmt.Err()
+	return rows, nil
 }
 
 // Columns prepares one statement and tells the columns it answers with. It

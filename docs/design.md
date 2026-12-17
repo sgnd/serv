@@ -126,7 +126,7 @@ and leaves nothing a node could answer differently:
 
 Linux mode adds to the instruction set what compiled programs use: the
 short (compressed) instructions, atomics, and floating point with one
-canonical NaN and the default rounding only. The hash of a machine in Linux
+canonical NaN and, in arithmetic, the default rounding only. The hash of a machine in Linux
 mode covers the float registers, every thread and the clock.
 
 `internal/cgi` makes such a program an app of a node: one run for every
@@ -143,7 +143,7 @@ machine as one connection that already holds the request in HTTP; the
 copy runs until the program has closed the connection and sleeps again.
 For a request in the log the copy then takes the place of the machine and
 its hash is stored in the state, so nodes whose programs differ in memory
-differ in their state root. A server holds 64 MiB at most, and every page
+differ in their state root. A server holds 128 MiB at most, and every page
 it holds is charged to the request as steps, because every request copies
 the machine and every request in the log hashes it. The answer is read by
 rules of serv's own, not by a library: whether an answer is accepted
@@ -155,8 +155,8 @@ depends on when a node runs the request.
 
 Known limits of files: a program works on its own copy of a file, so two
 open copies of one file do not see each other and the last one closed
-wins; a folder cannot be listed; a file is at most 1 MiB. A request may
-take 50 million steps, and bytes moved by system calls count as steps. A
+wins; a folder is there only while a file is in it; a file a program
+writes is at most 1 MiB. A request may take 250 million steps, and bytes moved by system calls count as steps. A
 read-only request still holds the node's lock while it runs.
 
 Not there yet: the judge on the chain does not know Linux mode (a result of

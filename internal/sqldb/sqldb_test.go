@@ -148,3 +148,14 @@ func TestReturningAnswersWithRows(t *testing.T) {
 		}
 	}
 }
+
+// A write that would answer with too much is not done.
+func TestALargeReturningWritesNothing(t *testing.T) {
+	image, _, err := (Engine{}).Exec(nil, 0, "CREATE TABLE t (x)", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := (Engine{}).Exec(image, 0, "INSERT INTO t SELECT printf('%.*c', 600000, 'x') RETURNING x", nil); err == nil || !strings.Contains(err.Error(), "nothing was written") {
+		t.Errorf("600,000 bytes from a write: %v", err)
+	}
+}

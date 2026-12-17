@@ -13,8 +13,9 @@ import (
 // itself, so a program compiled for Linux on RISC-V runs unchanged, with no
 // Linux kernel inside. Threads take turns in an order fixed by the count of
 // steps, never by time. The clock counts the machine's own steps and jumps
-// ahead when every thread sleeps. There are no files and no network. What the program reads from
-// standard input is the input of the run; what it writes to standard output
+// ahead when every thread sleeps. Files are in files.go, and
+// what stands for a network in net.go. What the program reads from standard
+// input is the input of the run; what it writes to standard output
 // is the output.
 //
 // The judge on the chain (contracts/ServStep.sol) does not know this mode

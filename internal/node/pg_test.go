@@ -610,6 +610,7 @@ func TestPgBinary(t *testing.T) {
 		{oidBool, "\x01", "true"},
 		{oidText, "it's", "it's"},
 		{oidDate, "\x00\x00\x00\x00", "2000-01-01"},
+		{oidFloat8, "\x40\x14\x00\x00\x00\x00\x00\x00", "5"},
 		{oidDate, "\xff\xff\xff\xff", "1999-12-31"},
 		{oidTimestamp, "\xff\xff\xff\xff\xff\xff\xff\xff", "1999-12-31 23:59:59.999999"},
 		{oidTimestamptz, "\x00\x00\x00\x00\x00\x0f\x42\x40", "2000-01-01 00:00:01+00"},
@@ -622,5 +623,58 @@ func TestPgBinary(t *testing.T) {
 		if got, err := pgBinary([]byte("abc"), kind, 1); err == nil {
 			t.Errorf("kind %d of three bytes was read as %q", kind, got)
 		}
+	}
+	for _, c := range []struct {
+		kind  uint32
+		value string
+	}{{oidDate, "\x7f\xff\xff\xff"}, {oidDate, "\x80\x00\x00\x00"}, {0, "ABCD"}} { // infinity, -infinity, and no kind
+		if got, err := pgBinary([]byte(c.value), c.kind, 1); err == nil {
+			t.Errorf("kind %d, %q was read as %q", c.kind, c.value, got)
+		}
+	}
+}
+
+// A prepared statement that is given back makes room for another of its
+// name; a number with a point stays one.
+func TestPostgresDeallocateAndFloats(t *testing.T) {
+	_, addr := pgServer(t)
+	p := pgDial(t, addr)
+	prepare := func(name, sql string) string {
+		p.send('P', z(name), z(sql), u16(1), u32(oidFloat8))
+		p.send('S')
+		return p.until('Z')
+	}
+	if got := prepare("s1", "SELECT $1/2"); got != "1 Z(I)" {
+		t.Fatal(got)
+	}
+	p.send('B', z(""), z("s1"), u16(0), u16(1), val("5.0"), u16(0))
+	p.send('E', z(""), u32(0))
+	p.send('S')
+	if got := p.until('Z'); got != "2 D(2.5) C(SELECT 1) Z(I)" {
+		t.Errorf("5.0/2: %s", got)
+	}
+	for sql, want := range map[string]string{
+		"DEALLOCATE none":       `E(ERROR 26000 prepared statement "none" does not exist) Z(I)`,
+		"DEALLOCATE PREPARE S1": "C(DEALLOCATE) Z(I)",
+	} {
+		if got := p.query(sql); got != want {
+			t.Errorf("%s: %s", sql, got)
+		}
+	}
+	if got := prepare("s1", "SELECT $1"); got != "1 Z(I)" {
+		t.Errorf("the name again: %s", got)
+	}
+	if got := p.query("DISCARD ALL"); got != "C(DISCARD ALL) Z(I)" || prepare("s1", "SELECT $1") != "1 Z(I)" {
+		t.Errorf("DISCARD ALL: %s", got)
+	}
+	// A portal that is not there: what was described comes before the error.
+	p.query("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+	p.send('P', z(""), z("INSERT INTO t DEFAULT VALUES RETURNING id"), u16(0))
+	p.send('B', z(""), z(""), u16(0), u16(0), u16(0))
+	p.send('D', []byte{'P'}, z(""))
+	p.send('E', z("nope"), u32(0))
+	p.send('S')
+	if got, want := p.until('Z'), `1 2 T(id:25) E(ERROR 34000 portal "nope" does not exist) Z(I)`; got != want {
+		t.Errorf("got %s\nwant %s", got, want)
 	}
 }

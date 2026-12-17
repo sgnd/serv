@@ -294,6 +294,40 @@ func (p *pgConn) note(severity, code, text string, kind byte) {
 	p.send(kind, append(b, 0))
 }
 
+// forget is DEALLOCATE and DISCARD: the prepared statements of the
+// connection, one or all. Portals made of them stay.
+func (p *pgConn) forget(word, sql string) (pgResult, error) {
+	words := strings.Fields(strings.TrimRight(lead(sql), "; \t\r\n"))
+	if len(words) > 2 && strings.EqualFold(words[1], "PREPARE") {
+		words = words[1:]
+	}
+	if len(words) != 2 {
+		return pgResult{}, pgErr("42601", "%s names one statement, or ALL", word)
+	}
+	what := words[1]
+	if strings.EqualFold(what, "ALL") {
+		for name := range p.stmts {
+			if name != "" {
+				delete(p.stmts, name)
+			}
+		}
+		return pgResult{tag: word + " ALL"}, nil
+	}
+	if word == "DISCARD" { // PLANS, SEQUENCES, TEMP: nothing of these is kept here
+		return pgResult{tag: "DISCARD " + strings.ToUpper(what)}, nil
+	}
+	if quoted, ok := strings.CutPrefix(what, `"`); ok {
+		what = strings.ReplaceAll(strings.TrimSuffix(quoted, `"`), `""`, `"`)
+	} else {
+		what = strings.ToLower(what)
+	}
+	if _, ok := p.stmts[what]; !ok {
+		return pgResult{}, pgErr("26000", "prepared statement %q does not exist", what)
+	}
+	delete(p.stmts, what)
+	return pgResult{tag: word}, nil
+}
+
 // simple answers a simple query: statements divided by ";".
 func (p *pgConn) simple(ctx context.Context, body []byte) {
 	text, ok := bytes.CutSuffix(body, []byte{0})
@@ -420,7 +454,9 @@ func (p *pgConn) run(ctx context.Context, sql string, args []any) (pgResult, err
 		return res, nil
 	case "SAVEPOINT", "RELEASE":
 		return pgResult{}, pgErr("0A000", "%s", pgNoTx)
-	case "SET", "RESET", "DISCARD", "DEALLOCATE":
+	case "DISCARD", "DEALLOCATE":
+		return p.forget(word, sql)
+	case "SET", "RESET":
 		return pgResult{tag: word}, nil // of the connection: nothing of it is kept here
 	case "SHOW":
 		return pgShow(sql)
@@ -749,10 +785,12 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 		name := r.text()
 		most := int(r.u32())
 		if r.bad {
+			p.settle()
 			return pgErr("08P01", "an Execute message that is cut short")
 		}
 		po := p.portals[name]
 		if po == nil {
+			p.settle()
 			return pgErr("34000", "portal %q does not exist", name)
 		}
 		if po != p.waiting {
@@ -905,7 +943,7 @@ func pgBinary(value []byte, kind uint32, index int) (string, error) {
 		n = n<<8 | uint64(b)
 	}
 	switch {
-	case kind == oidText || kind == oidVarchar || kind == 0:
+	case kind == oidText || kind == oidVarchar:
 		return string(value), nil
 	case kind == oidBool && len(value) == 1:
 		return strconv.FormatBool(n != 0), nil
@@ -925,7 +963,11 @@ func pgBinary(value []byte, kind uint32, index int) (string, error) {
 	epoch := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	switch {
 	case kind == oidDate && len(value) == 4:
-		return epoch.AddDate(0, 0, int(int32(n))).Format(time.DateOnly), nil
+		at := epoch.AddDate(0, 0, int(int32(n)))
+		if y := at.Year(); y < 1 || y > 9999 {
+			return "", pgErr("22008", "parameter $%d is a date serv cannot hold", index)
+		}
+		return at.Format(time.DateOnly), nil
 	case (kind == oidTimestamp || kind == oidTimestamptz) && len(value) == 8:
 		us := int64(n)
 		at := time.Unix(epoch.Unix()+us/1e6, us%1e6*1000).UTC()
@@ -963,7 +1005,11 @@ func pgArgument(text string, kind uint32, index int) (any, error) {
 		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 			return nil, pgErr("22P02", "parameter $%d is not a number serv can hold", index)
 		}
-		return json.Number(strconv.FormatFloat(f, 'g', -1, 64)), nil
+		number := strconv.FormatFloat(f, 'g', -1, 64)
+		if !strings.ContainsAny(number, ".e") && (kind != oidNumeric || strings.Contains(text, ".")) {
+			number += ".0" // else it is a whole number from here on, and 5/2 is 2
+		}
+		return json.Number(number), nil
 	}
 	if !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
 		return nil, pgErr("22021", "parameter $%d is not UTF-8 text", index)
