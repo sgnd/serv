@@ -114,6 +114,12 @@ func redisMark(c *redisCall, w [][]byte) {
 	if kind != 0 {
 		v, _ = c.get(place + key)
 	}
+	if kind == 'l' { // HTTP makes no sign: what is at the ends tells too
+		head, tail, _ := queueBounds(c.o, key, c.o.now)
+		first, _ := c.get(queueKey(key, head))
+		last, _ := c.get(queueKey(key, tail-1))
+		v = slices.Concat(v, first, last)
+	}
 	c.spend(uint64(len(v)))
 	mark := sha256.Sum256(append([]byte{kind}, v...))
 	if len(w) == 1 {
@@ -162,7 +168,7 @@ func (o *overlay) Redis(_ context.Context, commands [][][]byte) (reply []byte, w
 		case !fits:
 			c.fail("wrong number of arguments for '%s'", strings.ToLower(name))
 		default:
-			c.name = name
+			c.name, c.words = name, words
 			if !c.keys(cmd, words[1:]) {
 				break
 			}
@@ -180,10 +186,11 @@ type redisStop struct{ error }
 
 // redisCall is the work on some commands.
 type redisCall struct {
-	o    *overlay
-	name string // of the command, in capitals
-	out  []byte
-	work uint64
+	o     *overlay
+	name  string   // of the command, in capitals
+	words [][]byte // of it, all
+	out   []byte
+	work  uint64
 	// before is what the call had written at a place before these commands
 	// did, nil where nothing.
 	before map[string]*[]byte
@@ -308,6 +315,9 @@ func (c *redisCall) remove(key string) {
 	c.del(pCache + key)
 	c.del(pRedis + key)
 	if head, tail, _ := queueBounds(c.o, key, 0); head != tail {
+		if now, end, _ := queueBounds(c.o, key, c.o.now); now == end && tail-head > 1000 {
+			head = tail // it ran out: to clean it all up is not the work of whoever comes next
+		}
 		for ; head != tail; head++ {
 			c.del(queueKey(key, head))
 		}
@@ -422,6 +432,10 @@ func redisGet(c *redisCall, w [][]byte) {
 // PERSIST. It answers the error itself.
 func (c *redisCall) until(w [][]byte) (expiry uint64, ok bool) {
 	unit := strings.ToUpper(string(w[0]))
+	if len(unit) == 0 {
+		c.syntax()
+		return 0, false
+	}
 	if unit == "PERSIST" && len(w) == 1 {
 		return never, true
 	}
@@ -429,8 +443,8 @@ func (c *redisCall) until(w [][]byte) (expiry uint64, ok bool) {
 		c.syntax()
 		return 0, false
 	}
-	v, err := strconv.ParseInt(string(w[1]), 10, 64)
-	if err != nil {
+	v, ok := integer(w[1])
+	if !ok {
 		c.noInt()
 		return 0, false
 	}
@@ -444,6 +458,22 @@ func (c *redisCall) until(w [][]byte) (expiry uint64, ok bool) {
 // second is the second of the log's clock at which a time to live ends. That
 // clock has whole seconds: parts are rounded up.
 func (c *redisCall) second(unit string, v int64) (expiry uint64, ok bool) {
+	// In milliseconds it has to fit a number of 8 bytes, as in Redis.
+	most := int64(math.MaxInt64)
+	if strings.HasPrefix(unit, "EX") {
+		most /= 1000
+	}
+	if unit == "EX" || unit == "PX" {
+		now := int64(min(c.o.now, math.MaxInt64/1000))
+		if unit == "PX" {
+			now *= 1000
+		}
+		most -= now
+	}
+	if v > most || unit[0] == 'E' && v < math.MinInt64/1000 {
+		c.fail("invalid expire time in '%s' command", strings.ToLower(c.name))
+		return 0, false
+	}
 	if unit == "PX" || unit == "PXAT" {
 		if v > 0 {
 			v = (v-1)/1000 + 1
@@ -456,10 +486,7 @@ func (c *redisCall) second(unit string, v int64) (expiry uint64, ok bool) {
 		if v <= 0 {
 			return 0, true
 		}
-		if expiry = c.o.now + uint64(v); expiry < c.o.now {
-			expiry = never - 1
-		}
-		return expiry, true
+		return c.o.now + uint64(v), true
 	case "EXAT", "PXAT":
 		return uint64(max(v, 0)), true
 	}
@@ -654,6 +681,9 @@ func redisCount(c *redisCall, w [][]byte) {
 // refused.
 func float(text []byte) (float64, bool) {
 	v, err := strconv.ParseFloat(string(text), 64)
+	if v == 0 && bytes.ContainsAny(bytes.SplitN(bytes.ToLower(text), []byte("e"), 2)[0], "123456789") {
+		return 0, false // too small to be told from 0
+	}
 	return v, err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && !bytes.ContainsAny(text, "xX_pP")
 }
 
@@ -666,11 +696,19 @@ func floatText(v float64) []byte {
 		return []byte("-inf")
 	case v == 0:
 		return []byte("0") // also for -0
-	case math.Abs(v) >= 1e17 || math.Abs(v) < 1e-5:
-		text := strconv.AppendFloat(nil, v, 'e', -1, 64)
-		return bytes.Replace(text, []byte("e-0"), []byte("e-"), 1)
+	case v == math.Trunc(v) && math.Abs(v) < 1<<62:
+		return strconv.AppendInt(nil, int64(v), 10)
 	}
-	return strconv.AppendFloat(nil, v, 'f', -1, 64)
+	// The fewest digits that are this number, times 10 to the power of zeros.
+	text := strconv.FormatFloat(v, 'e', -1, 64)
+	mantissa, power, _ := strings.Cut(text, "e")
+	digits := len(strings.TrimLeft(strings.Replace(mantissa, ".", "", 1), "-"))
+	exponent, _ := strconv.Atoi(power)
+	zeros := exponent - digits + 1
+	if zeros >= 0 && exponent < digits+7 || zeros < 0 && (zeros > -7 || exponent > -4 && exponent < 4) {
+		return strconv.AppendFloat(nil, v, 'f', -1, 64)
+	}
+	return fmt.Appendf(nil, "%se%+d", mantissa, exponent)
 }
 
 // countText is how INCRBYFLOAT writes a number: never with an exponent.
@@ -742,8 +780,8 @@ func redisType(c *redisCall, w [][]byte) {
 
 func redisExpire(c *redisCall, w [][]byte) {
 	key := string(w[0])
-	v, err := strconv.ParseInt(string(w[1]), 10, 64)
-	if err != nil {
+	v, ok := integer(w[1])
+	if !ok {
 		c.noInt()
 		return
 	}
@@ -755,7 +793,10 @@ func redisExpire(c *redisCall, w [][]byte) {
 		}
 	}
 	unit := map[string]string{"EXPIRE": "EX", "PEXPIRE": "PX", "EXPIREAT": "EXAT", "PEXPIREAT": "PXAT"}[c.name]
-	expiry, _ := c.second(unit, v)
+	expiry, ok := c.second(unit, v)
+	if !ok {
+		return
+	}
 	kind, was := c.kind(key)
 	switch {
 	case kind == 0, option == "NX" && was != never, option == "XX" && was == never, option == "GT" && expiry <= was, option == "LT" && expiry >= was:
@@ -841,7 +882,7 @@ func redisKeys(c *redisCall, w [][]byte) {
 	}
 	if c.name == "SCAN" {
 		var ok bool
-		if match, kind, ok = c.scan(w); !ok {
+		if match, kind, _, ok = c.scan(w); !ok {
 			return
 		}
 	}
@@ -851,8 +892,9 @@ func redisKeys(c *redisCall, w [][]byte) {
 		return
 	}
 	var out [][]byte
+	fits := c.pattern(match)
 	for _, name := range names {
-		if is, _ := c.kind(name); (kind == "" || redisKinds[is] == kind) && c.matches(match, name) {
+		if is, _ := c.kind(name); (kind == "" || redisKinds[is] == kind) && c.matches(fits, name) {
 			out = append(out, []byte(name))
 		}
 	}
@@ -863,47 +905,139 @@ func redisKeys(c *redisCall, w [][]byte) {
 	c.bulks(out)
 }
 
-// scan reads the words after SCAN: a cursor, and MATCH, COUNT or TYPE.
-func (c *redisCall) scan(w [][]byte) (match, kind string, ok bool) {
+// scan reads the words after SCAN: a cursor, and MATCH, COUNT, TYPE (of SCAN)
+// or NOVALUES (of HSCAN).
+func (c *redisCall) scan(w [][]byte) (match, kind string, names, ok bool) {
 	match = "*"
 	if _, err := strconv.ParseUint(string(w[0]), 10, 64); err != nil {
 		c.fail("invalid cursor")
-		return "", "", false
+		return
 	}
-	for i := 1; i < len(w); i += 2 {
-		if i+1 == len(w) {
-			c.syntax()
-			return "", "", false
+	for i := 1; i < len(w); i++ {
+		option := strings.ToUpper(string(w[i]))
+		if option == "NOVALUES" && c.name == "HSCAN" {
+			names = true
+			continue
 		}
-		switch strings.ToUpper(string(w[i])) {
-		case "MATCH":
-			match = string(w[i+1])
-		case "COUNT":
-		case "TYPE":
-			kind = strings.ToLower(string(w[i+1]))
+		if i++; i == len(w) {
+			c.syntax()
+			return
+		}
+		switch {
+		case option == "MATCH":
+			match = string(w[i])
+		case option == "COUNT":
+			v, fine := integer(w[i])
+			if !fine {
+				c.noInt()
+				return
+			}
+			if v < 1 {
+				c.syntax()
+				return
+			}
+		case option == "TYPE" && c.name == "SCAN":
+			kind = strings.ToLower(string(w[i]))
 		default:
 			c.syntax()
-			return "", "", false
+			return
 		}
 	}
-	return match, kind, true
+	return match, kind, names, true
 }
 
-// matches reports whether a name fits a pattern of Redis: * for any text, ?
-// for one byte, [a-c] for one of these, and \ before a sign that is meant.
-func (c *redisCall) matches(pattern, name string) bool {
-	back, from := -1, 0 // where the last * was, and what it took so far
-	p, n := 0, 0
-	for n < len(name) {
-		c.spend(1)
-		if p < len(pattern) {
-			if pattern[p] == '*' {
-				back, from = p, n
-				p++
+// redisPattern is a pattern of Redis, read: * for any text, ? for one byte,
+// [a-c] for one of these, and \ before a sign that is meant.
+type redisPattern struct {
+	parts []redisPart
+	any   int // from here on it is * only
+}
+
+// redisPart is for one byte, or a *.
+type redisPart struct {
+	star bool
+	all  bool       // any byte
+	one  byte       // this byte, when there is no set
+	set  *[256]bool // one of these
+}
+
+// pattern reads a pattern, once for all names: what a name then takes does
+// not depend on how it is written.
+func (c *redisCall) pattern(text string) redisPattern {
+	c.spend(uint64(len(text)) * 15) // a range of 3 signs is up to 256 bytes to fill
+	var p redisPattern
+	for i := 0; i < len(text); i++ {
+		part := redisPart{one: text[i]}
+		switch text[i] {
+		case '*':
+			if n := len(p.parts); n > 0 && p.parts[n-1].star {
 				continue
 			}
-			if next, ok := one(pattern[p:], name[n]); ok {
-				p, n = p+next, n+1
+			part.star = true
+		case '?':
+			part.all = true
+		case '\\':
+			if i+1 < len(text) {
+				i++
+				part.one = text[i]
+			}
+		case '[':
+			c.spend(150)
+			part.set, i = redisSet256(text, i+1)
+		}
+		p.parts = append(p.parts, part)
+	}
+	if p.any = len(p.parts); p.any > 0 && p.parts[p.any-1].star {
+		p.any--
+	}
+	return p
+}
+
+// redisSet256 reads what is behind a [ and returns where it ends. As in
+// Redis, [b-] is from b to ], and a set without its end goes to the end.
+func redisSet256(text string, i int) (set *[256]bool, end int) {
+	set = new([256]bool)
+	not := i < len(text) && text[i] == '^'
+	if not {
+		i++
+	}
+	for ; i < len(text) && text[i] != ']'; i++ {
+		switch {
+		case text[i] == '\\' && i+1 < len(text):
+			i++
+			set[text[i]] = true
+		case i+2 < len(text) && text[i+1] == '-':
+			for b := int(min(text[i], text[i+2])); b <= int(max(text[i], text[i+2])); b++ {
+				set[b] = true
+			}
+			i += 2
+		default:
+			set[text[i]] = true
+		}
+	}
+	if not {
+		for b := range set {
+			set[b] = !set[b]
+		}
+	}
+	return set, i
+}
+
+// matches reports whether a name fits a pattern.
+func (c *redisCall) matches(p redisPattern, name string) bool {
+	back, from := -1, 0 // behind the last * there was, and what it took so far
+	at, n := 0, 0
+	for n < len(name) {
+		c.spend(1)
+		if at < len(p.parts) {
+			part := &p.parts[at]
+			if part.star {
+				at++
+				back, from = at, n
+				continue
+			}
+			if part.all || part.set != nil && part.set[name[n]] || part.set == nil && part.one == name[n] {
+				at, n = at+1, n+1
 				continue
 			}
 		}
@@ -911,38 +1045,7 @@ func (c *redisCall) matches(pattern, name string) bool {
 			return false
 		}
 		from++
-		p, n = back+1, from
+		at, n = back, from
 	}
-	return strings.Trim(pattern[p:], "*") == ""
-}
-
-// one matches one byte with the beginning of a pattern, and tells how long
-// that beginning is.
-func one(pattern string, b byte) (length int, ok bool) {
-	switch pattern[0] {
-	case '?':
-		return 1, true
-	case '\\':
-		if len(pattern) > 1 {
-			return 2, pattern[1] == b
-		}
-	case '[':
-		i, not, found := 1, false, false
-		if i < len(pattern) && pattern[i] == '^' {
-			i, not = i+1, true
-		}
-		for ; i < len(pattern) && pattern[i] != ']'; i++ {
-			if pattern[i] == '\\' && i+1 < len(pattern) {
-				i++
-			}
-			low, high := pattern[i], pattern[i]
-			if i+2 < len(pattern) && pattern[i+1] == '-' && pattern[i+2] != ']' {
-				high = pattern[i+2]
-				i += 2
-			}
-			found = found || b >= min(low, high) && b <= max(low, high)
-		}
-		return min(i+1, len(pattern)), found != not
-	}
-	return 1, pattern[0] == b
+	return at >= p.any
 }

@@ -404,7 +404,8 @@ func serve(d values, now uint64, data []byte) (Result, error) {
 		}
 		head, tail, expiry := queueBounds(d, name, now)
 		d.put(queueKey(name, tail), msg)
-		d.put(pMeta+name, queueMeta(head, tail+1, expiry))
+		meta, _ := d.get(pMeta + name)
+		d.put(pMeta+name, withSign(queueMeta(head, tail+1, expiry), queueSign(meta)))
 	case OpQueuePop:
 		name := r.name()
 		if !r.done() {
@@ -417,7 +418,8 @@ func serve(d values, now uint64, data []byte) (Result, error) {
 		k := queueKey(name, head)
 		msg, _ := d.get(k)
 		d.del(k)
-		d.put(pMeta+name, queueMeta(head+1, tail, expiry))
+		meta, _ := d.get(pMeta + name)
+		d.put(pMeta+name, withSign(queueMeta(head+1, tail, expiry), queueSign(meta)))
 		return Result{Value: msg, Found: true}, nil
 	case OpBlobPut:
 		data := r.value()
@@ -658,7 +660,7 @@ func queueBounds(d values, name string, now uint64) (head, tail, expiry uint64) 
 		return 0, 0, never
 	}
 	head, tail, expiry = binary.BigEndian.Uint64(v), binary.BigEndian.Uint64(v[8:]), never
-	if len(v) == 24 {
+	if len(v) >= 24 {
 		expiry = binary.BigEndian.Uint64(v[16:])
 	}
 	if now >= expiry {
@@ -674,6 +676,26 @@ func queueMeta(head, tail, expiry uint64) []byte {
 		v = binary.BigEndian.AppendUint64(v, expiry)
 	}
 	return v
+}
+
+// queueSign is what Redis commands keep behind the meta of a queue: 8 bytes
+// that change with every change they make, since they use a place again.
+func queueSign(meta []byte) []byte {
+	if len(meta) == 32 {
+		return meta[24:]
+	}
+	return nil
+}
+
+// withSign puts them there.
+func withSign(meta, sign []byte) []byte {
+	if len(sign) == 0 {
+		return meta
+	}
+	if len(meta) == 16 {
+		meta = binary.BigEndian.AppendUint64(meta, never)
+	}
+	return append(meta, sign...)
 }
 
 // reader decodes the fields of an entry and remembers the first failure.

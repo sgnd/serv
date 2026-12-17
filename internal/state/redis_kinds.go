@@ -43,7 +43,22 @@ func redisPush(c *redisCall, w [][]byte) {
 }
 
 func (c *redisCall) setBounds(key string, head, tail, expiry uint64) {
-	c.put(pMeta+key, queueMeta(head, tail, expiry))
+	meta, _ := c.o.get(pMeta + key)
+	c.spend(300 + uint64(size(c.words))/8)
+	if h, t, e := queueBounds(c.o, key, c.o.now); len(meta) > 0 && h == head && t == tail && e == expiry && h != t {
+		return
+	}
+	sum := sha256.New()
+	_, _ = sum.Write(queueSign(meta))
+	_, _ = sum.Write(EncodeRedis([][][]byte{c.words}))
+	c.put(pMeta+key, withSign(queueMeta(head, tail, expiry), sum.Sum(nil)[:8]))
+}
+
+func size(words [][]byte) (n int) {
+	for _, w := range words {
+		n += len(w) + 8
+	}
+	return n
 }
 
 // take removes one message at an end of a list that has one.
@@ -142,6 +157,10 @@ func redisLRange(c *redisCall, w [][]byte) {
 		return
 	}
 	head, tail, _ := queueBounds(c.o, key, c.o.now)
+	if c.name == "LINDEX" && head == tail {
+		c.null()
+		return
+	}
 	from, to, ok := c.part(w[1], w[len(w)-1], int(tail-head))
 	if !ok {
 		return
@@ -174,10 +193,11 @@ func redisLTrim(c *redisCall, w [][]byte) {
 	if head == tail {
 		return
 	}
-	for i := range tail - head {
-		if i < uint64(from) || i >= uint64(to) {
-			c.del(queueKey(key, head+i))
-		}
+	for i := range uint64(from) {
+		c.del(queueKey(key, head+i))
+	}
+	for i := uint64(to); i < tail-head; i++ {
+		c.del(queueKey(key, head+i))
 	}
 	c.setBounds(key, head+uint64(from), head+uint64(to), expiry)
 }
@@ -494,20 +514,27 @@ func redisHCount(c *redisCall, w [][]byte) {
 
 // HSCAN, SSCAN and ZSCAN give all at once, as SCAN does.
 func redisItemScan(c *redisCall, w [][]byte) {
-	match, _, ok := c.scan(w[1:])
-	if !ok {
-		return
-	}
 	items, _, ok := c.load(string(w[0]), c.its())
 	if !ok {
 		return
 	}
+	options := w[1:]
+	if len(items) == 0 { // Redis looks at no more then
+		options = options[:1]
+	}
+	match, _, names, ok := c.scan(options)
+	if !ok {
+		return
+	}
 	var out [][]byte
+	fits := c.pattern(match)
 	for _, item := range items {
-		if !c.matches(match, string(item.name)) {
+		if !c.matches(fits, string(item.name)) {
 			continue
 		}
-		out = append(out, item.name)
+		if out = append(out, item.name); names {
+			continue
+		}
 		switch c.its() {
 		case 'h':
 			out = append(out, item.value)
@@ -687,17 +714,19 @@ func redisZAdd(c *redisCall, w [][]byte) {
 		c.syntax()
 		return
 	}
+	for i := 0; i < len(rest); i += 2 {
+		if _, ok := readScore(rest[i]); !ok {
+			c.noFloat()
+			return
+		}
+	}
 	items, expiry, ok := c.load(key, 'z')
 	if !ok {
 		return
 	}
 	added, moved, done, is := int64(0), int64(0), false, 0.0
 	for i := 0; i < len(rest); i += 2 {
-		v, ok := readScore(rest[i])
-		if !ok {
-			c.noFloat()
-			return
-		}
+		v, _ := readScore(rest[i])
 		at, there := c.find(items, rest[i+1])
 		was := 0.0
 		if there {

@@ -29,6 +29,9 @@ const (
 	redisArgs = 1024      // of one command
 	redisSize = 512 << 10 // bytes of one command, and of those of a transaction
 	redisMany = 1024      // commands of a transaction
+	// redisEntry is the most bytes a transaction from outside has: what it
+	// changes is one entry of the log.
+	redisEntry = state.MaxValue
 )
 
 // ErrRedis is a command that cannot be read: the connection is closed.
@@ -117,6 +120,7 @@ type Redis struct {
 	waiting [][][]byte // the commands after MULTI
 	watched [][][]byte // the conditions of WATCH, as commands
 	size    int        // bytes of both
+	entry   int        // bytes of waiting in an entry
 }
 
 // own are the commands that are answered here: the fewest and the most words
@@ -145,9 +149,11 @@ func (c *Redis) Answer(ctx context.Context, s Store, w *bufio.Writer, words [][]
 		r.fail("wrong number of arguments for '%s'", strings.ToLower(name))
 	case why != "" && name != "PING" && name != "QUIT":
 		r.fail("%s", why)
-	case c.open && !mine && (len(c.waiting) == redisMany || c.size+size(words) > redisSize):
+	case c.open && (!mine || queues(name)) && (len(c.waiting) == redisMany || c.size+size(words) > redisSize):
 		r.fail("a transaction is at most %d commands and %d bytes", redisMany, redisSize)
-	case c.open && mine && !slices.Contains([]string{"EXEC", "DISCARD", "MULTI", "WATCH", "QUIT", "RESET"}, name):
+	case c.open && !c.Inside && c.entry+entry(words) > redisEntry:
+		r.fail("a transaction is one entry of the log: at most %d bytes", redisEntry)
+	case c.open && mine && !queues(name) && !slices.Contains([]string{"EXEC", "DISCARD", "MULTI", "WATCH", "QUIT", "RESET"}, name):
 		r.fail("%s has no place in a transaction", name)
 	default:
 		refused = false
@@ -156,13 +162,14 @@ func (c *Redis) Answer(ctx context.Context, s Store, w *bufio.Writer, words [][]
 		c.broken = c.broken || c.open
 		return false
 	}
+	if c.open && (!mine || queues(name)) {
+		c.waiting = append(c.waiting, words)
+		c.size += size(words)
+		c.entry += entry(words)
+		r.simple("QUEUED")
+		return false
+	}
 	if !mine {
-		if c.open {
-			c.waiting = append(c.waiting, words)
-			c.size += size(words)
-			r.simple("QUEUED")
-			return false
-		}
 		if reply, _, err := s.Redis(ctx, [][][]byte{words}); err != nil {
 			r.fail("%v", err)
 		} else {
@@ -293,20 +300,76 @@ func (c *Redis) exec(ctx context.Context, s Store, r resp) {
 		_, _ = r.w.WriteString("-EXECABORT Transaction discarded because of previous errors.\r\n")
 		return
 	}
-	if len(t.waiting) == 0 {
-		r.array(0)
-		return
+	// What is answered here waits for the answers of the others.
+	commands := t.watched
+	for _, words := range t.waiting {
+		if !queues(strings.ToUpper(string(words[0]))) {
+			commands = append(commands, words)
+		}
 	}
-	reply, _, err := s.Redis(ctx, append(t.watched, t.waiting...))
-	switch {
-	case errors.Is(err, state.ErrRedisChanged):
-		r.array(-1)
-	case err != nil:
-		r.fail("%v", err)
-	default:
-		r.array(len(t.waiting))
-		_, _ = r.w.Write(reply)
+	reply := []byte(nil)
+	if len(commands) > 0 {
+		var err error
+		reply, _, err = s.Redis(ctx, commands)
+		if errors.Is(err, state.ErrRedisChanged) {
+			r.array(-1)
+			return
+		}
+		if err != nil {
+			r.fail("%v", err)
+			return
+		}
 	}
+	r.array(len(t.waiting))
+	for _, words := range t.waiting {
+		if queues(strings.ToUpper(string(words[0]))) {
+			c.Answer(ctx, s, r.w, words)
+			continue
+		}
+		n := replyLen(reply)
+		_, _ = r.w.Write(reply[:n])
+		reply = reply[n:]
+	}
+}
+
+// queues reports whether a command that is answered here may wait in a
+// transaction.
+func queues(name string) bool {
+	switch name {
+	case "PING", "ECHO", "SELECT", "TIME", "UNWATCH", "CLIENT", "COMMAND", "INFO", "CONFIG":
+		return true
+	}
+	return false
+}
+
+// replyLen is how long the first answer in b is.
+func replyLen(b []byte) int {
+	at := 0
+	for answers := 1; answers > 0 && at < len(b); answers-- {
+		end := bytes.IndexByte(b[at:], '\n')
+		if end < 0 {
+			return len(b)
+		}
+		line := b[at : at+end+1]
+		at += len(line)
+		n, _ := strconv.Atoi(string(bytes.TrimSpace(line[1:])))
+		switch {
+		case line[0] == '$' && n >= 0:
+			at += n + 2
+		case line[0] == '*' && n > 0:
+			answers += n
+		}
+	}
+	return min(at, len(b))
+}
+
+// entry is about how many bytes a command is in an entry of the log.
+func entry(words [][]byte) int {
+	n := 3
+	for _, w := range words {
+		n += len(w) + 3
+	}
+	return n
 }
 
 // size is about how many bytes the words of a command are.
