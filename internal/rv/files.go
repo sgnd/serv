@@ -215,7 +215,7 @@ func (m *Machine) OpenSize() uint64 {
 		counted[f.stored] = true
 		switch {
 		case f.parts != nil: // what was kept is in Files too, unless it was removed there
-			n += f.parts.held(f.gone) + slotSize*uint64(len(f.parts.slots))
+			n += f.parts.held(f.gone || !f.parts.apart && !f.parts.lent) + slotSize*uint64(len(f.parts.slots))
 		case len(f.data) <= MaxIO:
 			n += uint64(len(f.data))
 		}
@@ -331,7 +331,7 @@ func (m *Machine) exists(name string) bool {
 // opened is the file of this name that is open, or nil.
 func (m *Machine) opened(name string) *stored {
 	for _, p := range m.processes {
-		m.Cycles += uint64(len(p.numbers)) / 8
+		m.Cycles += 2 * uint64(len(p.numbers)) // long names can differ at their end only
 		for _, n := range p.numbers {
 			if f := n.file; f != nil && !f.folder && !f.gone && f.name == name {
 				return f.stored
@@ -353,8 +353,10 @@ func (m *Machine) fileName(folder, addr uint64) (name string, wrong uint64) {
 		b, ok := m.read(addr+i, 1)
 		switch {
 		case !ok:
+			m.Cycles += i
 			return "", eFAULT
 		case i > maxPath:
+			m.Cycles += i
 			return "", eNAMETOOLONG
 		}
 		if b == 0 {
@@ -458,6 +460,7 @@ func (m *Machine) keep(name string, p *parts) bool {
 		return false
 	}
 	p.kept(true)
+	p.takeBack(blocks) // Files has its own copy of what was made here: one is enough
 	return true
 }
 
@@ -588,7 +591,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		}
 		m.grew(min(f.size(), MaxIO))
 		if (f.write || !exists) && f.parts == nil {
+			lent := len(f.data) > MaxIO // as for one that is only read
 			f.parts, f.data, f.known = inBlocks(f.data), nil, false
+			f.parts.lent = lent
 		}
 		if f.write && a2&truncate != 0 && f.size() > 0 {
 			m.resize(f.stored, 0)
@@ -632,8 +637,12 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if end := f.pos + a2; end > f.size() {
 			m.resize(f.stored, end)
 		}
-		m.Cycles += blockSteps * f.parts.write(m.bytes(a1, a2), f.pos) // in range: checked above
-		m.grewFile(f.parts)
+		for at := uint64(0); at < a2 && m.Halt == Running; { // block by block: it can be more than there is room for
+			n := min(a2-at, BlockSize-(f.pos+at)%BlockSize)
+			m.Cycles += blockSteps * f.parts.write(m.bytes(a1+at, n), f.pos+at) // in range: checked above
+			m.grewFile(f.parts)
+			at += n
+		}
 		f.pos += a2
 		f.dirty = f.dirty || a2 > 0
 		m.charge(a2)
@@ -769,17 +778,14 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 				}
 				break
 			}
-			at := a1 + written
-			for i := uint64(0); i < size; i += 8 {
-				m.write(at+i, 8, 0)
-			}
-			m.write(at, 8, f.pos+1)   // a number of the file: any but 0
-			m.write(at+8, 8, f.pos+1) // where the next entry is
-			m.write(at+16, 2, size)
-			m.write(at+18, 1, kind)
-			for i := range len(name) {
-				m.write(at+19+uint64(i), 1, uint64(name[i]))
-			}
+			entry := make([]byte, size)
+			binary.LittleEndian.PutUint64(entry, f.pos+1)     // a number of the file: any but 0
+			binary.LittleEndian.PutUint64(entry[8:], f.pos+1) // where the next entry is
+			binary.LittleEndian.PutUint16(entry[16:], uint16(size))
+			entry[18] = byte(kind)
+			copy(entry[19:], name)
+			m.Load(a1+written, entry)
+			m.Cycles += 10
 			written += size
 			f.pos++
 		}

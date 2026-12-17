@@ -107,3 +107,43 @@ func TestASizeThatIsNone(t *testing.T) {
 		}
 	}
 }
+
+// What a program asks for has its price and leaves nothing, also when there
+// is nothing, or when others stored a long value under the name.
+func TestAskingLeavesNothing(t *testing.T) {
+	f := emptyTree()
+	f.Work()
+	for i := range 1000 {
+		f.filled(fmt.Sprintf("%s/v%d/f", rv.Shared, i))
+	}
+	if n := f.Work(); len(f.volumes) != 0 || n < 1000*blockWork {
+		t.Errorf("%d volumes are noted, for %d steps", len(f.volumes), n)
+	}
+
+	if err := f.store.Set(blockPrefix+"f", make([]byte, state.MaxAppValue)); err != nil {
+		t.Fatal(err)
+	}
+	result := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			f.ReadBlocks("f")
+		}
+	})
+	if n := result.AllocedBytesPerOp(); n > 4096 {
+		t.Errorf("a look at a long value copies %d bytes", n)
+	}
+
+	names := make([]string, 5000)
+	f.pack.files = map[string][]byte{}
+	for i := range names {
+		names[i] = fmt.Sprintf("f%04d", i)
+		f.pack.files[rv.Shared+"/v/"+names[i]] = nil
+	}
+	f.pack.folders[rv.Shared+"/v"] = names
+	if err := f.store.Set(volumePrefix+"v", []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _, work := f.List(rv.Shared + "/v"); len(entries) != 0 || work < 10*5000 {
+		t.Errorf("a folder of 5000 files that went tells %d, for %d steps", len(entries), work)
+	}
+}

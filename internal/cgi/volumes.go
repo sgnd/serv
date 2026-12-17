@@ -38,13 +38,16 @@ func (t *tree) filled(name string) bool {
 	if volume == "" {
 		return false
 	}
-	is, known := t.volumes[volume]
-	if !known {
-		_, is = t.store.Get(volumePrefix + volume)
+	if t.volumes[volume] {
+		return true
+	}
+	t.work += blockWork
+	_, is := t.shared()(volumePrefix + volume)
+	if is { // others are not noted: a program can ask for any name
 		if t.volumes == nil {
 			t.volumes = map[string]bool{}
 		}
-		t.volumes[volume] = is
+		t.volumes[volume] = true
 	}
 	return is
 }
@@ -62,6 +65,9 @@ func (t *tree) fill() error {
 	}
 	if len(fresh) == 0 {
 		return nil
+	}
+	if t.volumes == nil {
+		t.volumes = map[string]bool{}
 	}
 	for _, name := range slices.Sorted(maps.Keys(t.pack.files)) { // what fails is the same on every node
 		if !fresh[volumeOf(name)] {
