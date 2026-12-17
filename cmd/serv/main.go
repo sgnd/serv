@@ -45,11 +45,15 @@ const version = "0.20.0"
 const usage = `serv runs apps and their services on a blockchain.
 
 Usage:
-  serv dev    [-addr host:port] [-app name] [-redis host:port] [-postgres host:port]
+  serv dev    [-addr host:port] [-app name] [-services host:port]
+              [-redis host:port] [-postgres host:port]
         Run one node on a chain held in memory. Everything is lost on exit.
+        Visitors use -addr. At -services, a local address only, are the
+        services over HTTP: key-value, cache, queue, files, SQL and S3, and
+        new code for the app.
 
   serv node   -rpc url [-contract 0x...] [-rent 0x...] [-app name] [-addr host:port]
-              [-redis host:port] [-postgres host:port] [-public]
+              [-services host:port] [-redis host:port] [-postgres host:port] [-public]
         Run one node on an EVM chain. The account's private key is read from
         the environment variable SERV_KEY. Without -contract a new log
         contract is put on the chain and its address is printed. An app that
@@ -103,7 +107,7 @@ Usage:
         secret part is in a file only you can read, or in SERV_READ_KEY.
 
   serv deploy [-node url] file
-        Give a running node the code of the app: WebAssembly, a Linux program
+        Give a running node, at its -services address, the code of the app: WebAssembly, a Linux program
         for RISC-V, a package, or the archive of a container image. The node writes it to the
         chain; every node of the app then runs it.
 
@@ -165,6 +169,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	addr := fs.String("addr", "127.0.0.1:7378", "address to listen on")
 	redis := fs.String("redis", "", "local address for Redis clients, such as 127.0.0.1:6379; empty: none")
 	postgres := fs.String("postgres", "", "local address for Postgres clients, such as 127.0.0.1:5432; empty: none")
+	services := fs.String("services", "127.0.0.1:7377", "local address of the services of the app over HTTP; empty: none")
 	app := fs.String("app", "dev", "app name")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -175,7 +180,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
 	n := node.New(&chain.Mem{}, appID(*app), chain.Address{}, runner(rt))
-	return serve(ctx, n, *addr, *redis, *postgres, 0, stdout, fmt.Sprintf("app %q, chain in memory (lost on exit)", *app))
+	return serve(ctx, n, addresses{*addr, *services, *redis, *postgres}, 0, stdout, fmt.Sprintf("app %q, chain in memory (lost on exit)", *app))
 }
 
 func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -187,6 +192,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	addr := fs.String("addr", "127.0.0.1:7378", "address to listen on")
 	redis := fs.String("redis", "", "local address for Redis clients, such as 127.0.0.1:6379; empty: none")
 	postgres := fs.String("postgres", "", "local address for Postgres clients, such as 127.0.0.1:5432; empty: none")
+	services := fs.String("services", "", "local address of the services of the app over HTTP, such as 127.0.0.1:7377; empty: none")
 	rent := fs.String("rent", "", "address of the rent contract; empty: the node asks no rent")
 	public := fs.Bool("public", false, "everybody can read the app on the chain; else a new app is private")
 	if err := fs.Parse(args); err != nil {
@@ -213,7 +219,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			return err
 		}
 	}
-	return serve(ctx, n, *addr, *redis, *postgres, followEvery, stdout, banner)
+	return serve(ctx, n, addresses{*addr, *services, *redis, *postgres}, followEvery, stdout, banner)
 }
 
 // host serves every app of a list, and follows the list: an app that is
@@ -422,6 +428,7 @@ type config struct {
 
 type appConfig struct {
 	Listen   string   `yaml:"listen"`
+	Services string   `yaml:"services"`  // local address of the services over HTTP; absent: none
 	Redis    string   `yaml:"redis"`     // local address for Redis clients; absent: none
 	Postgres string   `yaml:"postgres"`  // local address for Postgres clients; absent: none
 	Build    []string `yaml:"build"`     // command that builds the code, run in the file's folder
@@ -471,7 +478,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("%s: apps %q and %q listen on the same address", *file, other, name)
 		}
 		listens[app.Listen] = name
-		for _, addr := range []string{app.Redis, app.Postgres} {
+		for _, addr := range []string{app.Services, app.Redis, app.Postgres} {
 			if addr == "" {
 				continue
 			}
@@ -503,8 +510,9 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 
 	type running struct {
-		n                               *node.Node
-		listen, redis, postgres, banner string
+		n      *node.Node
+		at     addresses
+		banner string
 	}
 	var nodes []running
 	for _, name := range slices.Sorted(maps.Keys(cfg.Apps)) {
@@ -575,7 +583,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			}
 			fmt.Fprintf(stdout, "serv: %s: site of %d files, %d entries written\n", name, len(files), written)
 		}
-		nodes = append(nodes, running{n, app.Listen, app.Redis, app.Postgres, banner})
+		nodes = append(nodes, running{n, addresses{app.Listen, app.Services, app.Redis, app.Postgres}, banner})
 	}
 
 	// Serve every app; the first one that fails stops the others.
@@ -585,7 +593,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var wg sync.WaitGroup
 	for i, r := range nodes {
 		wg.Go(func() {
-			errs[i] = serve(ctx, r.n, r.listen, r.redis, r.postgres, follow, stdout, r.banner)
+			errs[i] = serve(ctx, r.n, r.at, follow, stdout, r.banner)
 			cancel()
 		})
 	}
@@ -656,24 +664,34 @@ func readSite(root *os.Root, dir string) (map[string]node.File, error) {
 	return files, err
 }
 
-// serve runs the node's HTTP API until ctx ends. With follow above zero it
+// addresses are what a node listens on; an empty one is not listened on.
+type addresses struct {
+	web                       string // for visitors of the app
+	services, redis, postgres string // for who may do everything: local ones only
+}
+
+// serve runs the node until ctx ends. With follow above zero it
 // also reads new entries from the chain at that interval, so writes of other
 // nodes show up here.
-func serve(ctx context.Context, n *node.Node, addr, redis, postgres string, follow time.Duration, stdout io.Writer, banner string) error {
-	ln, err := net.Listen("tcp", addr)
+func serve(ctx context.Context, n *node.Node, at addresses, follow time.Duration, stdout io.Writer, banner string) error {
+	ln, err := net.Listen("tcp", at.web)
 	if err != nil {
-		return fmt.Errorf("listening on %s: %w", addr, err)
+		return fmt.Errorf("listening on %s: %w", at.web, err)
 	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	// Redis and Postgres clients are not asked for a password here, and every
-	// write spends the node's money: they are listened for on this computer only.
+	// Nobody is asked for a password here, everything of the app can be read,
+	// and every write spends the node's money: this computer only.
 	type local struct {
 		name, addr string
 		serve      func(context.Context, net.Listener) error
 		ln         net.Listener
 	}
-	locals := []*local{{name: "redis", addr: redis, serve: n.ServeRedis}, {name: "postgres", addr: postgres, serve: n.ServePostgres}}
+	locals := []*local{
+		{name: "http", addr: at.services, serve: func(ctx context.Context, ln net.Listener) error { return serveHTTP(ctx, n.Services(), ln) }},
+		{name: "redis", addr: at.redis, serve: n.ServeRedis},
+		{name: "postgres", addr: at.postgres, serve: n.ServePostgres},
+	}
 	closeAll := func() {
 		_ = ln.Close()
 		for _, l := range locals {
@@ -689,15 +707,14 @@ func serve(ctx context.Context, n *node.Node, addr, redis, postgres string, foll
 		host, _, err := net.SplitHostPort(l.addr)
 		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
 			closeAll()
-			return fmt.Errorf("the address for %s clients must be a local one such as 127.0.0.1:6379, not %q", l.name, l.addr)
+			return fmt.Errorf("the address for %s clients of the services must be a local one such as 127.0.0.1:6379, not %q", l.name, l.addr)
 		}
 		if l.ln, err = net.Listen("tcp", l.addr); err != nil {
 			closeAll()
 			return fmt.Errorf("listening on %s: %w", l.addr, err)
 		}
-		banner += ", " + l.name + "://" + l.ln.Addr().String()
+		banner += ", services at " + l.name + "://" + l.ln.Addr().String()
 	}
-	srv := webServer(n.Handler())
 	fmt.Fprintf(stdout, "serv: http://%s, %s\n", ln.Addr(), banner)
 
 	var wg sync.WaitGroup
@@ -727,19 +744,27 @@ func serve(ctx context.Context, n *node.Node, addr, redis, postgres string, foll
 			}
 		})
 	}
-	failed := make(chan error, 1)
-	go func() { failed <- srv.Serve(ln) }()
-	select {
-	case err = <-failed:
-	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		err = srv.Shutdown(shutdown)
-		<-failed // Serve has returned http.ErrServerClosed
-	}
+	err = serveHTTP(ctx, n.Handler(), ln)
 	stop() // also when the web server failed: what else runs here ends with it
 	wg.Wait()
 	return err
+}
+
+// serveHTTP answers requests on ln until ctx ends.
+func serveHTTP(ctx context.Context, h http.Handler, ln net.Listener) error {
+	srv := webServer(h)
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(ln) }()
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		err := srv.Shutdown(shutdown)
+		<-failed // Serve has returned http.ErrServerClosed
+		return err
+	}
 }
 
 func webServer(h http.Handler) *http.Server {
@@ -755,7 +780,7 @@ func webServer(h http.Handler) *http.Server {
 func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("serv deploy", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	nodeURL := fs.String("node", "http://127.0.0.1:7378", "address of a running node")
+	nodeURL := fs.String("node", "http://127.0.0.1:7377", "address of the services of a running node")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

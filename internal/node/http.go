@@ -21,9 +21,17 @@ import (
 //
 // Every path outside /_serv/ belongs to the app. A GET is answered from the
 // static site when a file matches, else by the app's code as a question.
-// Every other method goes to the log as a request for the app's code.
-//
-// The services are under /_serv/:
+// Every other method goes to the log as a request for the app's code. Under
+// /_serv/ there is the status of the node and nothing else: see Services.
+func (n *Node) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_serv/status", n.status)
+	mux.HandleFunc("/_serv/", http.NotFound)
+	mux.HandleFunc("/", n.serveApp)
+	return Guard(n.rented(mux))
+}
+
+// Services serves the services of the app over HTTP:
 //
 //	GET  /_serv/status
 //	GET  /_serv/kv/{key}       PUT /_serv/kv/{key}       DELETE /_serv/kv/{key}
@@ -33,23 +41,12 @@ import (
 //	/_serv/s3/{bucket}/{key}   the S3 API (see s3.go)
 //	POST /_serv/deploy         the app's code (WebAssembly); answers with its hash
 //
-// The handler has no sign-in: whoever reaches it writes with the node's
-// account. Listen on a local address only.
-func (n *Node) Handler() http.Handler {
+// The handler has no sign-in: whoever reaches it reads and changes all of the
+// app, and writes with the node's account. It is for a local address only,
+// as the port of a database is; visitors get Handler.
+func (n *Node) Services() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /_serv/status", func(w http.ResponseWriter, _ *http.Request) {
-		s := n.Status()
-		w.Header().Set("Content-Type", "application/json")
-		status := map[string]any{
-			"applied": s.Applied,
-			"head":    hex.EncodeToString(s.Head[:]),
-			"root":    hex.EncodeToString(s.Root[:]),
-		}
-		if until, paid := n.Paid(); until != 0 || !paid {
-			status["paid_until"], status["paid"] = until, paid
-		}
-		_ = json.NewEncoder(w).Encode(status) // a failed write to the client has no one to report to
-	})
+	mux.HandleFunc("GET /_serv/status", n.status)
 	mux.HandleFunc("GET /_serv/kv/{key}", func(w http.ResponseWriter, r *http.Request) {
 		var v []byte
 		var ok bool
@@ -145,11 +142,24 @@ func (n *Node) Handler() http.Handler {
 		}
 		_, _ = io.WriteString(w, hex.EncodeToString(sum[:]))
 	})
-	mux.HandleFunc("/_serv/", http.NotFound)
 	mux.HandleFunc(strings.TrimSuffix(s3Root, "/"), n.serveS3) // the list of buckets, without the slash
 	mux.HandleFunc(s3Root, n.serveS3)
-	mux.HandleFunc("/", n.serveApp)
 	return Guard(n.rented(mux))
+}
+
+// status tells where the node stands: nothing about what the app holds.
+func (n *Node) status(w http.ResponseWriter, _ *http.Request) {
+	s := n.Status()
+	w.Header().Set("Content-Type", "application/json")
+	status := map[string]any{
+		"applied": s.Applied,
+		"head":    hex.EncodeToString(s.Head[:]),
+		"root":    hex.EncodeToString(s.Root[:]),
+	}
+	if until, paid := n.Paid(); until != 0 || !paid {
+		status["paid_until"], status["paid"] = until, paid
+	}
+	_ = json.NewEncoder(w).Encode(status) // a failed write to the client has no one to report to
 }
 
 // Guard keeps other web pages away from a handler on the user's machine. A page in the operator's
@@ -292,7 +302,7 @@ func unpaid(until uint64) string {
 
 // passedOn are the headers of a request an app is given. The list is short
 // on purpose: a request that changes something is written to the log with
-// its headers, for everyone to read and for good.
+// its headers, for every reader of the app and for good.
 var passedOn = []string{"Accept", "Authorization", "Content-Type", "Cookie", "If-None-Match", "Origin", "X-Csrf-Token", "X-Requested-With"}
 
 // requestHeaders returns the headers the app is given, in the form of

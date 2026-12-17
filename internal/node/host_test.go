@@ -27,6 +27,11 @@ func until(t *testing.T, what string, is func() bool) {
 	}
 }
 
+// page is a site of one page that says text.
+func page(text string) map[string]File {
+	return map[string]File{"who": {ContentType: "text/plain", Data: []byte(text)}}
+}
+
 func askHost(h http.Handler, host, path string) (int, string) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, path, nil)
@@ -41,7 +46,7 @@ func TestHostRunsWhatItIsTold(t *testing.T) {
 	defer cancel()
 	id := func(name string) chain.AppID { return chain.AppID([]byte(fmt.Sprintf("%-32s", name))) }
 	for _, name := range []string{"a", "b", "c"} {
-		if _, err := New(c, id(name), chain.Address{1}, nil).Write(ctx, state.EncodeKVSet("who", []byte(name))); err != nil {
+		if _, err := New(c, id(name), chain.Address{1}, nil).DeploySite(ctx, page(name)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,7 +71,7 @@ func TestHostRunsWhatItIsTold(t *testing.T) {
 	h.Set(ctx, []string{"a", "b", "broken", "late"})
 	until(t, "a, b and late serve", func() bool { s := h.Apps(); return s["a"] && s["b"] && s["late"] })
 	for host, want := range map[string]string{"a.localhost:7378": "a", "B.example.com": "b", "a": "a"} {
-		if code, body := askHost(h, host, "/_serv/kv/who"); code != 200 || body != want {
+		if code, body := askHost(h, host, "/who"); code != 200 || body != want {
 			t.Errorf("%s: %d %q", host, code, body)
 		}
 	}
@@ -74,16 +79,16 @@ func TestHostRunsWhatItIsTold(t *testing.T) {
 		t.Errorf("an app that does not start: %d", code)
 	}
 	for _, host := range []string{"c.localhost", "localhost", "", "a-b.localhost"} {
-		if code, _ := askHost(h, host, "/_serv/kv/who"); code != http.StatusNotFound {
+		if code, _ := askHost(h, host, "/who"); code != http.StatusNotFound {
 			t.Errorf("%q: %d", host, code)
 		}
 	}
 
 	// What another node writes is seen here.
-	if _, err := New(c, id("b"), chain.Address{1}, nil).Write(ctx, state.EncodeKVSet("who", []byte("b2"))); err != nil {
+	if _, err := New(c, id("b"), chain.Address{1}, nil).DeploySite(ctx, page("b2")); err != nil {
 		t.Fatal(err)
 	}
-	until(t, "b follows its log", func() bool { _, body := askHost(h, "b.x", "/_serv/kv/who"); return body == "b2" })
+	until(t, "b follows its log", func() bool { _, body := askHost(h, "b.x", "/who"); return body == "b2" })
 
 	h.Set(ctx, []string{"b", "c"})
 	gone(t, h)
@@ -196,7 +201,7 @@ func TestHostStopsWhileTheChainDoesNotAnswer(t *testing.T) {
 	code := make(chan int)
 	go func() {
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPut, "/_serv/kv/x", strings.NewReader("1"))
+		r := httptest.NewRequest(http.MethodPut, "/x", strings.NewReader("1"))
 		r.Host = "a"
 		h.ServeHTTP(w, r)
 		code <- w.Code

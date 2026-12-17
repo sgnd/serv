@@ -62,7 +62,8 @@ x-serv:
   rpc: https://...          # of an EVM chain
   contract: "0x..."         # the log contract; absent: a new one
   front: web                # the service requests from outside go to, when several have ports
-  public: true              # you know that everyone can read the images and all variables
+  readers: [node.pub]       # who else can read the app; see "Who can read an app"
+  public: true              # everybody can read it, the images and all variables too
 ```
 
 What of a compose file works is in [`docs/compatibility.md`](docs/compatibility.md).
@@ -89,7 +90,7 @@ The first run puts the log contract on the chain and prints its address; write i
 SERV_KEY=<another key> go run ./cmd/serv node -rpc http://127.0.0.1:8545 -contract <address> -app guestbook -addr 127.0.0.1:7379
 ```
 
-It replays the log and serves the same site and the same answers. It cannot write until the owner allows its account in the contract.
+When the owner named its reading key (see below), it replays the log and serves the same site and the same answers. It cannot write until the owner allows its account in the contract.
 
 ### Many apps in one node
 
@@ -103,20 +104,36 @@ curl http://shop.localhost:7378/
 
 Add a name and that app starts; take one out and it stops. The others go on: an app that is asked much leaves turns for those that are asked little. While the chain does not answer, reading goes on and writing waits. `go test -v -run TestTwentyApps ./internal/cgi` measures what twenty apps take on your computer.
 
+### Who can read an app
+
+What an app writes to the chain is sealed: its code, its files, the variables, and every request with its cookies. Only the owner and the readers the owner names can open it. The first `serv up` on a chain makes a reading key on your computer and says in which file it is. **Keep a copy of that file**: without it, and without a node that can still read the app, its data is lost for good.
+
+A node of somebody else can run the app only when you name it. They print their public key with `serv key`, and you put it in `serv.yaml` (in a compose file under `x-serv`):
+
+```yaml
+apps:
+  shop:
+    readers: [node-of-a-friend.pub]   # files with what serv key printed, or the text itself
+```
+
+Take a reader out, run `serv up` again, and it reads nothing that is written from then on. What it read before, it has read. And a node that runs an app sees what the app sees: name only those you trust with the data.
+
+An app that everybody may read and check says `public: true` (`serv node -public`). An app is private from its first entry on or never.
+
 ### The services by hand
 
-Every path outside `/_serv/` belongs to the app. The services are under `/_serv/`:
+Visitors reach the app and its site, and `/_serv/status`. The services are at an address of their own, on this computer only: whoever reaches it reads and changes everything, as with the port of a database. `serv dev` listens there at 127.0.0.1:7377; `serv node` and `serv up` do when `-services` or `services:` names it.
 
 ```sh
-curl -X PUT -d 'hello' http://127.0.0.1:7378/_serv/kv/greeting
-curl http://127.0.0.1:7378/_serv/kv/greeting
+curl -X PUT -d 'hello' http://127.0.0.1:7377/_serv/kv/greeting
+curl http://127.0.0.1:7377/_serv/kv/greeting
 
-curl -X PUT -d 'token' 'http://127.0.0.1:7378/_serv/cache/session?ttl=60'
-curl -X POST -d 'job 1' http://127.0.0.1:7378/_serv/queue/jobs
-curl -X POST http://127.0.0.1:7378/_serv/queue/jobs/pop
+curl -X PUT -d 'token' 'http://127.0.0.1:7377/_serv/cache/session?ttl=60'
+curl -X POST -d 'job 1' http://127.0.0.1:7377/_serv/queue/jobs
+curl -X POST http://127.0.0.1:7377/_serv/queue/jobs/pop
 
-curl -X POST -d 'file content' http://127.0.0.1:7378/_serv/blob    # prints the address
-curl http://127.0.0.1:7378/_serv/status                            # entries applied, log head, state root
+curl -X POST -d 'file content' http://127.0.0.1:7377/_serv/blob    # prints the address
+curl http://127.0.0.1:7377/_serv/status                            # entries applied, log head, state root
 ```
 
 ### Writing an app
@@ -167,9 +184,9 @@ Every app on a node has a SQL database (SQLite). A write is an entry of the
 log, so every node ends with the same database file, byte for byte.
 
 ```sh
-curl -d '{"sql":"CREATE TABLE note (id INTEGER PRIMARY KEY, text TEXT)"}' localhost:7378/_serv/sql
-curl -d '{"sql":"INSERT INTO note (text) VALUES (?)","args":["hello"]}'    localhost:7378/_serv/sql
-curl -d '{"sql":"SELECT * FROM note"}'                                      localhost:7378/_serv/sql/query
+curl -d '{"sql":"CREATE TABLE note (id INTEGER PRIMARY KEY, text TEXT)"}' localhost:7377/_serv/sql
+curl -d '{"sql":"INSERT INTO note (text) VALUES (?)","args":["hello"]}'    localhost:7377/_serv/sql
+curl -d '{"sql":"SELECT * FROM note"}'                                      localhost:7377/_serv/sql/query
 ```
 
 SQL whose result would differ between nodes is refused: `random()`, the date
@@ -261,7 +278,7 @@ apps:
 build` or `docker save` writes, puts its layers together and makes a
 package of it, with its command, its environment and its folder. The
 server in it listens on the port in `PORT`. What is in an image goes to
-the chain, where anyone reads it. An app in Python is started once on your
+the chain, and to every node of the app. An app in Python is started once on your
 computer first, at every `serv up`, about half a minute, to bring the modules Python compiles:
 compiling them at every start takes longer than a start may.
 

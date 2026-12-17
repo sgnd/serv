@@ -15,7 +15,7 @@ import (
 func TestSQLThroughTheLog(t *testing.T) {
 	mem := &chain.Mem{}
 	a := New(mem, app, chain.Address{}, nil)
-	srv := httptest.NewServer(a.Handler())
+	srv := httptest.NewServer(a.Services())
 	t.Cleanup(srv.Close)
 	post := func(path, body string) (int, string) {
 		t.Helper()

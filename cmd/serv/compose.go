@@ -119,7 +119,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	if err := deployCode(ctx, n, p.Name, code, stdout); err != nil {
 		return err
 	}
-	return serve(ctx, n, "127.0.0.1:"+strconv.Itoa(p.Services[0].Ports[0].Host), redis, "", follow, stdout, banner)
+	return serve(ctx, n, addresses{web: "127.0.0.1:" + strconv.Itoa(p.Services[0].Ports[0].Host), redis: redis}, follow, stdout, banner)
 }
 
 // composeEnv gives the variables a compose file can name: those of this

@@ -18,7 +18,7 @@ const noSlash = "\x00root"
 func s3Server(t *testing.T) (*Node, func(method, path string, body []byte, headers ...string) (int, http.Header, string)) {
 	t.Helper()
 	n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{}, nil)
-	srv := httptest.NewServer(n.Handler())
+	srv := httptest.NewServer(n.Services())
 	t.Cleanup(srv.Close)
 	return n, func(method, path string, body []byte, headers ...string) (int, http.Header, string) {
 		t.Helper()

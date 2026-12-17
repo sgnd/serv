@@ -80,7 +80,7 @@ func TestReadsGoOnWhileTheChainDoesNotAnswer(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // until both stand before the chain; sooner only makes the test easier
 	get := func() string {
 		w := httptest.NewRecorder()
-		n.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_serv/kv/a", nil))
+		n.Services().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_serv/kv/a", nil))
 		return w.Body.String()
 	}
 	within(t, "a read", func() {

@@ -19,7 +19,7 @@ import (
 func TestANodeServesWhileTheRentIsPaid(t *testing.T) {
 	ctx := context.Background()
 	n, _, redis := redisServer(t)
-	srv := httptest.NewServer(n.Handler())
+	srv := httptest.NewServer(both(n))
 	defer srv.Close()
 	get := func(path string) (int, string) {
 		res, err := http.Get(srv.URL + path)

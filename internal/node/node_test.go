@@ -97,7 +97,7 @@ func TestSyncRejectsATamperedLog(t *testing.T) {
 }
 
 func TestHTTP(t *testing.T) {
-	srv := httptest.NewServer(New(&chain.Mem{}, app, chain.Address{}, nil).Handler())
+	srv := httptest.NewServer(New(&chain.Mem{}, app, chain.Address{}, nil).Services())
 	t.Cleanup(srv.Close)
 	do := func(method, path, body string) (int, string) {
 		t.Helper()

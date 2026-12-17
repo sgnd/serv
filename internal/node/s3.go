@@ -21,8 +21,8 @@ import (
 // The S3 API: object storage the way existing tools speak it, at
 // /_serv/s3/{bucket}/{key} (path style). An object is stored like a file of
 // the site, under ObjectPrefix, as blobs in the log. So it is on the chain,
-// and like everything on a public chain it can be read by anyone: there are
-// no private objects yet. Signatures of requests are not checked; who may
+// and whoever runs or reads the app can read it: there are no objects that
+// are kept from them. Signatures of requests are not checked; who may
 // write is decided by who can reach the node, as for its other services.
 //
 // There: put, get (with ranges), head and delete of an object, lists of

@@ -12,11 +12,12 @@ Think of a recipe book nobody can change, and cooks. Any cook who follows the sa
 
 - The **chain** is the book. It keeps one ordered list of writes (the log) per app: "store X", "push job Y", "here is the app's code", "request Z for the app".
 - A **node** is a cook. It reads the log from the start and computes the state of every service and of the app. Two nodes that read the same log hold the same state, byte for byte.
-- The app's code is in the log too. A new node needs only the chain's address to run the app.
+- The app's code is in the log too. A new node needs only the chain's address to run the app, and for a private one a key its owner named.
 
 | Part | Where | What it does |
 |---|---|---|
 | Log | On the chain (`contracts/ServLog.sol`) | Orders the writes. Stores one hash and one counter per app; the data is in events. Only accounts the owner allowed may write |
+| Seal | In every node (`internal/seal`) | Seals what a private app writes before it goes to the chain, and opens it before it is applied |
 | State machine | In every node (`internal/state`) | Turns the log into the state of all services. Deterministic |
 | App runtime | In every node (`internal/wasm`) | Runs the app, a WebAssembly module, for each request in the log |
 | Node | Any computer (`internal/node`) | Follows the log, answers reads, sends writes |
@@ -223,6 +224,37 @@ official RISC-V tests, a claim bound to an app's log (today the two sides
 are given the same program by hand), who may be a node for which app, and
 payment.
 
+## Private apps
+
+Each app has a data key of 256 bits. An entry is sealed with it before it
+goes to the chain (XChaCha20-Poly1305, random 192-bit nonces), bound to the
+app, the number of the key and the account that sends it: nobody can send a
+copied entry again as their own. It is filled up in size first. The state
+machine and the prices do not change, and the head of the log is over the
+sealed bytes, so anybody can still check the order.
+
+The first entry of a private log gives the data key to its readers, sealed
+for each with HPKE (ML-KEM-768 and X25519 together): what is on a chain can
+be copied today and attacked when there are quantum computers. Only the
+owner of the app in the contract can write such an entry. When a reader is
+taken off, the next one brings a new data key, with the one before it sealed
+inside: who is named later walks back from the newest key and reads the
+whole log. An entry sealed with an older key does nothing, and who wrote it
+at that very moment writes it again.
+
+All nodes must agree on which entries do nothing. One that nobody who may
+write sealed is such an entry, for every reader alike. One that this node
+has no key for is not: the node stops there, and does not go on with another
+state than the others. Each data key has a check value in the open, so that
+an owner cannot give two readers different keys unseen.
+
+`/_serv/status` tells the root of the state. Of a private app it tells a
+keyed hash of it, since a guess of a small state could be checked with the
+root itself.
+
+The reading key is made by serv, apart from the key of the account: that one
+is secp256k1, which a quantum computer gets from a signature.
+
 ## From here to the goal
 
 | Wanted | How it maps to serv | State |
@@ -237,11 +269,11 @@ payment.
 ## Limits, said plainly
 
 - **Every write is a transaction.** Gas and one block of waiting (about 0.2 to 2 seconds on a layer 2, 12 seconds on Ethereum). The 2 MB example app took 46 transactions to deploy. A busy write path does not fit.
-- **Everything in the log is public** until encryption before writing exists.
+- **A node that runs an app reads all of it.** On the chain an app is sealed, see "Private apps"; that it exists, when it writes, and about how much, is seen.
 - **Code must be deterministic.** An app sees a fixed clock and fixed random numbers; it cannot call the network. Ordinary containers are not deterministic, which is why they need the Linux virtual machine above.
 - **Someone must run nodes.** Until the operator network exists, that is you, on any computer. That computer is replaceable; it is not yet "nobody's".
 - **A reader trusts the node it asks** until state roots are checked on the chain.
 - **An app of WebAssembly can loop forever** when it is written to: there is no metering for it yet, so only deploy code you trust. A question to it ends after ten seconds, and Linux programs have a limit of steps.
 - **Apps in one node share that computer.** When it has no memory left the node ends, with all its apps. And apps at names of one domain (`shop.example.com`, `blog.example.com`) can set cookies for each other in a browser, as any two sites there can: give apps that do not trust each other domains of their own.
-- **The HTTP API of a node has no sign-in.** It listens on a local address.
+- **The services of an app have no sign-in.** They listen on a local address of their own, apart from the one visitors use.
 - **Signatures are the chain's own (secp256k1), not post-quantum.** That waits on the chains.
