@@ -42,7 +42,7 @@ func (r *Runner) start(hash [32]byte, code []byte, store state.Store) {
 	}
 	// It reads what is stored; nothing it writes is kept.
 	files := &tree{store: store, pack: r.pack, frozen: true}
-	m, err := rv.LoadELF(r.pack.program, r.pack.args, []string{"PORT=8080", "SERVER_SOFTWARE=serv", "SERV_URL=" + InsideURL}, nil, files)
+	m, err := r.pack.load(files)
 	if err != nil {
 		return
 	}

@@ -51,6 +51,9 @@ const (
 	eTIMEDOUT = 110
 	eNOMEM    = 12
 	eINVAL    = 22
+	eE2BIG    = 7
+	eNOEXEC   = 8
+	eRANGE    = 34
 	eNODEV    = 19
 	eNOTTY    = 25
 	eNOSYS    = 38
@@ -65,9 +68,20 @@ func LoadELF(program []byte, args, env []string, input []byte, files Files) (*Ma
 		return nil, fmt.Errorf("input above %d bytes", MaxIO)
 	}
 	m := &Machine{Linux: true, Files: files}
+	if err := m.begin(program, args, env); err != nil {
+		return nil, err
+	}
+	m.Load(InputBase, input) // fits: checked above
+	m.write(kInputSize, 8, uint64(len(input)))
+	return m, nil
+}
+
+// begin puts a program in the empty memory of m, ready for its first step.
+func (m *Machine) begin(program []byte, args, env []string) error {
+	files := m.Files
 	main, err := m.loadImage(program, programBase)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	start, base := main.entry, uint64(0)
 	if main.loader != "" {
@@ -77,20 +91,18 @@ func LoadELF(program []byte, args, env []string, input []byte, files Files) (*Ma
 			code, found = files.Read(strings.TrimPrefix(path.Clean("/"+main.loader), "/"))
 		}
 		if !found {
-			return nil, fmt.Errorf("the program is not statically linked and needs its loader %q, which is not among the files of the app", main.loader)
+			return fmt.Errorf("the program is not statically linked and needs its loader %q, which is not among the files of the app", main.loader)
 		}
 		loader, err := m.loadImage(code, loaderBase)
 		if err != nil {
-			return nil, fmt.Errorf("the loader %q: %w", main.loader, err)
+			return fmt.Errorf("the loader %q: %w", main.loader, err)
 		}
 		if loader.loader != "" {
-			return nil, fmt.Errorf("the loader %q needs a loader itself", main.loader)
+			return fmt.Errorf("the loader %q needs a loader itself", main.loader)
 		}
 		start, base = loader.entry, loaderBase
 	}
 	m.PC = start
-	m.Load(InputBase, input) // fits: checked above
-	m.write(kInputSize, 8, uint64(len(input)))
 	m.write(kMmapNext, 8, mmapBase)
 
 	// The stack as Linux hands it to a program: the argument count, pointers
@@ -100,7 +112,9 @@ func LoadELF(program []byte, args, env []string, input []byte, files Files) (*Ma
 	}
 	// GODEBUG: a Go program must not assume that memory it gave back reads
 	// as zero, because the machine never takes memory away.
-	env = append(slices.Clone(env), "GODEBUG=madvdontneed=0,asyncpreemptoff=1")
+	if !slices.Contains(env, goDebug) { // a program started by another has it already
+		env = append(slices.Clone(env), goDebug)
+	}
 	at := uint64(stackTop)
 	push := func(s string) uint64 {
 		at -= uint64(len(s) + 1)
@@ -130,8 +144,10 @@ func LoadELF(program []byte, args, env []string, input []byte, files Files) (*Ma
 	}
 	m.X[2] = at
 	m.threads = []thread{{}} // the first thread; its registers are the machine's
-	return m, nil
+	return nil
 }
+
+const goDebug = "GODEBUG=madvdontneed=0,asyncpreemptoff=1"
 
 // image is what loadImage found out about a program.
 type image struct {
@@ -472,13 +488,19 @@ func (m *Machine) syscall() bool {
 				m.block(0, at)
 			}
 		}
-	case 17: // getcwd(buffer, size): the top folder
-		if a1 < 2 || !inMemory(a0, 2) {
-			ret = fail(eINVAL)
-		} else {
-			m.write(a0, 2, '/')
-			ret = 2
+	case 17: // getcwd(buffer, size)
+		text := append([]byte("/"+m.Folder), 0)
+		switch {
+		case a1 < uint64(len(text)):
+			ret = fail(eRANGE)
+		case !inMemory(a0, uint64(len(text))):
+			ret = fail(eFAULT)
+		default:
+			m.Load(a0, text)
+			ret = uint64(len(text))
 		}
+	case 221: // execve(program, arguments, environment)
+		return m.exec(a0, a1, a2)
 	case 160: // uname(answer): six texts of 65 bytes
 		if !inMemory(a0, 6*65) {
 			ret = fail(eINVAL)

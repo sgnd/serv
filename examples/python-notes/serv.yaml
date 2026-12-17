@@ -1,0 +1,7 @@
+# A Python web server from an ordinary Dockerfile. It needs Docker to build,
+# not to run. Run it with: serv up
+apps:
+  notes:
+    listen: 127.0.0.1:7379
+    build: [docker, build, --platform=linux/riscv64, "--output=type=docker,dest=image.tar", .]
+    code: image.tar

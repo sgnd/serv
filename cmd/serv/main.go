@@ -31,6 +31,7 @@ import (
 	"github.com/sgnd/serv/internal/cgi"
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/evm"
+	"github.com/sgnd/serv/internal/image"
 	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/state"
 	"github.com/sgnd/serv/internal/wasm"
@@ -84,8 +85,9 @@ Usage:
         Amounts are in the smallest unit of the token. A node started with
         -rent serves an app only while its rent is paid.
 
-  serv deploy [-node url] app.wasm
-        Give a running node the code of the app. The node writes it to the
+  serv deploy [-node url] file
+        Give a running node the code of the app: WebAssembly, a Linux program
+        for RISC-V, a package, or the archive of a container image. The node writes it to the
         chain; every node of the app then runs it.
 
   serv version
@@ -357,6 +359,13 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			if err != nil {
 				return err
 			}
+			if image.Is(code) {
+				size := len(code)
+				if code, err = image.Pack(code, stdout); err != nil {
+					return fmt.Errorf("%s: %s: %w", name, app.Code, err)
+				}
+				fmt.Fprintf(stdout, "serv: %s: container image of %d bytes made a package of %d\n", name, size, len(code))
+			}
 			if app.Files != "" {
 				if !bytes.HasPrefix(code, []byte("\x7fELF")) {
 					return fmt.Errorf("%s: files: goes with code that is one Linux program; %q is something else (a package brings its own files)", name, app.Code)
@@ -554,14 +563,18 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("give one file: serv deploy app.wasm")
+		return errors.New("give one file: serv deploy app.wasm, or image.tar")
 	}
-	f, err := os.Open(fs.Arg(0))
+	code, err := os.ReadFile(fs.Arg(0))
 	if err != nil {
 		return err
 	}
-	defer f.Close() //nolint:errcheck // read only
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(*nodeURL, "/")+"/_serv/deploy", f)
+	if image.Is(code) {
+		if code, err = image.Pack(code, stdout); err != nil {
+			return fmt.Errorf("%s: %w", fs.Arg(0), err)
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(*nodeURL, "/")+"/_serv/deploy", bytes.NewReader(code))
 	if err != nil {
 		return err
 	}

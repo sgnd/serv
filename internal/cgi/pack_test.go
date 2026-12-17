@@ -253,7 +253,7 @@ func TestAPackageStartedByAnother(t *testing.T) {
 		t.Errorf("the top: %s", got)
 	}
 	p.follow("a/x")
-	for line, want := range map[string]string{"#!/usr/bin/env python3\n": "/usr/bin/python3 /app", "#!/usr/bin/python3\t-u": "/usr/bin/python3 -u /app"} {
+	for line, want := range map[string]string{"#!/usr/bin/env python3\n": "/usr/bin/env python3 /app", "#!/usr/bin/python3\t-u": "/usr/bin/python3 -u /app"} {
 		p, err := pack(map[string]string{"app": line, "usr/bin/python3": string(elf), "usr/bin/env": string(elf)}, nil)
 		if err != nil || strings.Join(p.args, " ") != want {
 			t.Errorf("%q: %v", line, err)
@@ -383,5 +383,33 @@ func TestLinksAreBounded(t *testing.T) {
 	}
 	if _, looked := p.follow("x"); looked > 100_000 {
 		t.Errorf("a link to itself was followed for %d steps", looked)
+	}
+}
+
+// A package says how it is started: the program, found in PATH, what is in
+// its environment, and its folder.
+func TestAPackageSaysHowItIsStarted(t *testing.T) {
+	start := Start{Args: []string{"run", "a\nb", `c\n\`}, Env: []string{"PATH=/none:/opt", "PORT=9", "REQUEST_METHOD=no", "X=1"}, Folder: "/srv"}
+	code, err := Pack(elf, map[string][]byte{StartName: start.Bytes(), "opt/run": elf, "srv/x": nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := unpack(code)
+	if err != nil || !slices.Equal(p.args, start.Args) || p.folder != "srv" || !slices.Equal(p.env, start.Env) {
+		t.Fatalf("%q in %q with %q, %v", p.args, p.folder, p.env, err)
+	}
+	if got := p.environment([]string{"REQUEST_METHOD=GET"}); !slices.Equal(got, []string{"REQUEST_METHOD=GET", "PATH=/none:/opt", "PORT=9", "X=1"}) {
+		t.Errorf("the environment: %q", got)
+	}
+	for name, text := range map[string]string{
+		"no program": "env A=1\n", "not there": "arg none\n", "folder": "arg app\nfolder /none\n", "word": "arg app\nuser me\n",
+		"zero": "arg app\x00\n", "long": "arg app\nenv A=" + strings.Repeat("a", maxStart), "empty": "",
+	} {
+		if _, err := Pack(elf, map[string][]byte{StartName: []byte(text)}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, err := Pack(elf, map[string][]byte{StartName: []byte("arg srv/run\nfolder /\n"), "srv/run": elf}); err != nil {
+		t.Errorf("a program by its way: %v", err)
 	}
 }

@@ -29,6 +29,62 @@ import (
 // ProgramName is the name of the program in a package.
 const ProgramName = "app"
 
+// StartName is the name of the file in a package that says how the program
+// is started, when it is not simply "app": see Start.
+const StartName = ".serv/start"
+
+// Start is how the program of a package is started: what a container image
+// says about itself.
+type Start struct {
+	Args   []string // the program, found in PATH when it has no "/", and its arguments
+	Env    []string // "NAME=value"
+	Folder string   // where it is started
+}
+
+// maxStart is the most bytes of the file of a Start.
+const maxStart = 64 << 10
+
+// Bytes is s as the file StartName: a line for each thing, with a line end
+// inside one written as \n and a backslash as \\.
+func (s Start) Bytes() []byte {
+	escape := strings.NewReplacer("\\", "\\\\", "\n", "\\n")
+	var out bytes.Buffer
+	for _, a := range s.Args {
+		out.WriteString("arg " + escape.Replace(a) + "\n")
+	}
+	for _, e := range s.Env {
+		out.WriteString("env " + escape.Replace(e) + "\n")
+	}
+	out.WriteString("folder " + escape.Replace(s.Folder) + "\n")
+	return out.Bytes()
+}
+
+// readStart reads what Bytes wrote.
+func readStart(text []byte) (Start, error) {
+	s := Start{}
+	if len(text) > maxStart || bytes.IndexByte(text, 0) >= 0 {
+		return s, fmt.Errorf("the file %q is longer than %d bytes or holds a zero byte", StartName, maxStart)
+	}
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(text), "\n"), "\n") {
+		kind, value, _ := strings.Cut(line, " ")
+		value = strings.NewReplacer("\\\\", "\\", "\\n", "\n").Replace(value)
+		switch kind {
+		case "arg":
+			s.Args = append(s.Args, value)
+		case "env":
+			s.Env = append(s.Env, value)
+		case "folder":
+			s.Folder = value
+		default:
+			return s, fmt.Errorf("the file %q has the line %q, which is no arg, env or folder", StartName, line)
+		}
+	}
+	if len(s.Args) == 0 || s.Args[0] == "" {
+		return s, fmt.Errorf("the file %q names no program", StartName)
+	}
+	return s, nil
+}
+
 const (
 	tarBlock = 512
 	// maxPackFiles is the most files and folders of a package.
@@ -41,6 +97,8 @@ const (
 type pack struct {
 	program []byte
 	args    []string            // how it is started: its name, and its arguments
+	env     []string            // what the package says is in its environment
+	folder  string              // and where it is started: a clean name
 	files   map[string][]byte   // by clean name
 	links   map[string]string   // a name, and the clean name it stands for
 	folders map[string][]string // a folder ("" is the top) and its entries in order, a folder with "/" at its end
@@ -319,47 +377,85 @@ func unpack(code []byte) (*pack, error) {
 	for dir := range p.folders {
 		slices.Sort(p.folders[dir])
 	}
-	if p.start(); p.program == nil {
-		return nil, fmt.Errorf("a package holds its program as the file %q at its top: an ELF file, or a text that begins with \"#!\" and the name of one in the package", ProgramName)
+	if err := p.start(); err != nil {
+		return nil, err
 	}
 	return p, nil
 }
 
-// start finds the program of a package and its arguments. As Linux does, a
-// file that begins with "#!" is started by the program it names, with at
-// most one argument, and its own name after that.
-func (p *pack) start() {
-	p.args = []string{ProgramName}
-	file := func(name string) []byte {
+// start finds the program of a package, its arguments, its environment and
+// its folder.
+func (p *pack) start() error {
+	read := func(name string) ([]byte, bool) {
 		name, _ = p.follow(strings.TrimPrefix(path.Clean("/"+name), "/"))
-		return p.files[name]
+		data, ok := p.files[name]
+		return data, ok
 	}
-	first := file(ProgramName)
-	if line, ok := bytes.CutPrefix(first, []byte("#!")); ok {
-		line, _, _ = bytes.Cut(line[:min(len(line), 256)], []byte("\n"))
-		text := strings.Trim(string(line), " \t\r")
-		name, arg := text, ""
-		if i := strings.IndexAny(text, " \t"); i >= 0 {
-			name, arg = text[:i], strings.Trim(text[i:], " \t")
+	s, name := Start{Args: []string{ProgramName}}, "/"+ProgramName
+	if text, ok := p.files[StartName]; ok {
+		var err error
+		if s, err = readStart(text); err != nil {
+			return err
 		}
-		if path.Base(name) == "env" && arg != "" { // it looks for the program; one program cannot start another here
-			for _, dir := range []string{"/usr/local/bin/", "/usr/bin/", "/bin/"} {
-				if !strings.ContainsAny(arg, " \t/") && len(file(dir+arg)) > 0 {
-					name, arg = dir+arg, ""
-					break
-				}
+		p.env = s.Env
+		p.folder, _ = p.follow(strings.TrimPrefix(path.Clean("/"+s.Folder), "/"))
+		if _, ok := p.folders[p.folder]; !ok {
+			return fmt.Errorf("the package is started in the folder %q, which it does not have", s.Folder)
+		}
+		if name = s.Args[0]; !strings.Contains(name, "/") {
+			name = p.search(read, name)
+		} else if !strings.HasPrefix(name, "/") {
+			name = "/" + p.folder + "/" + name
+		}
+	}
+	var err error
+	p.program, p.args, err = rv.FindProgram(read, name, s.Args)
+	if err != nil || !bytes.HasPrefix(p.program, []byte("\x7fELF")) {
+		why := ""
+		if err != nil {
+			why = " (" + err.Error() + ")"
+		}
+		return fmt.Errorf("the package has no program to start%s: it is the file %q at its top, or what the file %q names; an ELF file, or a text that begins with \"#!\" and the name of one in the package", why, ProgramName, StartName)
+	}
+	return nil
+}
+
+// search looks for a program in the folders PATH names.
+func (p *pack) search(read func(string) ([]byte, bool), name string) string {
+	folders := "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	for _, e := range p.env {
+		if value, ok := strings.CutPrefix(e, "PATH="); ok {
+			folders = value
+			break
+		}
+	}
+	for dir := range strings.SplitSeq(folders, ":") {
+		if at := path.Join("/", dir, name); dir != "" {
+			if _, ok := read(at); ok {
+				return at
 			}
 		}
-		p.args = []string{name}
-		if arg != "" {
-			p.args = append(p.args, arg)
+	}
+	return "/" + name
+}
+
+// environment is what serv tells the program and what the package says. A
+// program takes the first of two with one name, so of each name only one is
+// told: first what serv says about a request.
+func (p *pack) environment(serv []string) []string {
+	out := serv
+	names := map[string]bool{}
+	for _, e := range serv {
+		name, _, _ := strings.Cut(e, "=")
+		names[name] = true
+	}
+	for _, e := range p.env {
+		if name, _, ok := strings.Cut(e, "="); ok && name != "" && !names[name] {
+			names[name] = true
+			out = append(out, e)
 		}
-		p.args = append(p.args, "/"+ProgramName)
-		first = file(name)
 	}
-	if bytes.HasPrefix(first, []byte("\x7fELF")) {
-		p.program = first
-	}
+	return out
 }
 
 // follow is the name of what name stands for, when it or a folder on the

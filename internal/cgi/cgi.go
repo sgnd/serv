@@ -109,10 +109,11 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 		"SERV_URL="+InsideURL,
 	)
 	files := &tree{store: store, pack: r.pack}
-	m, err := rv.LoadELF(r.pack.program, r.pack.args, env, body, files)
+	m, err := rv.LoadELF(r.pack.program, r.pack.args, r.pack.environment(env), body, files)
 	if err != nil {
 		return nil, err
 	}
+	m.Folder = r.pack.folder
 	if s := services(store, false); s != nil {
 		m.Service = s
 	}

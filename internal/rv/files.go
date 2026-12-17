@@ -187,7 +187,7 @@ func (m *Machine) fileName(folder, addr uint64) (name string, wrong uint64) {
 		}
 		raw = append(raw, byte(b))
 	}
-	const here = -100 // AT_FDCWD
+	const here = -100 // atFolder, as the program writes it
 	if len(raw) == 0 {
 		return "", eNOENT
 	}
@@ -196,6 +196,8 @@ func (m *Machine) fileName(folder, addr uint64) (name string, wrong uint64) {
 			raw = append([]byte(f.name+"/"), raw...)
 		} else if int32(folder) != here {
 			return "", eBADF
+		} else if m.Folder != "" {
+			raw = append([]byte(m.Folder+"/"), raw...)
 		}
 	}
 	m.charge(uint64(16 * len(raw)))
@@ -209,6 +211,22 @@ func (m *Machine) fileName(folder, addr uint64) (name string, wrong uint64) {
 		return "", eNAMETOOLONG
 	}
 	return name, 0
+}
+
+// number gives an open file a number, the first free one from least on. A
+// file can have more than one: they share the place it is read from.
+func (m *Machine) number(f *openFile, least uint64) uint64 {
+	slot := max(least, firstFile) - firstFile
+	for ; slot < uint64(len(m.files)) && m.files[slot] != nil; slot++ {
+	}
+	if slot >= maxFiles {
+		return failed(eMFILE)
+	}
+	for uint64(len(m.files)) <= slot {
+		m.files = append(m.files, nil)
+	}
+	m.files[slot] = f
+	return slot + firstFile
 }
 
 func (m *Machine) file(fd uint64) *openFile {
@@ -258,7 +276,7 @@ func (m *Machine) stat(addr uint64, name string, size uint64, folder bool) uint6
 	for i := uint64(0); i < 128; i += 8 {
 		m.write(addr+i, 8, 0)
 	}
-	mode := uint64(0o100644)
+	mode := uint64(0o100755) // who may do what is not kept: everyone may do everything
 	if folder {
 		mode = 0o040755
 	}
@@ -331,16 +349,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if f.write && a2&truncate != 0 && len(f.data) > 0 {
 			f.data, f.dirty = nil, true
 		}
-		slot := slices.Index(m.files, nil)
-		if slot < 0 {
-			if len(m.files) >= maxFiles {
-				return failed(eMFILE), true
-			}
-			slot = len(m.files)
-			m.files = append(m.files, nil)
-		}
-		m.files[slot] = f
-		return uint64(slot) + firstFile, true
+		return m.number(f, firstFile), true
 	case 63: // read(file, buffer, length)
 		f := m.file(a0)
 		if f == nil {
@@ -507,6 +516,29 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eNOENT), true
 		}
 		return m.stat(a2, name, uint64(len(data)), false), true
+	case 49: // chdir(name)
+		name, wrong := m.fileName(atFolder, a0)
+		if wrong != 0 {
+			return failed(wrong), true
+		}
+		if _, ok := m.list(name); ok {
+			m.Folder = name
+			return 0, true
+		}
+		if m.exists(name) {
+			return failed(eNOTDIR), true
+		}
+		return failed(eNOENT), true
+	case 50: // fchdir(folder)
+		f := m.file(a0)
+		if f == nil {
+			return failed(eBADF), true
+		}
+		if !f.folder {
+			return failed(eNOTDIR), true
+		}
+		m.Folder = f.name
+		return 0, true
 	case 48, 439: // faccessat, faccessat2(folder, path, mode): what is there may be used
 		name, wrong := m.fileName(a0, a1)
 		if wrong == 0 && !m.exists(name) {
@@ -530,7 +562,16 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if command := a1; command == 6 || command == 7 { // F_SETLK, F_SETLKW: nobody else has it open
 			return 0, true
 		}
+		if command := a1; command == 0 || command == 1030 { // F_DUPFD, F_DUPFD_CLOEXEC: a second number, at least a2
+			return m.number(f, a2), true
+		}
 		return fcntl(a1, 2*b2u(f.write)|0x400*b2u(f.append)), true
+	case 23: // dup(file)
+		f := m.file(a0)
+		if f == nil {
+			return 0, false
+		}
+		return m.number(f, firstFile), true
 	case 34: // mkdirat(folder, path, mode): a folder is there as soon as a file is in it
 		name, wrong := m.fileName(a0, a1)
 		switch {
@@ -643,9 +684,13 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 // hashFiles adds the open files to what Hash covers.
 func (m *Machine) hashFiles(state []byte) []byte {
 	state = binary.BigEndian.AppendUint64(state, uint64(len(m.files)))
-	for _, f := range m.files {
+	for i, f := range m.files {
 		if f == nil {
 			state = append(state, 0)
+			continue
+		}
+		if first := slices.Index(m.files, f); first < i { // a second number of it
+			state = binary.BigEndian.AppendUint64(append(state, 2), uint64(first))
 			continue
 		}
 		sum := m.sum(f)
@@ -655,6 +700,7 @@ func (m *Machine) hashFiles(state []byte) []byte {
 		state = append(state, sum[:]...)
 	}
 	errs := sha256.Sum256(m.errors)
+	state = append(append(state, m.Folder...), 0)
 	return binary.BigEndian.AppendUint64(append(state, errs[:]...), m.FilesLost)
 }
 

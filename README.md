@@ -202,25 +202,34 @@ the app and lies over the files of the package: a file can be written
 over, a folder lists both. A file a program writes holds at most 1 MiB, a
 package at most 64 MiB, and 128 MiB when it is unpacked.
 
-The file system of a container image is such a package. That is how an app
-in Python or JavaScript runs: the image of the language for
-`linux/riscv64`, and in it your script as the executable file `/app`, with
-the interpreter in its first line:
+A container image is an app too, from an ordinary Dockerfile. That is how
+an app in Python or JavaScript runs (`examples/python-notes`):
 
 ```dockerfile
-FROM --platform=linux/riscv64 python:3.13-alpine
-COPY app.py /app
+FROM python:3.13-alpine
+WORKDIR /srv
+COPY app.py .
+CMD ["python", "app.py"]
 ```
 
-```sh
-head -1 app.py                                      # #!/usr/local/bin/python3
-docker build -o type=tar,dest=app.tar . && gzip app.tar
+```yaml
+apps:
+  notes:
+    listen: 127.0.0.1:7379
+    build: [docker, build, --platform=linux/riscv64, "--output=type=docker,dest=image.tar", .]
+    code: image.tar
 ```
 
-and `code: app.tar.gz` in `serv.yaml`. The script listens on the port in
-`PORT`. The image of Python brings no compiled modules, and compiling them
-at every start takes longer than a start may: see the row of Python in
-[docs/compatibility.md](docs/compatibility.md).
+`serv up` (or `serv deploy image.tar`) takes the archive that `docker
+build` or `docker save` writes, puts its layers together and makes a
+package of it, with its command, its environment and its folder. The
+server in it listens on the port in `PORT`. What is in an image goes to
+the chain, where anyone reads it. An app in Python is started once on your
+computer first, about half a minute, to bring the modules Python compiles:
+compiling them at every start takes longer than a start may.
+
+A program can start another in its place (`exec` in a shell script, or
+`CMD python app.py`); it cannot start one beside it yet.
 
 A Linux program reaches the SQL database of its app over HTTP at the
 address in `SERV_URL` (`http://127.0.0.1:7378`), with the same two calls a

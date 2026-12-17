@@ -85,6 +85,9 @@ type Machine struct {
 	kept     uint64   // bytes of files kept since the run or the request began
 	// Room is the most pages of memory the program may take; 0 is no limit.
 	Room int
+	// Folder is the folder a program in Linux mode is in: a clean name
+	// without "/" in front, so "" is the top.
+	Folder string
 	// Files is where a program in Linux mode keeps its files; nil is no files.
 	Files Files
 	// Service answers what the program sends to a port of its own computer

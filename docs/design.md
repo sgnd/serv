@@ -154,6 +154,13 @@ the program is the time of the request; between requests no time passes.
 There is no network behind the sockets: nothing is random, and nothing
 depends on when a node runs the request.
 
+A container image is read where the app is deployed, not by the nodes: its
+layers become one package, and what it says about its start becomes the
+file `.serv/start` in it (lines `arg`, `env` and `folder`). So the nodes
+have one form of an app to agree on. When a program starts another in its
+place, the machine is filled anew and keeps what was read and written; the
+other files and connections of the first program are closed.
+
 Known limits of files: a program works on its own copy of a file, so two
 open copies of one file do not see each other and the last one closed
 wins; a folder is there only while a file is in it; a file a program

@@ -117,6 +117,10 @@ func (m *Machine) Clone() *Machine {
 	c.files = make([]*openFile, len(m.files))
 	for i, f := range m.files {
 		if f != nil {
+			if first := slices.Index(m.files, f); first < i { // a second number of it
+				c.files[i] = c.files[first]
+				continue
+			}
 			copied := *f
 			if f.write { // else nothing changes it
 				copied.data = slices.Clone(f.data)
