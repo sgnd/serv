@@ -82,9 +82,9 @@ func (r *Runner) keeps() kept {
 	return r.now
 }
 
-// DefaultLimit is the most steps one request may take: about five seconds
+// DefaultLimit is the most steps one request may take: about ten seconds
 // of this machine. Bytes that system calls move count as steps.
-const DefaultLimit = 250_000_000
+const DefaultLimit = 500_000_000
 
 // A file of a program is one stored value: the two limits must be the same.
 const (

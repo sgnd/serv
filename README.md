@@ -48,7 +48,7 @@ Run `serv up` again after a change: only files and code that changed are written
 
 ### A compose file
 
-`serv up` also takes an ordinary `docker-compose.yml`, unchanged. All its services become one app: each is a container with its own files and ports, they reach each other by name, and `postgres` and `redis` are the ones serv has itself.
+`serv up` also takes an ordinary `docker-compose.yml`, unchanged. All its services become one app: each is a container with its own files and ports, they reach each other by name. `postgres` is the official image, run as it is; `redis` is the one serv has itself.
 
 ```sh
 cd examples/compose
@@ -221,7 +221,7 @@ curl http://127.0.0.1:7379/list
 
 In Go, `cgi.Serve(handler)` from the standard library is all it takes. The
 block time and the sender of a request are in `SERV_TIME` and `SERV_SENDER`.
-A request may take 250 million steps (about five to ten
+A request may take 500 million steps (about ten to twenty
 seconds; what system calls do counts too). A program that fails or runs longer changes nothing.
 
 A program that listens on a port instead is a server: serv starts it once, when it is deployed
@@ -236,7 +236,7 @@ the app is then a package, a tar archive with the program as the file
 `serv.yaml`, `files:` names the folder and `serv up` packs it with the
 code; an archive made with `tar` works the same. What the program writes is stored for
 the app and lies over the files of the package: a file can be written
-over, a folder lists both. A file a program writes holds at most 1 MiB, a
+over, a folder lists both. A file a program writes holds at most 256 MiB, a
 package at most 128 MiB, and 256 MiB when it is unpacked.
 
 A container image is an app too, from an ordinary Dockerfile. That is how

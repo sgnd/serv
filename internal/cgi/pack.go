@@ -425,16 +425,16 @@ func unpack(code []byte) (*pack, error) {
 		p.folders[name] = nil
 	}
 	for name := range folders {
-		dir := strings.TrimPrefix(path.Dir(name), ".")
+		dir := above(name)
 		p.folders[dir] = append(p.folders[dir], path.Base(name)+"/")
 	}
 	for name := range p.files {
-		dir := strings.TrimPrefix(path.Dir(name), ".")
+		dir := above(name)
 		p.folders[dir] = append(p.folders[dir], path.Base(name))
 	}
 	looked := 0
 	for name := range p.links {
-		dir, entry := strings.TrimPrefix(path.Dir(name), "."), path.Base(name)
+		dir, entry := above(name), path.Base(name)
 		end, work := p.follow(name)
 		if looked += work; looked > maxLooked { // a chain of chains: an image needs a few thousand
 			return nil, errors.New("the links of the package lead on too far")
@@ -451,6 +451,14 @@ func unpack(code []byte) (*pack, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+// above is the folder a name is in, "" for the top.
+func above(name string) string {
+	if at := strings.LastIndexByte(name, '/'); at >= 0 {
+		return name[:at]
+	}
+	return ""
 }
 
 // start finds the programs of a package. looked is what following the links

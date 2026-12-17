@@ -184,9 +184,32 @@ content, so that a program that looks whether a file changed, as Python
 does for its compiled modules, sees that it did. The node does not pass
 `Last-Modified` on to browsers for that reason.
 
-Known limits of files: a folder is there only while a file is in it; a file a program
-writes is at most 1 MiB, and one request keeps at most 64 MiB; memory asked for
-at a high address (`MAP_FIXED`) uses up the addresses below it. A request may take 250 million steps, and bytes moved by system calls count as steps. What files and
+A file above 64 KiB is kept in blocks of that size, each a stored value of
+its own. A program that changes 8 KiB of a large file pays for a block or
+two: to copy, to hash and to keep. Blocks that are all zero take no room.
+
+A volume is a folder that outlives the containers. What the package has for
+it becomes stored files when the app starts with that volume for the first
+time; after that the package is not looked at for it. So an update cannot
+mix the files of a new image into those of a running database.
+
+A database in a compose file is started once where the app is deployed, as
+its image says. What it makes in its volumes goes into the package, so every
+node begins with the same files and does not repeat the work, which takes
+billions of steps. Then it is ended with the signal its image names.
+Containers that need it start when it listens and everything in the
+machine sleeps.
+
+Memory that processes share (`MAP_SHARED`, `shmget`) is in one range of
+addresses, 512 MiB, the same in every process: there is one set of pages for
+the machine, and a futex in it wakes threads of all processes. A local
+socket has the name of a file instead of a port; the name goes with the
+socket and is not kept.
+
+Known limits of files: a folder is there only while a file is in it, or
+until the app is deployed again; a file a program
+writes is at most 256 MiB, and one request keeps at most 64 MiB; memory asked for
+at a high address (`MAP_FIXED`) uses up the addresses below it. A request may take 500 million steps, and bytes moved by system calls count as steps. What files and
 pipes hold outside the memory of the program takes room as memory does. A
 read-only request is answered from a picture of the app and holds up no write.
 
