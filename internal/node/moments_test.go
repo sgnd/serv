@@ -214,15 +214,15 @@ func TestQuestionsWaitForTheirTurn(t *testing.T) {
 // endless is a chain to which somebody writes whenever it is read.
 type endless struct {
 	chain.Chain
-	away bool // after the first read nothing can be read
-	read bool
+	away  bool // after the second read nothing can be read: the first is before the write
+	reads int
 }
 
 func (e *endless) Read(ctx context.Context, app chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
-	if e.away && e.read {
+	if e.away && e.reads == 2 {
 		return nil, errors.New("the chain is away")
 	}
-	e.read = true
+	e.reads++
 	entries, err := e.Chain.Read(ctx, app, from, limit)
 	if err == nil && !e.away {
 		_, err = e.Chain.Append(ctx, app, chain.Address{9}, state.EncodeKVSet("b", nil))

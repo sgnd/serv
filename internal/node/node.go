@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/seal"
 	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/state"
 )
@@ -30,6 +31,8 @@ type Node struct {
 	chain  chain.Chain
 	app    chain.AppID
 	sender chain.Address
+	seals  *seal.Log   // opens what was read and seals what is written
+	begun  atomic.Bool // it has read the first entry of the log, which says whether the app is private, or saw that there is none
 
 	// now is what questions are answered from. It is never changed, only
 	// replaced: whoever reads needs no lock.
@@ -112,9 +115,10 @@ func (n *Node) Now() uint64 {
 
 // New returns a node for app on c. runner runs the app's code; nil gives a
 // node that serves the built-in services only and refuses calls to an app.
+// The node reads public apps only; see Read.
 func New(c chain.Chain, app chain.AppID, sender chain.Address, runner state.Runner) *Node {
 	n := &Node{
-		chain: c, app: app, sender: sender,
+		chain: c, app: app, sender: sender, seals: seal.For(app, sender, nil),
 		machine: state.Machine{Runner: runner, SQL: sqldb.Engine{}},
 		writers: map[*writer]bool{},
 		slots:   make(chan struct{}, perApp),
@@ -122,6 +126,26 @@ func New(c chain.Chain, app chain.AppID, sender chain.Address, runner state.Runn
 	}
 	n.now.Store(&moment{machine: n.machine.Picture()})
 	return n
+}
+
+// Read gives the node the key it reads a private app with, before the first
+// Sync. owner is the account that created the app.
+func (n *Node) Read(owner chain.Address, key *seal.Private) { n.seals = seal.For(n.app, owner, key) }
+
+// Private reports whether what the app writes is sealed.
+func (n *Node) Private() bool { return n.seals.Private() }
+
+// SetReaders makes the app private, before anything else is in its log: only
+// these read what it writes. Run again it names them anew: who comes later
+// reads all of it, who is taken off reads nothing that comes after. It
+// reports whether that changed anything.
+func (n *Node) SetReaders(ctx context.Context, readers []seal.Public) (changed bool, err error) {
+	keys, err := n.seals.Readers(readers)
+	if err != nil || keys == nil {
+		return false, err
+	}
+	_, err = n.Write(ctx, keys)
+	return err == nil, err
 }
 
 // Deploy writes code to the log in parts and makes it the app. Every node
@@ -216,12 +240,12 @@ func (n *Node) AppHash() (sum [32]byte, ok bool) {
 type Status struct {
 	Applied uint64     // entries applied
 	Head    chain.Hash // head of the applied log
-	Root    chain.Hash // root of the state
+	Root    chain.Hash // root of the state; of a private app one that only its readers can make
 }
 
 func (n *Node) Status() Status {
 	now := n.now.Load()
-	return Status{Applied: now.next, Head: now.head, Root: now.machine.Root()}
+	return Status{Applied: now.next, Head: now.head, Root: n.seals.Hide(now.machine.Root())}
 }
 
 // Sync applies every entry the chain holds that the node has not applied yet.
@@ -239,9 +263,17 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) error {
 			return fmt.Errorf("reading the log: %w", err)
 		}
 		if len(entries) == 0 {
+			n.begun.Store(true)
 			break
 		}
-		if err := n.apply(entries); err != nil {
+		err = n.apply(entries)
+		if errors.Is(err, seal.ErrNoKey) { // it may have been named as a reader later
+			if err := n.findKeys(ctx); err != nil {
+				return err
+			}
+			err = n.apply(entries)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -253,6 +285,20 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) error {
 		return ErrDiverged
 	}
 	return nil
+}
+
+// findKeys reads on to the end of the log, for what it says about keys.
+func (n *Node) findKeys(ctx context.Context) error {
+	for {
+		entries, err := n.chain.Read(ctx, n.app, n.seals.Seen(n.now.Load().next), readBatch)
+		if err != nil {
+			return fmt.Errorf("reading the log: %w", err)
+		}
+		if len(entries) == 0 {
+			return nil
+		}
+		n.seals.Find(entries)
+	}
 }
 
 // apply applies entries that follow each other, without those another
@@ -268,7 +314,18 @@ func (n *Node) apply(entries []chain.Entry) error {
 		if e.Seq != was.next {
 			return fmt.Errorf("%w: got entry %d, want %d", ErrDiverged, e.Seq, was.next)
 		}
-		res, err := n.machine.Apply(e) // a bad entry is a no-op on every node
+		data, ok, err := n.seals.Open(e)
+		var res state.Result
+		switch {
+		case ok:
+			opened := e
+			opened.Data = data
+			res, err = n.machine.Apply(opened) // a bad entry is a no-op on every node
+		case errors.Is(err, seal.ErrBad): // so is one that nobody who may write sealed
+			err = fmt.Errorf("%w: %w", state.ErrBadEntry, err)
+		case err != nil: // this node cannot go on; the others do
+			return fmt.Errorf("entry %d: %w", e.Seq, err)
+		}
 		now := &moment{
 			machine: n.machine.Picture(),
 			next:    e.Seq + 1,
@@ -283,6 +340,7 @@ func (n *Node) apply(entries []chain.Entry) error {
 		}
 		n.now.Store(now)
 		n.mu.Unlock()
+		n.begun.Store(true)
 	}
 	return nil
 }
@@ -320,6 +378,19 @@ func (n *Node) readRent(ctx context.Context) error {
 // Write appends data to the app's log, applies the log up to that entry and
 // returns what the entry gave back.
 func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
+	res, err := n.append(ctx, data)
+	if errors.Is(err, seal.ErrOld) { // the app got a new key at that moment: the entry did nothing
+		res, err = n.append(ctx, data)
+	}
+	return res, err
+}
+
+func (n *Node) append(ctx context.Context, data []byte) (state.Result, error) {
+	if !n.begun.Load() { // it does not know yet whether the app is private: nothing may go out in the open
+		if err := n.syncLog(ctx, n.begun.Load); err != nil && !n.begun.Load() {
+			return state.Result{}, err
+		}
+	}
 	w := &writer{results: map[uint64]applied{}}
 	n.mu.Lock()
 	w.since = n.now.Load().next
@@ -330,6 +401,10 @@ func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
 		defer n.mu.Unlock()
 		delete(n.writers, w)
 	}()
+	data, err := n.seals.Seal(n.sender, data)
+	if err != nil {
+		return state.Result{}, err
+	}
 	e, err := n.chain.Append(ctx, n.app, n.sender, data)
 	if err != nil {
 		return state.Result{}, fmt.Errorf("appending to the log: %w", err)
