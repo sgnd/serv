@@ -53,15 +53,15 @@ func (s sqlScratch) SQLQuery(sql string, args []byte) ([]byte, error) {
 // and returns the modules Python compiled for itself while it started. An
 // image of Python brings none, and compiling them takes many more steps
 // than a start on the nodes may: an app brings them along instead. The
-// start is like that on a node of an app without data: its database, of
-// this engine, is empty. end tells how the start went.
+// start is like that on a node of an app without data, but that those modules
+// can be written: its database, of this engine, is empty. end tells how the start went.
 func Compiled(ctx context.Context, code []byte, engine state.SQLEngine) (modules map[string][]byte, end string, err error) {
 	p, err := unpack(code)
 	if err != nil {
 		return nil, "", err
 	}
 	kept := scratch{}
-	m, err := p.load(&tree{store: kept, pack: p})
+	m, err := p.load(&tree{store: kept, pack: p, frozen: true, modules: true})
 	if err != nil {
 		return nil, "", err
 	}

@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -207,6 +208,14 @@ func TestAnImageIsBounded(t *testing.T) {
 	_ = w.WriteHeader(&tar.Header{Name: "big", Typeflag: tar.TypeReg, Size: 1 << 40})
 	if _, err := Pack(context.Background(), saved(t, about, sparse.Bytes()), nil, io.Discard); err == nil || !strings.Contains(err.Error(), "bytes when it is unpacked") {
 		t.Errorf("a file of a terabyte: %v", err)
+	}
+	if _, err := Pack(context.Background(), saved(t, about, archive(t, entry{name: strings.Repeat("a/", 50_000) + "b"})), nil, io.Discard); err == nil || !strings.Contains(err.Error(), "name longer") {
+		t.Errorf("a name of 100000 bytes: %v", err)
+	}
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	if _, err := Pack(stopped, saved(t, about), nil, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Errorf("after it was stopped: %v", err)
 	}
 	many := make([]entry, 30_000)
 	for i := range many {

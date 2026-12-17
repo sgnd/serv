@@ -524,9 +524,10 @@ func paxRecord(data []byte, key string) (string, bool) {
 // tree is the files of a program: those of its package, and over them what
 // was stored for the app.
 type tree struct {
-	store  state.Store
-	pack   *pack
-	frozen bool // nothing is kept: a program that starts
+	store   state.Store
+	pack    *pack
+	frozen  bool // nothing is kept: a program that starts
+	modules bool // but for the modules Python compiles, see Compiled
 
 	work   uint64   // what following links cost since Work was asked
 	listed bool     // names holds them all
@@ -541,7 +542,9 @@ func (t *tree) Follow(name string) string {
 }
 
 // ReadOnly implements rv.ReadOnly.
-func (t *tree) ReadOnly() bool { return t.frozen }
+func (t *tree) ReadOnly(name string) bool {
+	return t.frozen && !(t.modules && strings.HasPrefix(path.Base(path.Dir(name)), "__pycache__"))
+}
 
 // Work implements rv.Worker.
 func (t *tree) Work() uint64 {
@@ -561,7 +564,7 @@ func (t *tree) Read(name string) ([]byte, bool) {
 
 func (t *tree) Write(name string, data []byte) error {
 	name = t.Follow(name)
-	if t.frozen {
+	if t.ReadOnly(name) {
 		return errors.New("a program that starts keeps no files")
 	}
 	if _, folder := t.pack.folders[name]; folder {
@@ -582,7 +585,7 @@ func (t *tree) Write(name string, data []byte) error {
 // it is removed.
 func (t *tree) Remove(name string) bool {
 	name = t.Follow(name)
-	if t.frozen {
+	if t.ReadOnly(name) {
 		return false
 	}
 	if _, ok := t.store.Get(filePrefix + name); !ok {

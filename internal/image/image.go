@@ -28,6 +28,10 @@ const Processor = "riscv64"
 const (
 	// maxBytes is the most an image may hold, with all its layers unpacked.
 	maxBytes = 1 << 30
+	// maxTar is the same with what is not content: headers and what pads them.
+	maxTar = 2 << 30
+	// maxName is the most bytes of a name, and of what a link stands for.
+	maxName = 4 << 10
 	// maxEntries is the most names in all its layers.
 	maxEntries = 100_000
 	// maxLooks is the most names looked at to take files away again.
@@ -36,13 +40,36 @@ const (
 
 // budget is what is left of these limits while an image is read: an archive
 // of a few bytes can hold very much.
-type budget struct{ bytes, entries, looks int64 }
+type budget struct {
+	ctx                        context.Context
+	bytes, tar, entries, looks int64
+}
+
+// limited counts what is read from from.
+type limited struct {
+	from io.Reader
+	left *budget
+}
+
+func (l limited) Read(p []byte) (int, error) {
+	n, err := l.from.Read(p)
+	if l.left.tar -= int64(n); l.left.tar < 0 {
+		return 0, fmt.Errorf("more than %d bytes of archives when they are unpacked", int64(maxTar))
+	}
+	return n, err
+}
 
 // next is the next entry of an archive, and its content.
 func (b *budget) next(r *tar.Reader) (*tar.Header, []byte, error) {
 	h, err := r.Next()
 	if err != nil {
 		return nil, nil, err
+	}
+	if err := b.ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(h.Name) > maxName || len(h.Linkname) > maxName {
+		return nil, nil, fmt.Errorf("a name longer than %d bytes", maxName)
 	}
 	if b.entries--; b.entries < 0 {
 		return nil, nil, fmt.Errorf("more than %d files and folders", maxEntries)
@@ -116,7 +143,7 @@ type node struct {
 // cgi.Compiled; log is told of it.
 func Pack(ctx context.Context, archive []byte, engine state.SQLEngine, log io.Writer) ([]byte, error) {
 	blobs := map[string][]byte{}
-	left := &budget{maxBytes + int64(len(archive)), maxEntries, maxLooks}
+	left := &budget{ctx, maxBytes + int64(len(archive)), maxTar, maxEntries, maxLooks}
 	r := tar.NewReader(bytes.NewReader(archive))
 	for {
 		h, data, err := left.next(r)
@@ -332,8 +359,7 @@ func lay(files map[string]node, layer []byte, left *budget) error {
 		maps.DeleteFunc(files, func(n string, _ node) bool { return gone(n) })
 		return nil
 	}
-	// What is not a file, such as what pads a tar archive, counts too.
-	r := tar.NewReader(io.LimitReader(from, 2*maxBytes))
+	r := tar.NewReader(limited{from, left})
 	for {
 		h, data, err := left.next(r)
 		if err == io.EOF {

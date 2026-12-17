@@ -37,12 +37,12 @@ type Worker interface{ Work() uint64 }
 // Follower is a Files with links: Follow is the name of what name stands for.
 type Follower interface{ Follow(name string) string }
 
-// ReadOnly is a Files that can tell that nothing can be written now.
-type ReadOnly interface{ ReadOnly() bool }
+// ReadOnly is a Files that can tell that a file cannot be written now.
+type ReadOnly interface{ ReadOnly(name string) bool }
 
-func (m *Machine) readOnly() bool {
+func (m *Machine) readOnly(name string) bool {
 	f, ok := m.Files.(ReadOnly)
-	return ok && f.ReadOnly()
+	return ok && f.ReadOnly(name)
 }
 
 // openFile is a file a program has open. The program works on its own copy;
@@ -356,7 +356,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eNOTDIR), true
 		case exists && a2&create != 0 && a2&exclusive != 0:
 			return failed(eEXIST), true
-		case a2&accessMask != 0 && m.readOnly():
+		case (a2&accessMask != 0 || !exists) && m.readOnly(name):
 			return failed(eROFS), true
 		case len(data) > MaxIO && a2&accessMask != 0:
 			return failed(eFBIG), true
@@ -605,8 +605,6 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eEXIST), true
 		case m.belowFile(name):
 			return failed(eNOTDIR), true
-		case m.readOnly():
-			return failed(eROFS), true
 		}
 		return 0, true
 	case 38, 276: // renameat, renameat2(folder, path, folder, new path, flags): of a file

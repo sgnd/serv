@@ -210,16 +210,20 @@ func TestAFileWithTwoNumbersIsRenamed(t *testing.T) {
 // still is a shelf nothing can be written to.
 type still struct{ shelf }
 
-func (still) ReadOnly() bool { return true }
+func (still) ReadOnly(string) bool { return true }
 
 func TestFilesThatCannotBeWritten(t *testing.T) {
 	m := fileMachine(still{shelf{"f": []byte("x")}})
 	m.Load(nameAt, []byte("f\x00"))
 	m.Load(nameAt+64, []byte("new\x00"))
-	for i, c := range [][3]uint64{{56, nameAt, 2}, {56, nameAt + 64, 0x42}, {34, nameAt + 64, 0}} {
+	for i, c := range [][3]uint64{{56, nameAt, 2}, {56, nameAt + 64, 0x42}, {56, nameAt + 64, 0x40}} {
 		if got := sys(m, c[0], atHere, c[1], c[2]); got != -eROFS {
 			t.Errorf("call %d: %d", i, got)
 		}
+	}
+	// A folder for later: nothing is kept of it, so nothing is refused.
+	if got := sys(m, 34, atHere, nameAt+64); got != 0 {
+		t.Errorf("a new folder: %d", got)
 	}
 	if got := sys(m, 56, atHere, nameAt, 0); got < firstFile || m.FilesLost != 0 {
 		t.Errorf("reading: %d", got)

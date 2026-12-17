@@ -307,12 +307,14 @@ func requestHeaders(r *http.Request) ([]byte, bool) {
 
 // notFromApp are headers an app cannot set: they describe the connection,
 // which is the node's, or they bind the browser for the whole address of
-// the node and for longer than this answer.
+// the node and for longer than this answer. The time of a file in serv is
+// made of its content (internal/rv): a browser that is told it as
+// Last-Modified would keep the file for a tenth of an age that means nothing.
 var notFromApp = map[string]bool{
 	"alt-svc": true, "clear-site-data": true, "service-worker-allowed": true, "strict-transport-security": true,
 	"connection": true, "content-length": true, "date": true, "keep-alive": true, "proxy-authenticate": true,
 	"proxy-authorization": true, "te": true, "trailer": true, "transfer-encoding": true, "upgrade": true,
-	"x-content-type-options": true,
+	"x-content-type-options": true, "last-modified": true,
 }
 
 // appAnswer writes what the app answered. There are two forms. The short

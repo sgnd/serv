@@ -46,7 +46,7 @@ func TestAnswersOfAnApp(t *testing.T) {
 		"a control character":   {"200\nlocation: /x\x01\n\nhi", "200\nlocation: /x\x01\n\nhi", 200, map[string]string{"Location": ""}},
 		"a number and a line":   {"404\nnot found", "404\nnot found", 200, map[string]string{"Content-Type": "application/octet-stream"}},
 		"a number alone":        {"200\n", "200\n", 200, nil},
-		"what binds the browser": {"200\nstrict-transport-security: max-age=1\nalt-svc: x\nclear-site-data: *\nset-cookie: a=b; Domain=example.org\nset-cookie: c=d\n\nhi", "hi", 200,
+		"what binds the browser": {"200\nstrict-transport-security: max-age=1\nalt-svc: x\nlast-modified: x\nclear-site-data: *\nset-cookie: a=b; Domain=example.org\nset-cookie: c=d\n\nhi", "hi", 200,
 			map[string]string{"Strict-Transport-Security": "", "Alt-Svc": "", "Clear-Site-Data": "", "Set-Cookie": "c=d"}},
 		"two content types": {"200\ncontent-type: a/b\ncontent-type: c/d\n\nhi", "hi", 200, map[string]string{"Content-Type": "c/d"}},
 	} {

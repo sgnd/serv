@@ -163,7 +163,8 @@ other files and connections of the first program are closed.
 
 No time is kept with a file. The time a program is told is made of the
 content, so that a program that looks whether a file changed, as Python
-does for its compiled modules, sees that it did.
+does for its compiled modules, sees that it did. The node does not pass
+`Last-Modified` on to browsers for that reason.
 
 Known limits of files: a program works on its own copy of a file, so two
 open copies of one file do not see each other and the last one closed
