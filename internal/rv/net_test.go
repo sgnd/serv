@@ -6,7 +6,7 @@ import "testing"
 func TestACopyOfAMachineIsItsOwn(t *testing.T) {
 	m := &Machine{Linux: true, pages: map[uint64]*page{}, threads: make([]thread, 1)}
 	m.write(0x1000, 8, 7)
-	f := m.addFile(&openFile{stored: &stored{name: "a", data: []byte("one"), own: true}, write: true}, 0)
+	f := m.addFile(&openFile{stored: &stored{name: "a", parts: inBlocks([]byte("one"))}, write: true}, 0)
 	l := m.addSocket(&socket{kind: sockListening}, 0)
 	m.response = []byte("r")
 	before := m.Hash()
@@ -16,7 +16,7 @@ func TestACopyOfAMachineIsItsOwn(t *testing.T) {
 		t.Fatal("a copy has another hash")
 	}
 	c.write(0x1000, 8, 9)
-	c.file(f).data[0] = 'X'
+	c.file(f).parts.write([]byte("X"), 0)
 	c.threads[0].pc = 4
 	c.sock(l).news++
 	c.response[0] = 'X'
@@ -24,7 +24,7 @@ func TestACopyOfAMachineIsItsOwn(t *testing.T) {
 	if m.Hash() != before {
 		t.Error("changing the copy changed the machine")
 	}
-	if v, _ := m.read(0x1000, 8); v != 7 || string(m.file(f).data) != "one" || string(m.response) != "r" {
+	if v, _ := m.read(0x1000, 8); v != 7 || string(m.file(f).piece(0, 9)) != "one" || string(m.response) != "r" {
 		t.Error("the machine sees what its copy wrote")
 	}
 	if c.Hash() == before {

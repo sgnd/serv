@@ -30,6 +30,10 @@ import (
 // filePrefix is where a program's files are in the app's stored values.
 const filePrefix = "file/"
 
+// blockPrefix is where those are that are above the size of one value: under
+// the name the size, and under the name, a zero and a number the blocks.
+const blockPrefix = "blocks/"
+
 // Runner is a state.Runner for apps that are Linux programs.
 type Runner struct {
 	// Limit is the most steps one request may take; 0 is DefaultLimit.

@@ -173,6 +173,14 @@ func (o *overlay) Get(key string) ([]byte, bool) {
 	return o.m.KV(key)
 }
 
+// Shared is Get for who does not change the value: it is not copied.
+func (o *overlay) Shared(key string) ([]byte, bool) {
+	if v, ok := o.writes[pKV+key]; ok {
+		return v, v != nil
+	}
+	return o.m.data.get(pKV + key)
+}
+
 func (o *overlay) Set(key string, value []byte) error {
 	if err := checkAppKey(key); err != nil {
 		return err

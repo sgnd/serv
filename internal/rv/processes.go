@@ -607,9 +607,7 @@ func (m *Machine) cloneProcesses(c *Machine) {
 		kept, ok := contents[f.stored]
 		if !ok {
 			k := *f.stored
-			if k.own { // else nothing changes it
-				k.data = slices.Clone(k.data)
-			}
+			k.parts = k.parts.clone()
 			k.locks = slices.Clone(k.locks)
 			kept = &k
 			contents[f.stored] = kept

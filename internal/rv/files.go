@@ -3,7 +3,6 @@ package rv
 import (
 	"crypto/sha256"
 	"encoding/binary"
-	"hash/crc32"
 	"hash/fnv"
 	"path"
 	"slices"
@@ -64,8 +63,8 @@ type openFile struct {
 // has the same, and sees what the others write.
 type stored struct {
 	name  string
-	data  []byte
-	own   bool // data is the program's to change
+	data  []byte // of a file that is only read
+	parts *parts // of one that is written to, or is kept in blocks; then data is nil
 	dirty bool // differs from what Files holds
 	gone  bool // its name was removed: what is written goes nowhere
 	locks []lock
@@ -116,7 +115,7 @@ func (m *Machine) lockCall(f *openFile, command, at uint64) uint64 {
 	case 1:
 		from += f.pos
 	case 2:
-		from += uint64(len(f.data))
+		from += f.size()
 	}
 	to := from + length - 1
 	if length == 0 {
@@ -173,8 +172,11 @@ func (m *Machine) sum(f *openFile) [32]byte {
 	if f.known {
 		return f.digest
 	}
-	if f.own || len(f.data) == 0 {
-		return sha256.Sum256(f.data)
+	if f.parts != nil {
+		return f.parts.hash()
+	}
+	if len(f.data) == 0 {
+		return sha256.Sum256(nil)
 	}
 	key := content{&f.data[0], len(f.data)}
 	digest, ok := m.digests[key]
@@ -191,10 +193,11 @@ func (m *Machine) sum(f *openFile) [32]byte {
 
 // OpenSize is how many bytes the machine holds for the program outside its
 // memory: files and folders it has open, and what is in its sockets. A file
-// above MaxFile is one of the package, which is there once for all.
+// above MaxIO that is not in blocks is one of the package, which is there once for all.
 func (m *Machine) OpenSize() uint64 {
 	const perNumber, perObject = 64, 512 // the work of copying and hashing them, as bytes
 	const perName = 16
+	const perSlot = 64
 	files, socks := m.objects()
 	n := uint64(len(m.response) + len(m.output) + perObject*(len(files)+len(socks)))
 	for _, p := range m.processes {
@@ -206,8 +209,14 @@ func (m *Machine) OpenSize() uint64 {
 		for _, name := range f.entries {
 			n += uint64(len(name)) + perName
 		}
-		if (f.own || len(f.data) <= MaxFile) && !counted[f.stored] {
-			counted[f.stored] = true
+		if counted[f.stored] {
+			continue
+		}
+		counted[f.stored] = true
+		switch {
+		case f.parts != nil: // what was kept is in Files too, unless it was removed there
+			n += f.parts.held(f.gone) + perSlot*uint64(len(f.parts.slots))
+		case len(f.data) <= MaxIO:
 			n += uint64(len(f.data))
 		}
 	}
@@ -226,7 +235,8 @@ const (
 	// MaxFileName is the longest name of a file, in bytes.
 	MaxFileName = 200
 	// MaxFile is the most bytes of a file a program writes.
-	MaxFile = MaxIO
+	// With a Files that is no Blocks it is MaxIO.
+	MaxFile = 256 << 20
 	// MaxKept is the most bytes of files one run, or one request to a
 	// server, may have kept, every time a file is kept counted.
 	MaxKept = 64 << 20
@@ -309,7 +319,7 @@ func (m *Machine) exists(name string) bool {
 	if m.Files == nil {
 		return false
 	}
-	if _, ok := m.readFile(name); ok {
+	if _, ok := m.look(name); ok {
 		return true
 	}
 	if _, ok := m.device(name); ok {
@@ -330,19 +340,6 @@ func (m *Machine) opened(name string) *stored {
 		}
 	}
 	return nil
-}
-
-// readFile gives the content of a file, as whoever has it open left it.
-func (m *Machine) readFile(name string) ([]byte, bool) {
-	var data []byte
-	ok := false
-	if s := m.opened(name); s != nil {
-		data, ok = s.data, true
-	} else {
-		data, ok = m.Files.Read(name)
-	}
-	m.charge(uint64(len(data)))
-	return data, ok
 }
 
 // ownProgram is the name under which a program finds its own file.
@@ -402,8 +399,7 @@ func (m *Machine) flush(f *openFile) bool {
 	if !f.dirty || f.gone {
 		return true
 	}
-	m.charge(2 * uint64(len(f.data)))
-	if !m.keep(f.name, f.data) {
+	if !m.keep(f.name, f.parts) {
 		m.FilesLost++
 		return false
 	}
@@ -411,10 +407,43 @@ func (m *Machine) flush(f *openFile) bool {
 	return true
 }
 
+// largest is how long a file may become.
+func (m *Machine) largest() uint64 {
+	if _, can := m.Files.(Blocks); can {
+		return MaxFile
+	}
+	return MaxIO
+}
+
 // keep gives a file to Files, as long as the run may keep more.
-func (m *Machine) keep(name string, data []byte) bool {
-	m.kept += fileSize + uint64(len(data))
-	return m.Files != nil && m.kept <= MaxKept && m.Files.Write(name, data) == nil
+func (m *Machine) keep(name string, p *parts) bool {
+	to, can := m.Files.(Blocks)
+	if p.size <= BlockSize || !can {
+		m.charge(2 * p.size)
+		m.kept += fileSize + p.size
+		if m.Files == nil || m.kept > MaxKept || m.Files.Write(name, p.bytes()) != nil {
+			return false
+		}
+		p.kept(false)
+		return true
+	}
+	changed := make([]bool, len(p.slots))
+	blocks := make([][]byte, len(p.slots))
+	for i, s := range p.slots {
+		changed[i] = s.changed || !p.apart
+		if s.block != nil {
+			blocks[i] = s.data
+		}
+	}
+	n := p.held(!p.apart)
+	m.charge(2 * n)
+	m.Cycles += uint64(len(blocks))
+	m.kept += fileSize + n
+	if m.kept > MaxKept || to.WriteBlocks(name, p.size, blocks, changed) != nil {
+		return false
+	}
+	p.kept(true)
+	return true
 }
 
 // flushAll is for the end of the program: files it left open are kept too.
@@ -430,8 +459,11 @@ func (m *Machine) flushAll() {
 // Its time is made of its content, as a number of seconds: no time is kept,
 // and a program that remembers the time of a file to see whether it changed,
 // as Python does, must see that it did.
-func (m *Machine) stat(addr uint64, name string, data []byte, folder bool) uint64 {
-	size := uint64(len(data))
+func (m *Machine) stat(addr uint64, name string, s *stored, folder bool) uint64 {
+	size := uint64(0)
+	if s != nil {
+		size = s.size()
+	}
 	m.charge(size)
 	if !inMemory(addr, 128) {
 		return failed(eINVAL)
@@ -456,8 +488,12 @@ func (m *Machine) stat(addr uint64, name string, data []byte, folder bool) uint6
 	m.write(addr+48, 8, size)
 	m.write(addr+56, 4, PageSize)
 	if !folder {
+		crc := uint32(0)
+		if s != nil {
+			crc = s.crc()
+		}
 		for _, at := range []uint64{72, 88, 104} { // used, changed, its entry changed
-			m.write(addr+at, 8, uint64(crc32.ChecksumIEEE(data)))
+			m.write(addr+at, 8, uint64(crc))
 		}
 	}
 	m.write(addr+64, 8, (size+511)/512)
@@ -489,10 +525,10 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			n.closes = closing(a2)
 			return m.place(n, 0), true
 		}
-		var data []byte
+		var kept *stored
 		exists := false
 		if name != "" {
-			data, exists = m.readFile(name)
+			kept, exists = m.look(name)
 		}
 		var folder *openFile
 		if !exists {
@@ -514,14 +550,13 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eEXIST), true
 		case (a2&accessMask != 0 || !exists) && m.readOnly(name):
 			return failed(eROFS), true
-		case len(data) > MaxFile && a2&accessMask != 0:
+		case exists && a2&accessMask != 0 && kept.size() > m.largest():
 			return failed(eFBIG), true
 		}
 		f := folder
 		if f == nil {
-			kept := m.opened(name)
-			if kept == nil {
-				kept = &stored{name: name, data: data, dirty: !exists}
+			if !exists {
+				kept = &stored{name: name, dirty: true}
 			}
 			f = &openFile{stored: kept, write: a2&accessMask != 0, append: a2&appendFlag != 0}
 		}
@@ -529,13 +564,16 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if int64(fd) < 0 {
 			return fd, true
 		}
-		m.grew(uint64(len(data)) + 64*uint64(len(f.entries)))
-		if f.write && !f.own {
-			f.data, f.own, f.known = slices.Clone(f.data), true, false
-			m.grew(uint64(len(f.data)))
+		if f.folder {
+			m.grew(64 * uint64(len(f.entries)))
+			return fd, true
 		}
-		if f.write && a2&truncate != 0 && len(f.data) > 0 {
-			f.data, f.dirty = nil, true
+		m.grew(min(f.size(), MaxIO))
+		if (f.write || !exists) && f.parts == nil {
+			f.parts, f.data, f.known = inBlocks(f.data), nil, false
+		}
+		if f.write && a2&truncate != 0 && f.size() > 0 {
+			m.resize(f.stored, 0)
 		}
 		return fd, true
 	case 63: // read(file, buffer, length)
@@ -546,12 +584,12 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if f.folder {
 			return failed(eISDIR), true
 		}
-		n := min(a2, uint64(len(f.data))-min(f.pos, uint64(len(f.data))))
+		n := min(a2, f.size()-min(f.pos, f.size()))
 		if !inMemory(a1, n) {
 			return failed(eINVAL), true
 		}
 		if n > 0 { // pos can be past the end
-			m.Load(a1, f.data[f.pos:f.pos+n])
+			m.Load(a1, f.piece(f.pos, n))
 		}
 		f.pos += n
 		m.charge(n)
@@ -562,22 +600,24 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return 0, false
 		}
 		if f.append {
-			f.pos = uint64(len(f.data))
+			f.pos = f.size()
 		}
 		switch {
 		case !f.write:
 			return failed(eBADF), true
 		case !inMemory(a1, a2):
 			return failed(eINVAL), true
-		case f.pos > MaxFile || a2 > MaxFile-f.pos:
+		case f.pos > m.largest() || a2 > m.largest()-f.pos:
 			return failed(eFBIG), true
 		}
-		if end := f.pos + a2; end > uint64(len(f.data)) {
-			m.charge(end - uint64(len(f.data)))
-			m.grew(end - uint64(len(f.data)))
-			f.data = append(f.data, make([]byte, end-uint64(len(f.data)))...)
+		if a2 == 0 {
+			return 0, true
 		}
-		copy(f.data[f.pos:], m.bytes(a1, a2)) // in range: checked above
+		if end := f.pos + a2; end > f.size() {
+			m.resize(f.stored, end)
+		}
+		m.grew(a2)
+		m.Cycles += blockSteps * f.parts.write(m.bytes(a1, a2), f.pos) // in range: checked above
 		f.pos += a2
 		f.dirty = f.dirty || a2 > 0
 		m.charge(a2)
@@ -592,9 +632,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case 1:
 			base = f.pos
 		case 2:
-			base = uint64(len(f.data))
+			base = f.size()
 		}
-		if pos := base + a1; a2 <= 2 && pos <= max(MaxFile, uint64(len(f.data))) {
+		if pos := base + a1; a2 <= 2 && pos <= max(MaxFile, f.size()) {
 			f.pos = pos
 			return pos, true
 		}
@@ -628,16 +668,12 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		switch {
 		case f == nil:
 			return 0, false
-		case !f.write || a1 > MaxFile:
+		case !f.write || f.folder:
 			return failed(eINVAL), true
-		case a1 <= uint64(len(f.data)):
-			f.data = f.data[:a1]
-		default:
-			m.charge(a1 - uint64(len(f.data)))
-			m.grew(a1 - uint64(len(f.data)))
-			f.data = append(f.data, make([]byte, a1-uint64(len(f.data)))...)
+		case a1 > m.largest():
+			return failed(eFBIG), true
 		}
-		f.dirty = true
+		m.resize(f.stored, a1)
 		return 0, true
 	case 47: // fallocate(file, mode, offset, length): the file is at least so long
 		f := m.file(a0)
@@ -647,13 +683,12 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return 0, false
 		case a1 != 0:
 			return failed(eOPNOTSUPP), true
-		case !f.write || f.folder || m.X[13] == 0 || a2 > MaxFile || m.X[13] > MaxFile || size > MaxFile:
+		case !f.write || f.folder || m.X[13] == 0 || int64(a2) < 0 || int64(m.X[13]) < 0:
 			return failed(eINVAL), true
-		case size > uint64(len(f.data)):
-			more := size - uint64(len(f.data))
-			m.charge(more)
-			m.grew(more)
-			f.data, f.dirty = append(f.data, make([]byte, more)...), true
+		case size > m.largest():
+			return failed(eFBIG), true
+		case size > f.size():
+			m.resize(f.stored, size)
 		}
 		return 0, true
 	case 52, 55: // fchmod, fchown(file, ..): who may do what is not kept
@@ -693,7 +728,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if f == nil {
 			return 0, false
 		}
-		return m.stat(a1, f.name, f.data, f.folder), true
+		return m.stat(a1, f.name, f.stored, f.folder), true
 	case 61: // getdents64(folder, buffer, length): entries of 19 bytes and a name, each a multiple of 8 long
 		f := m.file(a0)
 		switch {
@@ -751,7 +786,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case m.Files == nil:
 			return failed(eNOENT), true
 		}
-		data, exists := m.readFile(name)
+		file, exists := m.look(name)
 		if !exists {
 			if _, ok := m.device(name); ok {
 				ret := m.stat(a2, name, nil, false)
@@ -765,7 +800,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			}
 			return failed(eNOENT), true
 		}
-		return m.stat(a2, name, data, false), true
+		return m.stat(a2, name, file, false), true
 	case 49: // chdir(name)
 		name, wrong := m.fileName(atFolder, a0)
 		if wrong != 0 {
@@ -867,6 +902,10 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		}
 		data, isFile := m.Files.Read(from)
 		m.charge(2 * uint64(len(data)))
+		moved := inBlocks(data)
+		for i := range moved.slots {
+			moved.slots[i].changed = true
+		}
 		_, toFile := m.Files.Read(to)
 		const keep = 1 // RENAME_NOREPLACE
 		switch {
@@ -887,7 +926,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case !m.Files.Remove(from): // it came with the program
 			return failed(eROFS), true
 		}
-		if !m.keep(to, data) {
+		if !m.keep(to, moved) {
 			m.FilesLost++
 			return failed(eIO), true
 		}
@@ -973,7 +1012,7 @@ func (m *Machine) hashFiles(state []byte, files []*openFile) []byte {
 		places[f.stored] = uint64(len(places)) + 1
 		sum := m.sum(f)
 		state = append(append(state, f.name...), 0)
-		add(b2u(f.own), b2u(f.dirty), b2u(f.gone), uint64(len(f.locks)))
+		add(b2u(f.parts != nil), b2u(f.dirty), b2u(f.gone), uint64(len(f.locks)))
 		for _, l := range f.locks {
 			add(l.process.id, l.from, l.to, b2u(l.write))
 		}

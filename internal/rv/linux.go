@@ -323,7 +323,7 @@ func (m *Machine) syscall() bool {
 			case m.X[15]%PageSize != 0:
 				ret = fail(eINVAL)
 			default:
-				content = f.data[min(m.X[15], uint64(len(f.data))):]
+				content = f.piece(m.X[15], a1)
 			}
 			if ret != 0 {
 				break

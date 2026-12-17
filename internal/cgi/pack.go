@@ -3,6 +3,7 @@ package cgi
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -649,6 +650,13 @@ func (t *tree) Read(name string) ([]byte, bool) {
 	if data, ok := t.store.Get(filePrefix + name); ok {
 		return data, true
 	}
+	if size, blocks, ok := t.ReadBlocks(name); ok {
+		data := make([]byte, size)
+		for i, b := range blocks {
+			copy(data[i*rv.BlockSize:], b)
+		}
+		return data, true
+	}
 	data, ok := t.pack.files[name]
 	if !ok && name == "etc/hosts" {
 		return []byte(hosts), true
@@ -656,22 +664,116 @@ func (t *tree) Read(name string) ([]byte, bool) {
 	return data, ok
 }
 
-func (t *tree) Write(name string, data []byte) error {
+// ReadBlocks implements rv.Blocks.
+func (t *tree) ReadBlocks(name string) (size uint64, blocks [][]byte, ok bool) {
 	name = t.Follow(name)
+	size, ok = t.blockSize(name)
+	if !ok {
+		return 0, nil, false
+	}
+	get := t.store.Get
+	if s, can := t.store.(interface {
+		Shared(key string) ([]byte, bool)
+	}); can {
+		get = s.Shared
+	}
+	blocks = make([][]byte, countBlocks(size))
+	t.work += 10 * uint64(len(blocks))
+	for i := range blocks {
+		b, _ := get(blockKey(name, i))
+		room := min(rv.BlockSize, size-uint64(i)*rv.BlockSize)
+		blocks[i] = b[:min(room, uint64(len(b)))] // others can store a value under this name
+	}
+	return size, blocks, true
+}
+
+func countBlocks(size uint64) int { return int((size + rv.BlockSize - 1) / rv.BlockSize) }
+
+func blockKey(name string, i int) string { return fmt.Sprintf("%s%s\x00%04x", blockPrefix, name, i) }
+
+// blockSize is the size of a file that is kept in blocks.
+func (t *tree) blockSize(name string) (size uint64, ok bool) {
+	v, ok := t.store.Get(blockPrefix + name)
+	if !ok || len(v) != 8 {
+		return 0, false
+	}
+	size = binary.BigEndian.Uint64(v)
+	return size, size <= rv.MaxFile
+}
+
+// WriteBlocks implements rv.Blocks.
+func (t *tree) WriteBlocks(name string, size uint64, blocks [][]byte, changed []bool) error {
+	name = t.Follow(name)
+	if err := t.writable(name); err != nil {
+		return err
+	}
+	was, had := t.blockSize(name)
+	if err := t.store.Set(blockPrefix+name, binary.BigEndian.AppendUint64(nil, size)); err != nil {
+		return err
+	}
+	for i, b := range blocks {
+		key := blockKey(name, i)
+		switch {
+		case had && !changed[i]:
+		case b == nil && !had:
+		case b == nil:
+			_ = t.store.Del(key) // fails for a wrong name only, and this one was right
+		default:
+			if err := t.store.Set(key, b); err != nil {
+				return err
+			}
+		}
+	}
+	for i := len(blocks); i < countBlocks(was); i++ {
+		_ = t.store.Del(blockKey(name, i))
+	}
+	_ = t.store.Del(filePrefix + name)
+	t.note(name)
+	return nil
+}
+
+// dropBlocks removes a file that is kept in blocks.
+func (t *tree) dropBlocks(name string) bool {
+	size, had := t.blockSize(name)
+	if !had {
+		return false
+	}
+	t.work += 10 * uint64(countBlocks(size))
+	for i := range countBlocks(size) {
+		_ = t.store.Del(blockKey(name, i))
+	}
+	return t.store.Del(blockPrefix+name) == nil
+}
+
+func (t *tree) writable(name string) error {
 	if t.ReadOnly(name) {
 		return errors.New("the modules Python compiles while it starts are not kept")
 	}
 	if _, folder := t.pack.folders[name]; folder {
 		return fmt.Errorf("%q is a folder of the package", name)
 	}
+	return nil
+}
+
+func (t *tree) Write(name string, data []byte) error {
+	name = t.Follow(name)
+	if err := t.writable(name); err != nil {
+		return err
+	}
 	if err := t.store.Set(filePrefix+name, data); err != nil {
 		return err
 	}
+	t.dropBlocks(name)
+	t.note(name)
+	return nil
+}
+
+// note has the list of names hold name.
+func (t *tree) note(name string) {
 	if at, there := slices.BinarySearch(t.names, name); t.listed && !there {
 		t.work += uint64(len(t.names)-at) / 4 // the names after it are moved
 		t.names = slices.Insert(t.names, at, name)
 	}
-	return nil
 }
 
 // Remove removes a stored file. A file of the package stays: it can be
@@ -682,7 +784,8 @@ func (t *tree) Remove(name string) bool {
 	if t.ReadOnly(name) {
 		return false
 	}
-	if _, ok := t.store.Get(filePrefix + name); !ok {
+	_, small := t.store.Get(filePrefix + name)
+	if large := t.dropBlocks(name); !small && !large {
 		return false
 	}
 	if at, there := slices.BinarySearch(t.names, name); there {
@@ -698,6 +801,12 @@ func (t *tree) List(folder string) (entries []string, ok bool, work uint64) {
 	if !t.listed { // once in a run: looking at every stored value has its price
 		if lister, can := t.store.(state.Lister); can {
 			keys, looked := lister.Keys(filePrefix)
+			large, more := lister.Keys(blockPrefix)
+			looked += more
+			for i := range large {
+				large[i] = filePrefix + large[i][len(blockPrefix):] // a block has a zero in its name: see below
+			}
+			keys = append(keys, large...)
 			for _, key := range keys {
 				// Others than a program can store a value under a name that is
 				// no name of a file: it is not told.
@@ -705,6 +814,8 @@ func (t *tree) List(folder string) (entries []string, ok bool, work uint64) {
 					t.names = append(t.names, name)
 				}
 			}
+			slices.Sort(t.names)
+			t.names = slices.Compact(t.names)
 			work = uint64(looked) + 25*uint64(len(keys)) // put in order too
 		}
 		t.listed = true

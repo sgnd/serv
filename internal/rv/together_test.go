@@ -127,7 +127,9 @@ func TestFilesTakeRoom(t *testing.T) {
 	m := fileMachine(shelf{})
 	m.Room = 8 << 20 / PageSize
 	for i := 0; i < 20 && m.Halt == Running; i++ {
-		sys(m, 46, uint64(open(m, fmt.Sprint("f", i), 0x42)), MaxIO)
+		if fd := uint64(open(m, fmt.Sprint("f", i), 0x42)); sys(m, 64, fd, 0x10000, MaxIO) != MaxIO {
+			t.Fatal("not written")
+		}
 	}
 	if m.Halt != FaultRoom {
 		t.Errorf("halt %d with %d MiB in files", m.Halt, m.OpenSize()>>20)

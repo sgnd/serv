@@ -269,7 +269,7 @@ func TestProcessesShareFiles(t *testing.T) {
 	m.on(id)
 	m.Load(scratch, []byte("onetwo"))
 	sys(m, callPut, fd, scratch+3, 3)
-	if got := string(m.file(fd).data); got != "onetwo" {
+	if got := string(m.file(fd).piece(0, 99)); got != "onetwo" {
 		t.Errorf("both wrote %q", got)
 	}
 	again := uint64(sys(m, 56, atHere, nameAt, 0))
@@ -284,8 +284,8 @@ func TestProcessesShareFiles(t *testing.T) {
 	if c.Hash() != before {
 		t.Error("a copy has another hash")
 	}
-	c.file(fd).data[0] = 'X'
-	if string(c.file(again).data[:1]) != "X" || m.file(again).data[0] != 'o' {
+	c.file(fd).parts.write([]byte("X"), 0)
+	if string(c.file(again).piece(0, 1)) != "X" || string(m.file(again).piece(0, 1)) != "o" {
 		t.Error("in a copy the file is not one, or that of the machine")
 	}
 }
