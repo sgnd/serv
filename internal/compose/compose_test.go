@@ -102,6 +102,7 @@ func TestWhatIsRefused(t *testing.T) {
 		"no env file":        `services: {a: {image: x, ports: ["1:1"], env_file: none.env}}`,
 		"a circle":           `services: {a: {image: x, ports: ["1:1"]}, b: {image: x, depends_on: {c: {condition: service_completed_successfully}}}, c: {image: x, depends_on: {b: {condition: service_completed_successfully}}}}`,
 		"waits for itself":   `services: {a: {image: x, ports: ["1:1"], depends_on: {a: {condition: service_completed_successfully}}}}`,
+		"waits for nobody":   `services: {a: {image: x, ports: ["1:1"], depends_on: {m: {condition: service_completed_successfully}}}, m: {image: x, profiles: [p]}}`,
 		"no source":          `services: {a: {image: x, ports: ["1:1"], volumes: [{type: bind, target: /x}]}}`,
 		"another type":       `services: {a: {image: x, ports: ["1:1"], volumes: [{type: image, source: y, target: /x}]}}`,
 		"a bad name":         `services: {a: {image: x, ports: ["1:1"], hostname: "a b"}}`,
@@ -120,7 +121,7 @@ func TestWhatIsSaid(t *testing.T) {
     ports: ["1:1"]
     container_name: shop_a
     hostname: a.local
-    networks: {back: {aliases: [front, www]}}
+    networks: {back: {aliases: [front, www, b]}}
     volumes: ["v:/data:ro"]
     depends_on: {b: {condition: service_healthy}, d: {condition: service_healthy}}
   b: {image: "y:${NONE:-1}"}
@@ -143,12 +144,12 @@ a: it does not wait until b is healthy, both start together`
 }
 
 func TestEnvFile(t *testing.T) {
-	got, err := EnvFile([]byte("U=me\nURL=pg://${U}@$HOST/x # note\nQ=\"a\\\"b ${U}\\n\"\nS='${U}'\nP=pa$$\nW=a$ b\n"), func(name string) (string, bool) { return "db", name == "HOST" })
-	if want := []string{"U=me", "URL=pg://me@db/x", "Q=a\"b me\n", "S=${U}", "P=pa$", "W=a$ b"}; err != nil || !slices.Equal(got, want) {
-		t.Errorf("%q, %v, want %q", got, err, want)
+	got, unset, err := EnvFile([]byte("N=${NONE}\nU=me\nURL=pg://${U}@$HOST/x # note\nQ=\"a\\\"b ${U}\\n\"\nS='${U}'\nP=pa$$\nW=a$ b\n"), func(name string) (string, bool) { return "db", name == "HOST" })
+	if want := []string{"N=", "U=me", "URL=pg://me@db/x", "Q=a\"b me\n", "S=${U}", "P=pa$", "W=a$ b"}; err != nil || !slices.Equal(got, want) || !slices.Equal(unset, []string{"NONE"}) {
+		t.Errorf("%q, %q, %v, want %q", got, unset, err, want)
 	}
 	for _, text := range []string{"no value", "A=\"b"} {
-		if got, err := EnvFile([]byte(text), os.LookupEnv); err == nil {
+		if got, _, err := EnvFile([]byte(text), os.LookupEnv); err == nil {
 			t.Errorf("%q: %q", text, got)
 		}
 	}

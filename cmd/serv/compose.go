@@ -53,7 +53,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	if err != nil {
 		return err
 	}
-	env, key, err := composeEnv(root)
+	env, keys, err := composeEnv(root, stdout)
 	if err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 		}
 		containers = append(containers, c)
 	}
-	code, err := image.Compose(ctx, containers, inside, key, sqldb.Engine{}, stdout)
+	code, err := image.Compose(ctx, containers, inside, keys, sqldb.Engine{}, stdout)
 	if err != nil {
 		return fmt.Errorf("%s: %w", p.Name, err)
 	}
@@ -121,24 +121,34 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 
 // composeEnv gives the variables a compose file can name: those of this
 // process, then those of the file .env beside it. The key of the account is
-// none of them.
-func composeEnv(root *os.Root) (env func(string) (string, bool), key string, err error) {
+// none of them: keys are those that were there.
+func composeEnv(root *os.Root, stdout io.Writer) (env func(string) (string, bool), keys []string, err error) {
 	values := map[string]string{}
 	text, err := root.ReadFile(".env")
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, "", err
+		return nil, nil, err
 	}
-	pairs, err := compose.EnvFile(text, os.LookupEnv)
+	pairs, unset, err := compose.EnvFile(text, func(name string) (string, bool) {
+		if name == "SERV_KEY" {
+			return "", false
+		}
+		return os.LookupEnv(name)
+	})
 	if err != nil {
-		return nil, "", fmt.Errorf(".env: %w", err)
+		return nil, nil, fmt.Errorf(".env: %w", err)
+	}
+	for _, name := range unset {
+		fmt.Fprintf(stdout, "serv: .env: the variable %s is not set: it stands for nothing\n", name)
 	}
 	for _, e := range slices.Concat(pairs, os.Environ()) {
 		name, value, _ := strings.Cut(e, "=")
 		values[name] = value
+		if name == "SERV_KEY" {
+			keys = append(keys, value)
+		}
 	}
-	key = values["SERV_KEY"]
 	delete(values, "SERV_KEY") // what is in the file goes to the chain
-	return func(name string) (string, bool) { v, ok := values[name]; return v, ok }, key, nil
+	return func(name string) (string, bool) { v, ok := values[name]; return v, ok }, keys, nil
 }
 
 // container builds or fetches the image of a service with docker, and reads

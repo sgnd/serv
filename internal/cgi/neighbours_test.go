@@ -68,6 +68,22 @@ func TestContainersDoNotKillEachOther(t *testing.T) {
 	}
 }
 
+// A server that has said its answer is whole hears at once that the client
+// is gone, whatever else goes on in the app.
+func TestAServerThatWaitsForTheEnd(t *testing.T) {
+	program := built(t, "./testdata/neighbours")
+	code, err := Pack(program, map[string][]byte{"web/app": program, StartName: StartFile(Start{Container: "web", Front: 80, Args: []string{"/app"}, Env: []string{"DO=last"}})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ask := deployed(t, code)
+	for _, method := range []string{"GET", "POST", "GET"} {
+		if got, err := ask(method); got != "last" || err != nil {
+			t.Errorf("%s: %q, %v", method, got, err)
+		}
+	}
+}
+
 // Many containers with one large program are refused before all are read.
 func TestManyLargeContainers(t *testing.T) {
 	others := make([][]string, 30)
