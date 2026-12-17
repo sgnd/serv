@@ -67,6 +67,7 @@ type parts struct {
 	size  uint64
 	slots []slot
 	apart bool   // Files has it in blocks, so those that did not change are there
+	lent  bool   // what did not change is memory of the package, which is there once for all
 	made  uint64 // bytes that were made for it, places of blocks too; see grew
 }
 
@@ -88,7 +89,7 @@ func (p *parts) clone() *parts {
 	for i := range p.slots {
 		p.slots[i].mine = false
 	}
-	return &parts{size: p.size, slots: slices.Clone(p.slots), apart: p.apart}
+	return &parts{size: p.size, slots: slices.Clone(p.slots), apart: p.apart, lent: p.lent}
 }
 
 // read copies what is at pos to out; it must be within the file.
@@ -216,7 +217,7 @@ func (p *parts) held(all bool) (n uint64) {
 
 // kept notes that Files has it all now, in blocks or as one value.
 func (p *parts) kept(apart bool) {
-	p.apart = apart
+	p.apart, p.lent = apart, false
 	for i := range p.slots {
 		p.slots[i].changed = false
 	}
@@ -236,7 +237,7 @@ func (p *parts) takeBack(shared [][]byte) {
 // hash covers the content, and what of it was not kept yet.
 func (p *parts) hash() [32]byte {
 	h := sha256.New()
-	h.Write(binary.BigEndian.AppendUint64([]byte{byte(b2u(p.apart))}, p.size))
+	h.Write(binary.BigEndian.AppendUint64([]byte{byte(b2u(p.apart)), byte(b2u(p.lent))}, p.size))
 	for _, s := range p.slots {
 		sum := s.sums()
 		h.Write(sum.hash[:])

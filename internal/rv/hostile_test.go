@@ -459,3 +459,30 @@ func TestAProgramLargerThanTheRoom(t *testing.T) {
 		t.Error("without a limit it is not")
 	}
 }
+
+// A large file of the package is there once for all, also for who may write
+// to it: what changes of it counts, until it is kept and counts as its own.
+func TestALargeFileOfThePackageOpenToWrite(t *testing.T) {
+	c := newCabinet()
+	c.shelf["f"] = bytes.Repeat([]byte{7}, 40<<20)
+	m := fileMachine(c)
+	m.Room = 32 << 20 / PageSize
+	fd := uint64(open(m, "f", 2))
+	before := m.OpenSize()
+	if before > 1<<20 {
+		t.Errorf("opening it counts for %d bytes", before)
+	}
+	m.write(0x9000, 1, 9)
+	for i := range uint64(70) {
+		sys(m, 68, fd, 0x9000, 1, i*BlockSize)
+	}
+	if n := m.OpenSize() - before; m.Halt != Running || n < 70*BlockSize || n > 71*BlockSize {
+		t.Errorf("halt %d, 70 blocks of it count for %d bytes", m.Halt, n)
+	}
+	if other := m.Clone(); other.Hash() != m.Hash() || other.OpenSize() != m.OpenSize() {
+		t.Error("a copy differs")
+	}
+	if n := sys(m, 82, fd); n != 0 || m.file(fd).parts.lent {
+		t.Errorf("keeping it answers %d", n)
+	}
+}

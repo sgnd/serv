@@ -215,7 +215,7 @@ func (m *Machine) OpenSize() uint64 {
 		counted[f.stored] = true
 		switch {
 		case f.parts != nil: // what was kept is in Files too, unless it was removed there
-			n += f.parts.held(f.gone || !f.parts.apart) + slotSize*uint64(len(f.parts.slots))
+			n += f.parts.held(f.gone || !f.parts.apart && !f.parts.lent) + slotSize*uint64(len(f.parts.slots))
 		case len(f.data) <= MaxIO:
 			n += uint64(len(f.data))
 		}
@@ -591,7 +591,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		}
 		m.grew(min(f.size(), MaxIO))
 		if (f.write || !exists) && f.parts == nil {
+			lent := len(f.data) > MaxIO // as for one that is only read
 			f.parts, f.data, f.known = inBlocks(f.data), nil, false
+			f.parts.lent = lent
 		}
 		if f.write && a2&truncate != 0 && f.size() > 0 {
 			m.resize(f.stored, 0)
