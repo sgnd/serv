@@ -1,6 +1,9 @@
 package rv
 
-import "math"
+import (
+	"math"
+	"math/bits"
+)
 
 // Floating point (the F and D extensions), in Linux mode only. Every result
 // is the correctly rounded IEEE 754 result, with one exception: a fused
@@ -8,7 +11,7 @@ import "math"
 // a real processor's (it is still the same on every node). Every NaN that
 // comes out is the one canonical NaN, so the bits are the same on every
 // kind of computer a node may run on. Only round-to-nearest-even is there for arithmetic;
-// conversions to whole numbers have all five rounding modes. The exception
+// conversions to and from whole numbers have all five rounding modes. The exception
 // flags are not kept.
 
 const (
@@ -58,6 +61,36 @@ func round(v float64, rm uint32) (float64, bool) {
 		return math.Round(v), true
 	}
 	return 0, false
+}
+
+// fromInt is a whole number as a number of so many binary digits, rounded
+// in mode rm (0 to 4).
+func fromInt(negative bool, value uint64, digits int, rm uint32) float64 {
+	if cut := bits.Len64(value) - digits; cut > 0 {
+		rest, half := value&(1<<cut-1), uint64(1)<<(cut-1)
+		value >>= cut
+		switch rm {
+		case 0: // nearest, and the even one of two
+			value += b2u(rest > half || rest == half && value&1 == 1)
+		case 2:
+			value += b2u(negative && rest > 0)
+		case 3:
+			value += b2u(!negative && rest > 0)
+		case 4: // nearest, and the larger one of two
+			value += b2u(rest >= half)
+		}
+		value <<= cut // 0 when it was the largest there is
+		if value == 0 {
+			if negative {
+				return -(1 << 64)
+			}
+			return 1 << 64
+		}
+	}
+	if negative {
+		return -float64(value)
+	}
+	return float64(value)
 }
 
 // toInt converts to a whole number of one of the four kinds (0: int32,
@@ -317,25 +350,25 @@ func (m *Machine) float(in uint32, rs1x uint64) (x uint64, toX bool, why uint64)
 		}
 		return toInt(whole, r2), true, Running
 	case 26: // from a whole number
-		if r2 > 3 || !nearest() {
+		rm := mode()
+		if r2 > 3 || rm > 4 {
 			return 0, false, FaultInstr
 		}
-		var v float64
-		var single float32
+		value := rs1x
 		switch r2 {
 		case 0:
-			v, single = float64(int32(rs1x)), float32(int32(rs1x))
+			value = sext32(value)
 		case 1:
-			v, single = float64(uint32(rs1x)), float32(uint32(rs1x))
-		case 2:
-			v, single = float64(int64(rs1x)), float32(int64(rs1x))
-		default:
-			v, single = float64(rs1x), float32(rs1x)
+			value = uint64(uint32(value))
+		}
+		negative := r2&1 == 0 && int64(value) < 0
+		if negative {
+			value = -value
 		}
 		if double {
-			m.setD(rd, v)
+			m.setD(rd, fromInt(negative, value, 53, rm))
 		} else {
-			m.setS(rd, single)
+			m.setS(rd, float32(fromInt(negative, value, 24, rm))) // exact: it has 24 bits
 		}
 	case 28: // the bits to an integer register, or the class of the number
 		if r2 != 0 || f3 > 1 {

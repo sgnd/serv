@@ -17,7 +17,7 @@ func TestACopyOfAMachineIsItsOwn(t *testing.T) {
 	c.write(0x1000, 8, 9)
 	c.files[0].data[0] = 'X'
 	c.threads[0].pc = 4
-	c.net.socks[0].events = pollIn
+	c.net.socks[0].news++
 	c.net.response[0] = 'X'
 	c.errors = append(c.errors, 'e')
 	if m.Hash() != before {
@@ -41,9 +41,10 @@ func TestSocketsAreInTheHash(t *testing.T) {
 	base := fresh().Hash()
 	for name, change := range map[string]func(*Machine){
 		"the kind":          func(m *Machine) { m.net.socks[0].kind = sockPlain },
-		"polled":            func(m *Machine) { m.net.socks[0].polled = true },
-		"the poller's data": func(m *Machine) { m.net.socks[0].data = 1 },
-		"events":            func(m *Machine) { m.net.socks[0].events = pollOut },
+		"what happened":     func(m *Machine) { m.net.socks[0].news = 1 },
+		"what is watched":   func(m *Machine) { m.net.socks[0].watch = []watch{{}} },
+		"the poller's data": func(m *Machine) { m.net.socks[0].watch = []watch{{data: 1}} },
+		"a call that waits": func(m *Machine) { m.threads[0].again = true },
 		"the request":       func(m *Machine) { m.net.socks[0].in = []byte("iN") },
 		"how much was read": func(m *Machine) { m.net.socks[0].pos = 1 },
 		"the answer":        func(m *Machine) { m.net.socks[0].out = []byte("ouT") },

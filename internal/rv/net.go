@@ -19,17 +19,21 @@ import (
 // reads, writes its answer and closes, and the machine waits again. What it
 // wrote is Response.
 //
-// A socket never blocks a thread: a call that would wait answers EAGAIN,
-// and the program is told through its poller when to try again. That is
-// how the Go runtime, Node.js and most servers use sockets.
+// A call that would wait puts its thread to sleep, or answers EAGAIN when
+// the program asked for that. A thread can also wait for many sockets at
+// once, with poll or through a poller (epoll). Pollers, event files and
+// pipes, which a program makes to wake its own threads, are sockets here
+// too: things a thread can wait for.
 
 // Waiting is why a machine in Linux mode halted: the program is a server
 // with nothing to do. It is not an end: Deliver starts it again.
 const Waiting = 7
 
 const (
-	socketBase = 1 << 20 // file numbers of sockets start here
-	maxSockets = 64
+	socketBase = 512 // file numbers of sockets start here
+	maxSockets = 256
+	pipeSize   = 64 << 10
+	maxWatched = 1024 // by one poller
 
 	eAFNOSUPPORT = 97
 	eNETUNREACH  = 101
@@ -41,7 +45,11 @@ const (
 
 	pollIn    = 0x1
 	pollOut   = 0x4
+	pollError = 0x8
+	pollEnded = 0x10
 	pollHangs = 0x2000 // the other side will send no more
+	pollOnce  = 1 << 30
+	pollEdge  = 1 << 31 // tell only what is new
 )
 
 // nonBlocking is the flag of a file or a socket that does not wait.
@@ -52,6 +60,10 @@ const (
 	sockListening
 	sockConnection // a connection to the program, with a request
 	sockDialed     // a connection the program made, to a Service
+	sockPoller
+	sockEvent   // an event file: a number (pos) that is written to and read
+	sockPipe    // the end of a pipe that is read
+	sockPipeEnd // the end that is written; port is the number of the other
 )
 
 // Service is what listens on ports of the program's own computer. It has
@@ -70,15 +82,22 @@ type Service interface {
 
 type socket struct {
 	kind   uint64
-	polled bool   // the poller watches it
-	data   uint64 // what the program wants back with its events
-	events uint64 // events the poller has not told yet
-	in     []byte // the request
-	pos    uint64 // bytes of it the program has read
-	out    []byte // the answer so far
-	noMore bool   // the program was told that nothing follows the request
-	waits  bool   // a call that finds nothing waits for it, as sockets do unless told not to
-	port   uint64 // of a dialed socket: where it is connected to
+	news   uint64  // counts what happened to it, for pollers that tell only what is new
+	watch  []watch // of a poller
+	in     []byte  // the request
+	pos    uint64  // bytes of it the program has read
+	out    []byte  // the answer so far
+	noMore bool    // the program was told that nothing follows the request
+	waits  bool    // a call that finds nothing waits for it, as sockets do unless told not to
+	port   uint64  // of a dialed socket: where it is connected to
+}
+
+// watch is something a poller watches.
+type watch struct {
+	fd    uint64
+	asked uint64 // the events, and how they are told
+	data  uint64 // what the program wants back with them
+	told  uint64 // news of the socket that was told, plus one
 }
 
 type network struct {
@@ -115,7 +134,7 @@ func (m *Machine) Clone() *Machine {
 				return nil
 			}
 			copied := *s
-			copied.in, copied.out = slices.Clone(s.in), slices.Clone(s.out)
+			copied.in, copied.out, copied.watch = slices.Clone(s.in), slices.Clone(s.out), slices.Clone(s.watch)
 			return &copied
 		}
 		for i, s := range m.net.socks {
@@ -138,7 +157,7 @@ func (m *Machine) Deliver(request []byte, wall uint64) bool {
 	m.net.arriving = &socket{kind: sockConnection, in: slices.Clone(request)}
 	for _, s := range m.net.socks {
 		if s != nil && s.kind == sockListening {
-			s.events |= pollIn
+			s.news++
 		}
 	}
 	// The wall clock is the time of the request. The other clock, which
@@ -147,7 +166,7 @@ func (m *Machine) Deliver(request []byte, wall uint64) bool {
 	if ns := wall * 1e9; wall < 1<<32 && ns > m.now() {
 		m.epoch = ns - m.now()
 	}
-	m.wake(kEventSet, uint64(len(m.threads)))
+	m.wakeAll()
 	m.Halt = Running
 	m.schedule()
 	return true
@@ -202,8 +221,7 @@ func (m *Machine) rest() bool {
 		// a request that has no more. It is told so, as a client does that
 		// has sent everything.
 		open.noMore = true
-		open.events |= pollIn | pollHangs
-		m.wake(kEventSet, uint64(len(m.threads)))
+		m.happened(open)
 		return true
 	}
 	return false
@@ -233,20 +251,28 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 		if a0 != inet || a1&0xf != stream {
 			return failed(eAFNOSUPPORT), true
 		}
-		if m.net == nil {
-			m.net = &network{}
+		return m.addSocket(&socket{waits: a1&nonBlocking == 0}), true
+	case 20: // epoll_create1
+		return m.addSocket(&socket{kind: sockPoller}), true
+	case 19: // eventfd2(number, flags)
+		return m.addSocket(&socket{kind: sockEvent, pos: a0 & 0xffffffff, waits: a1&nonBlocking == 0}), true
+	case 59: // pipe2(two numbers, flags)
+		if !inMemory(a0, 8) {
+			return failed(eINVAL), true
 		}
-		slot := slices.Index(m.net.socks, nil)
-		if slot < 0 {
-			if len(m.net.socks) >= maxSockets {
-				return failed(eNFILE), true
-			}
-			slot = len(m.net.socks)
-			m.net.socks = append(m.net.socks, nil)
+		r := m.addSocket(&socket{kind: sockPipe, waits: a1&nonBlocking == 0})
+		if int64(r) < 0 {
+			return r, true
 		}
-		m.net.socks[slot] = &socket{waits: a1&nonBlocking == 0}
-		return socketBase + uint64(slot), true
-	case 200, 201, 203, 204, 205, 208, 209, 210, 202, 242, 206, 207:
+		w := m.addSocket(&socket{kind: sockPipeEnd, port: r, waits: a1&nonBlocking == 0})
+		if int64(w) < 0 {
+			m.net.socks[r-socketBase] = nil
+			return w, true
+		}
+		m.write(a0, 4, r)
+		m.write(a0+4, 4, w)
+		return 0, true
+	case 200, 201, 203, 204, 205, 208, 209, 210, 202, 242, 206, 207, 21, 22:
 		if s == nil {
 			return failed(eBADF), true
 		}
@@ -254,42 +280,18 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 		if s == nil {
 			return 0, false // not a socket: a file, or the standard three
 		}
-	case 21: // epoll_ctl(poller, operation, fd, event)
-		s = m.sock(a2)
-		if s == nil {
-			return 0, false // the event file
+		if s.kind >= sockPoller && (m.X[17] == 63 || m.X[17] == 64) {
+			return m.pipeCall(s), true
 		}
-		const add, remove, change = 1, 2, 3
-		switch a1 {
-		case remove:
-			s.polled = false
-		case add, change:
-			if !inMemory(m.X[13], 16) {
-				return failed(eINVAL), true
-			}
-			s.polled = true
-			s.data, _ = m.read(m.X[13]+8, 8)
-			switch {
-			case s.kind == sockListening && m.net.arriving != nil:
-				s.events |= pollIn
-			case s.kind == sockConnection || s.kind == sockDialed:
-				s.events |= pollOut
-				if s.pos < uint64(len(s.in)) || s.noMore {
-					s.events |= pollIn
-				}
-			}
-			if s.events != 0 {
-				m.wake(kEventSet, uint64(len(m.threads)))
-			}
-		default:
-			return failed(eINVAL), true
-		}
-		return 0, true
 	default:
 		return 0, false
 	}
 
 	switch m.X[17] {
+	case 21: // epoll_ctl(poller, operation, fd, event)
+		ret = m.pollerWatch(s, a1, a2, m.X[13])
+	case 22: // epoll_pwait(poller, events, max, timeout in milliseconds)
+		ret = m.pollerWait(s, a1, uint64(max(int32(a2), 0)), int32(m.X[13]))
 	case 200: // bind: any address will do, there is no network
 	case 201: // listen
 		s.kind = sockListening
@@ -308,10 +310,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			ret = failed(eCONNREFUSED)
 		default:
 			s.kind, s.port = sockDialed, port
-			if s.polled {
-				s.events |= pollOut
-				m.wake(kEventSet, uint64(len(m.threads)))
-			}
+			m.happened(s)
 		}
 	case 204: // getsockname
 		m.address(a1, a2, 8080+b2u(s.kind == sockDialed)) // a connection out leaves from another port
@@ -335,17 +334,11 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			return failed(eAGAIN), true
 		}
 		c.waits = m.X[17] == 202 || m.X[13]&nonBlocking == 0
-		slot := slices.Index(m.net.socks, nil)
-		if slot < 0 {
-			if len(m.net.socks) >= maxSockets {
-				return failed(eNFILE), true
-			}
-			slot = len(m.net.socks)
-			m.net.socks = append(m.net.socks, nil)
+		if ret = m.addSocket(c); int64(ret) < 0 {
+			return ret, true
 		}
-		m.net.socks[slot], m.net.arriving = c, nil
+		m.net.arriving = nil
 		m.address(a1, a2, 1)
-		ret = socketBase + uint64(slot)
 	case 63, 207: // read, recvfrom(socket, buffer, length, ...)
 		left := uint64(len(s.in)) - min(s.pos, uint64(len(s.in)))
 		switch {
@@ -398,6 +391,8 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			}
 		case setFlags:
 			s.waits = a2&nonBlocking == 0
+		default:
+			ret = fcntl(a1, 2)
 		}
 	case 29: // ioctl(socket, command, address): only FIONBIO
 		const fionbio = 0x5421
@@ -416,6 +411,20 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			m.net.response = s.out
 		}
 		m.net.socks[a0-socketBase] = nil
+		for _, other := range m.net.socks {
+			switch {
+			case other == nil:
+			case other.kind == sockPoller: // what is closed is watched no more
+				other.watch = slices.DeleteFunc(other.watch, func(w watch) bool { return w.fd == a0 })
+			case s.kind == sockPipe && other.kind == sockPipeEnd && other.port == a0:
+				other.noMore = true
+				m.happened(other)
+			}
+		}
+		if reader := m.sock(s.port); s.kind == sockPipeEnd && !s.noMore && reader != nil {
+			reader.noMore = true
+			m.happened(reader)
+		}
 	}
 	return ret, true
 }
@@ -436,17 +445,14 @@ func (m *Machine) answer(s *socket) bool {
 		s.pos = 0
 		if len(s.in)+len(reply) > MaxIO { // the program does not read: the connection ends after what it has
 			s.noMore, s.out = true, nil
-			s.events |= pollIn | pollHangs
-			m.wake(kEventSet, uint64(len(m.threads)))
+			m.happened(s)
 			return false
 		}
 		s.in = append(s.in, reply...)
-		s.events |= pollIn
 		if last {
 			s.noMore, s.out = true, nil
-			s.events |= pollHangs
 		}
-		m.wake(kEventSet, uint64(len(m.threads)))
+		m.happened(s)
 	}
 	return true
 }
@@ -459,10 +465,22 @@ func (m *Machine) ready(s *socket) uint64 {
 			return pollIn
 		}
 	case sockConnection, sockDialed:
-		if s.pos < uint64(len(s.in)) || s.noMore {
+		switch {
+		case s.noMore:
+			return pollIn | pollOut | pollHangs
+		case s.pos < uint64(len(s.in)):
 			return pollIn | pollOut
 		}
 		return pollOut
+	case sockEvent:
+		return pollOut | b2u(s.pos > 0)*pollIn
+	case sockPipe:
+		return b2u(len(s.in) > 0)*pollIn | b2u(s.noMore)*pollEnded
+	case sockPipeEnd:
+		if s.noMore {
+			return pollOut | pollError
+		}
+		return b2u(len(m.sock(s.port).in) < pipeSize) * pollOut
 	}
 	return 0
 }
@@ -481,8 +499,8 @@ func (m *Machine) ppoll(list, count, time uint64) uint64 {
 		asked, _ := m.read(at+4, 2)
 		var events uint64
 		if s := m.sock(fd); s != nil {
-			events = m.ready(s) & asked
-		} else if fd < firstFile && fd != fdPoller && fd != fdEvent || m.file(fd) != nil {
+			events = m.ready(s) & (asked | pollError | pollEnded)
+		} else if fd < firstFile || m.file(fd) != nil {
 			events = (pollIn | pollOut) & asked // a file is always ready
 		} else if int32(fd) >= 0 {
 			events = 0x20 // POLLNVAL
@@ -504,23 +522,176 @@ func (m *Machine) ppoll(list, count, time uint64) uint64 {
 	return list // the first argument again, for the call that follows
 }
 
-// pollSockets writes the events of sockets the poller has not told yet, at
-// most max of them, and returns how many.
-func (m *Machine) pollSockets(addr, max uint64) uint64 {
+// addSocket gives a socket a file number.
+func (m *Machine) addSocket(s *socket) uint64 {
 	if m.net == nil {
+		m.net = &network{}
+	}
+	slot := slices.Index(m.net.socks, nil)
+	if slot < 0 {
+		if len(m.net.socks) >= maxSockets {
+			return failed(eNFILE)
+		}
+		slot = len(m.net.socks)
+		m.net.socks = append(m.net.socks, nil)
+	}
+	m.net.socks[slot] = s
+	return socketBase + uint64(slot)
+}
+
+// happened notes that something changed on a socket and wakes the threads
+// that wait for any: each looks whether it was for it.
+func (m *Machine) happened(s *socket) {
+	s.news++
+	m.wakeAll()
+}
+
+func (m *Machine) wakeAll() { m.wake(anySocket, uint64(len(m.threads))) }
+
+// pollerWatch is epoll_ctl.
+func (m *Machine) pollerWatch(p *socket, operation, fd, event uint64) uint64 {
+	const add, remove, change = 1, 2, 3
+	s := m.sock(fd)
+	switch {
+	case p.kind != sockPoller || s == p:
+		return failed(eINVAL)
+	case s == nil && (fd < firstFile || m.file(fd) != nil):
+		return failed(ePERM) // a file: it is always ready
+	case s == nil:
+		return failed(eBADF)
+	case operation != remove && !inMemory(event, 16):
+		return failed(eINVAL)
+	}
+	i := slices.IndexFunc(p.watch, func(w watch) bool { return w.fd == fd })
+	switch {
+	case operation == add && i >= 0:
+		return failed(eEXIST)
+	case operation != add && i < 0:
+		return failed(eNOENT)
+	case operation == remove:
+		p.watch = slices.Delete(p.watch, i, i+1)
 		return 0
+	case operation != add && operation != change:
+		return failed(eINVAL)
+	case operation == add:
+		if len(p.watch) >= maxWatched {
+			return failed(eNFILE)
+		}
+		i = len(p.watch)
+		p.watch = append(p.watch, watch{})
+	}
+	asked, _ := m.read(event, 4)
+	data, _ := m.read(event+8, 8)
+	p.watch[i] = watch{fd: fd, asked: asked, data: data}
+	m.wakeAll()
+	return 0
+}
+
+// pollerWait is epoll_pwait: it tells the events of at most most sockets,
+// and waits for the first.
+func (m *Machine) pollerWait(p *socket, addr, most uint64, timeout int32) uint64 {
+	if p.kind != sockPoller || most == 0 || !inMemory(addr, 16) {
+		return failed(eINVAL)
 	}
 	var count uint64
-	for _, s := range m.net.socks {
-		if s == nil || !s.polled || s.events == 0 || count >= max || !inMemory(addr+16*count, 16) {
+	for i := range p.watch {
+		w := &p.watch[i]
+		s := m.sock(w.fd)
+		events := m.ready(s) & (w.asked | pollError | pollEnded)
+		if events == 0 || w.asked&pollEdge != 0 && w.told == s.news+1 {
 			continue
 		}
-		m.write(addr+16*count, 8, s.events)
-		m.write(addr+16*count+8, 8, s.data)
-		s.events = 0
+		if count >= most || !inMemory(addr+16*count, 16) {
+			break
+		}
+		m.write(addr+16*count, 8, events)
+		m.write(addr+16*count+8, 8, w.data)
+		w.told = s.news + 1
+		if w.asked&pollOnce != 0 {
+			w.asked = 0
+		}
 		count++
 	}
-	return count
+	m.charge(uint64(16 * len(p.watch)))
+	switch {
+	case count > 0 || timeout == 0:
+		return count
+	case timeout < 0:
+		m.retry(0)
+	default:
+		m.retry(m.now() + uint64(timeout)*1e6)
+	}
+	return 0
+}
+
+// pipeCall is read and write on an event file or a pipe.
+func (m *Machine) pipeCall(s *socket) uint64 {
+	addr, n := m.X[11], m.X[12]
+	reads := m.X[17] == 63
+	if !inMemory(addr, n) {
+		return failed(eINVAL)
+	}
+	wait := func() uint64 {
+		if s.waits {
+			m.retry(0)
+		}
+		return failed(eAGAIN)
+	}
+	switch {
+	case s.kind == sockEvent && n < 8:
+		return failed(eINVAL)
+	case s.kind == sockEvent && reads:
+		if s.pos == 0 {
+			return wait()
+		}
+		m.write(addr, 8, s.pos)
+		s.pos = 0
+		m.happened(s)
+		return 8
+	case s.kind == sockEvent:
+		v, _ := m.read(addr, 8)
+		if v > ^uint64(1)-s.pos {
+			return wait()
+		}
+		s.pos += v
+		m.happened(s)
+		return 8
+	case s.kind == sockPipe && reads:
+		if len(s.in) == 0 {
+			if s.noMore {
+				return 0
+			}
+			return wait()
+		}
+		n = min(n, uint64(len(s.in)))
+		m.Load(addr, s.in[:n])
+		m.charge(uint64(len(s.in)))
+		s.in = slices.Clone(s.in[n:])
+		for _, w := range m.net.socks { // there is room again
+			if w != nil && w.kind == sockPipeEnd && m.sock(w.port) == s {
+				m.happened(w)
+			}
+		}
+		return n
+	case s.kind == sockPipeEnd && !reads:
+		if s.noMore {
+			return failed(ePIPE)
+		}
+		r := m.sock(s.port)
+		room := pipeSize - uint64(len(r.in))
+		if room == 0 && n > 0 {
+			return wait()
+		}
+		n = min(n, room)
+		for i := range n {
+			b, _ := m.read(addr+i, 1) // in range: checked above
+			r.in = append(r.in, byte(b))
+		}
+		m.charge(n)
+		m.happened(r)
+		return n
+	}
+	return failed(eBADF)
 }
 
 // hashNet adds the sockets to what Hash covers.
@@ -535,8 +706,13 @@ func (m *Machine) hashNet(state []byte) []byte {
 			return
 		}
 		state = append(state, 1)
-		for _, v := range []uint64{s.kind, b2u(s.polled), s.data, s.events, s.pos, b2u(s.noMore), b2u(s.waits), s.port} {
+		for _, v := range []uint64{s.kind, s.news, s.pos, b2u(s.noMore), b2u(s.waits), s.port, uint64(len(s.watch))} {
 			state = binary.BigEndian.AppendUint64(state, v)
+		}
+		for _, w := range s.watch {
+			for _, v := range []uint64{w.fd, w.asked, w.data, w.told} {
+				state = binary.BigEndian.AppendUint64(state, v)
+			}
 		}
 		for _, b := range [][]byte{s.in, s.out} {
 			sum := sha256.Sum256(b)

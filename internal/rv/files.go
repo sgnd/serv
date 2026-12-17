@@ -429,10 +429,14 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		}
 		return failed(eINVAL), true
 	case 25: // fcntl(file, command, value)
-		if m.file(a0) == nil {
+		f := m.file(a0)
+		if f == nil {
 			return 0, false
 		}
-		return 0, true
+		if command := a1; command == 6 || command == 7 { // F_SETLK, F_SETLKW: nobody else has it open
+			return 0, true
+		}
+		return fcntl(a1, 2*b2u(f.write)), true
 	case 34: // mkdirat(folder, path, mode): a folder is there as soon as a file is in it
 		name, ok := m.fileName(a0, a1)
 		switch {

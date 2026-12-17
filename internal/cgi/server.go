@@ -16,9 +16,9 @@ import (
 // node takes them again whenever it reads the log from its beginning.
 const StartLimit = 500_000_000
 
-// DefaultPages is the most memory a server may hold: 64 MiB. Every request
+// DefaultPages is the most memory a server may hold: 128 MiB. Every request
 // copies it, and every request that counts hashes it.
-const DefaultPages = 16 << 10
+const DefaultPages = 32 << 10
 
 // pageSteps is what a page of the server's memory costs a request, in
 // steps: the copy and the hash are work like any other.

@@ -36,7 +36,7 @@ const (
 const (
 	MaxKey      = 256
 	MaxValue    = 48 << 10
-	MaxApp      = 16 << 20 // code of one app
+	MaxApp      = 64 << 20 // code of one app
 	MaxAppValue = 1 << 20  // one value an app stores
 )
 

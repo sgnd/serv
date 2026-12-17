@@ -34,14 +34,11 @@ const (
 	kInputRead   = kernelBase + 8  // bytes of input already read
 	kInputSize   = kernelBase + 16 // bytes of input
 	kOutputLen   = kernelBase + 24 // bytes of output written
-	kEventSet    = kernelBase + 32 // 1 when the event file has been written to
-	kEventData   = kernelBase + 40 // what the program wants back with that event
 	kRandomCount = kernelBase + 48 // blocks of "random" bytes handed out
 
-	// The two files a program can make: a poller and an event file. A Go
-	// program makes them to wake its own sleeping threads.
-	fdPoller = 3
-	fdEvent  = 4
+	// anySocket is what a thread waits on that waits for something to happen
+	// on any socket. Nothing is there: the program cannot wait on it itself.
+	anySocket = kernelBase + 32
 )
 
 // Linux error numbers, returned negated.
@@ -199,6 +196,20 @@ func (m *Machine) loadImage(program []byte, base uint64) (image, error) {
 	return img, nil
 }
 
+// fcntl answers the commands about an open file that do not depend on what
+// it is: mode is what it was opened for.
+func fcntl(command, mode uint64) uint64 {
+	switch command {
+	case 1: // F_GETFD: it would be closed when another program starts
+		return 1
+	case 2, 4: // F_SETFD, F_SETFL
+		return 0
+	case 3: // F_GETFL
+		return mode
+	}
+	return failed(eINVAL) // a second number for a file, and locks: not there
+}
+
 // failed is how a system call answers an error: the error number, negated.
 func failed(errno uint64) uint64 { return -errno }
 
@@ -260,10 +271,6 @@ func (m *Machine) syscall() bool {
 	case 64: // write(fd, buffer, length): standard output and error are the output
 		done := m.kernel(kOutputLen)
 		switch {
-		case a0 == fdEvent: // the event is set; a thread that polls wakes
-			m.write(kEventSet, 8, 1)
-			m.wake(kEventSet, 1)
-			ret = a2
 		case a0 != 1 && a0 != 2:
 			ret = fail(eBADF)
 		case !inMemory(a1, a2):
@@ -289,10 +296,6 @@ func (m *Machine) syscall() bool {
 	case 63: // read(fd, buffer, length): standard input is the input
 		done, size := m.kernel(kInputRead), m.kernel(kInputSize)
 		switch {
-		case a0 == fdEvent && a2 >= 8 && inMemory(a1, 8): // takes the event away
-			m.write(a1, 8, m.kernel(kEventSet))
-			m.write(kEventSet, 8, 0)
-			ret = 8
 		case a0 != 0:
 			ret = fail(eBADF)
 		case !inMemory(a1, a2):
@@ -385,7 +388,13 @@ func (m *Machine) syscall() bool {
 		ret = m.clone(a0, a1, a2, m.X[13], m.X[14])
 	case 98: // futex(address, operation, value, timeout)
 		switch a1 & 0x7f {
-		case 0: // wait while the word at the address still holds the value
+		case 0, 9: // wait while the word at the address still holds the value
+			deadline := uint64(0)
+			if at := m.X[13]; at != 0 && a1&0x7f == 9 { // until a time, on the clock a1 names
+				deadline = max(m.until(at, a1&0x100 != 0), 1)
+			} else {
+				deadline = m.timeout(at)
+			}
 			word, ok := m.read(a0, 4)
 			switch {
 			case !ok:
@@ -393,10 +402,24 @@ func (m *Machine) syscall() bool {
 			case word != a2&0xffffffff:
 				ret = fail(eAGAIN)
 			default:
-				m.block(a0, m.timeout(m.X[13]))
+				m.block(a0, deadline)
 			}
-		case 1: // wake
+		case 1, 10: // wake
 			ret = m.wake(a0, a2)
+		case 3, 4: // wake some, and let others wait on another address: (.., wake, move, to, value)
+			if word, ok := m.read(a0, 4); a1&0x7f == 4 && (!ok || word != m.X[15]&0xffffffff) {
+				ret = fail(eAGAIN)
+				break
+			}
+			ret = m.wake(a0, a2)
+			moved := uint64(0)
+			for i := range m.threads {
+				if t := &m.threads[i]; moved < m.X[13] && t.blocked && !t.dead && t.futex == a0 && a0 != 0 {
+					t.futex = m.X[14]
+					moved++
+				}
+			}
+			ret += moved
 		default:
 			ret = fail(eNOSYS)
 		}
@@ -405,36 +428,6 @@ func (m *Machine) syscall() bool {
 			ret = fail(eINVAL)
 		} else {
 			m.block(0, m.timeout(a0))
-		}
-	case 20: // epoll_create1
-		ret = fdPoller
-	case 19: // eventfd2
-		ret = fdEvent
-	case 21: // epoll_ctl(poller, operation, fd, event): only the event file can be polled
-		switch {
-		case a2 != fdEvent:
-			ret = fail(ePERM)
-		case a1 == 1 && inMemory(m.X[13], 16): // add
-			data, _ := m.read(m.X[13]+8, 8)
-			m.write(kEventData, 8, data)
-		}
-	case 22: // epoll_pwait(poller, events, max, timeout in milliseconds)
-		timeout := int32(m.X[13])
-		if n := m.pollSockets(a1, uint64(max(int32(a2), 0))); n > 0 {
-			ret = n
-			break
-		}
-		switch {
-		case !inMemory(a1, 16) || int32(a2) < 1:
-			ret = fail(eINVAL)
-		case m.kernel(kEventSet) != 0:
-			m.write(a1, 8, 1) // readable
-			m.write(a1+8, 8, m.kernel(kEventData))
-			ret = 1
-		case timeout < 0:
-			m.block(kEventSet, 0)
-		case timeout > 0:
-			m.block(kEventSet, m.now()+uint64(timeout)*1e6)
 		}
 	case 124: // sched_yield
 		m.resched = true
@@ -468,15 +461,8 @@ func (m *Machine) syscall() bool {
 		case a1&1 == 0:
 			m.block(0, m.timeout(a2))
 		default: // until a time
-			sec, _ := m.read(a2, 8)
-			nsec, _ := m.read(a2+8, 8)
-			now := m.now()
-			at := sec*1e9 + nsec
-			if a0 == 0 {
-				now += m.epoch
-			}
-			if sec < 1<<33 && at > now {
-				m.block(0, m.now()+at-now)
+			if at := m.until(a2, a0 == 0); at > m.now() {
+				m.block(0, at)
 			}
 		}
 	case 17: // getcwd(buffer, size): the top folder
@@ -497,9 +483,12 @@ func (m *Machine) syscall() bool {
 			m.Load(a0+uint64(i)*65, field)
 		}
 	case 214: // brk: a program asks for memory with mmap
-	case 25, // fcntl: the three standard files are open and blocking
-		99,            // set_robust_list
-		129, 130, 131, // kill, tkill, tgkill
+	case 25: // fcntl: the three standard files are open and blocking
+		ret = fcntl(a1, 2)
+		if a0 >= firstFile { // no such file: a program that closes all it has counts up to here
+			ret = fail(eBADF)
+		}
+	case 99, // set_robust_list
 		132,                // sigaltstack
 		174, 175, 176, 177, // getuid, geteuid, getgid, getegid
 		166,      // umask
@@ -514,6 +503,24 @@ func (m *Machine) syscall() bool {
 		ret = fail(eNOTTY)
 	case 73: // ppoll(list, count, time, signals)
 		ret = m.ppoll(a0, a1, a2)
+	case 129, 130, 131: // kill, tkill, tgkill: a program that gives up ends
+		signal := a1
+		if m.X[17] == 131 {
+			signal = a2
+		}
+		if signal == 6 || signal == 9 {
+			m.flushAll()
+			m.Halt, m.Exit = Exited, 128+signal
+			m.Cycles++
+			return false
+		}
+	case 114: // clock_getres(clock, timespec)
+		if a1 != 0 && inMemory(a1, 16) {
+			m.write(a1, 8, 0)
+			m.write(a1+8, 8, 1)
+		}
+	case 90, 163, 216, 425: // capget, getrlimit, mremap, io_uring_setup: not there, and programs cope
+		ret = fail(eNOSYS)
 	case 167, 258, 261: // prctl, riscv_hwprobe, prlimit64: not there, and programs cope
 		ret = fail(eNOSYS)
 	default:
@@ -619,6 +626,8 @@ type thread struct {
 	deadline uint64 // on the machine's clock; 0 is no deadline
 	clearTID uint64 // where to write 0 and wake when it ends
 	again    bool   // its system call is made once more when it wakes
+	waiting  bool   // it made that call before; until is when it has waited long enough, or 0
+	until    uint64
 }
 
 // quantum is the number of steps a thread runs before another gets a turn.
@@ -640,6 +649,21 @@ func (m *Machine) timeout(addr uint64) uint64 {
 		sec, nsec = 1<<32, 0
 	}
 	return m.now() + sec*1e9 + nsec%1e9 + 1 // never 0
+}
+
+// until reads a time of a clock, the wall clock or the one that counts, and
+// gives it on the machine's clock.
+func (m *Machine) until(addr uint64, wall bool) uint64 {
+	sec, ok1 := m.read(addr, 8)
+	nsec, ok2 := m.read(addr+8, 8)
+	if !ok1 || !ok2 || sec > 1<<33 {
+		sec, nsec = 1<<33, 0
+	}
+	at := sec*1e9 + nsec%1e9
+	if wall {
+		at -= min(at, m.epoch)
+	}
+	return at
 }
 
 func (m *Machine) clone(flags, stack, parentTID, tls, childTID uint64) uint64 {
@@ -688,7 +712,11 @@ func (m *Machine) block(futex, deadline uint64) {
 // socket, and has it make its system call once more then. With a deadline
 // the call answers 0 when that comes first.
 func (m *Machine) retry(deadline uint64) {
-	m.block(kEventSet, deadline)
+	t := &m.threads[m.current]
+	if !t.waiting { // else it waits on, as long as it wanted to at first
+		t.waiting, t.until = true, deadline
+	}
+	m.block(anySocket, t.until)
 	m.again = true
 }
 
@@ -726,8 +754,8 @@ func (m *Machine) schedule() {
 			if t.blocked && t.deadline != 0 && m.now() >= t.deadline {
 				t.blocked, t.deadline = false, 0
 				if t.again { // it waited long enough: the call answers 0
-					t.pc, t.x[10], t.again = t.pc+4, 0, false
-				} else if t.futex != 0 && t.futex != kEventSet { // a poll that timed out answers 0
+					t.pc, t.x[10], t.again, t.waiting = t.pc+4, 0, false, false
+				} else if t.futex != 0 {
 					t.x[10] = failed(eTIMEDOUT)
 				}
 				t.futex = 0

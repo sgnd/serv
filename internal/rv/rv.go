@@ -280,7 +280,7 @@ func (m *Machine) Hash() [32]byte {
 		for i := range m.threads {
 			t := &m.threads[i]
 			if i == m.current { // its registers are the machine's, hashed above
-				for _, v := range []uint64{b2u(t.dead), b2u(t.blocked), t.futex, t.deadline, t.clearTID, b2u(t.again)} {
+				for _, v := range []uint64{b2u(t.dead), b2u(t.blocked), t.futex, t.deadline, t.clearTID, b2u(t.again), b2u(t.waiting), t.until} {
 					state = binary.BigEndian.AppendUint64(state, v)
 				}
 				continue
@@ -292,7 +292,7 @@ func (m *Machine) Hash() [32]byte {
 			for _, v := range t.f {
 				state = binary.BigEndian.AppendUint64(state, v)
 			}
-			for _, v := range []uint64{t.fcsr, b2u(t.dead), b2u(t.blocked), t.futex, t.deadline, t.clearTID, b2u(t.again)} {
+			for _, v := range []uint64{t.fcsr, b2u(t.dead), b2u(t.blocked), t.futex, t.deadline, t.clearTID, b2u(t.again), b2u(t.waiting), t.until} {
 				state = binary.BigEndian.AppendUint64(state, v)
 			}
 		}
@@ -638,6 +638,9 @@ func (m *Machine) Step() {
 		if m.Linux {
 			if !m.syscall() {
 				return
+			}
+			if !m.again {
+				m.threads[m.current].waiting = false
 			}
 		} else if !m.call() {
 			return
