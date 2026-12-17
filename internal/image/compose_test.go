@@ -149,6 +149,10 @@ func TestImagesThatMakeNoApp(t *testing.T) {
 // A service and its worker often have the very same mounts, one in another.
 func TestTwoContainersWithTheSameMounts(t *testing.T) {
 	img := saved(t, about, archive(t, entry{name: "opt/run", data: string(elf)}, entry{name: "app/src/a", data: "1"}, entry{name: "app/b", data: "2"}))
+	settings := []Mount{{Target: "etc", Volume: "e"}}
+	if _, _, err := together(context.Background(), []Container{{Name: "web", Archive: img, Mounts: append(settings, Mount{Target: "etc/hosts", File: []byte("x")})}, {Name: "worker", Archive: img, Mounts: settings}}, nil); err != nil {
+		t.Error(err) // etc/hosts is serv's own
+	}
 	mounts := []Mount{
 		{Target: "app", Volume: "code"}, {Target: "app/src", Volume: "src"}, {Target: "app/src/deep", Volume: "deep"},
 		{Target: "app/conf", Files: map[string][]byte{"c": []byte("3"), "d": []byte("4")}}, {Target: "app/conf/c", File: []byte("5")},

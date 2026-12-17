@@ -125,6 +125,7 @@ func together(ctx context.Context, containers []Container, inside []string) (all
 		at, file := real(files, "etc/hosts", true), node{kind: tar.TypeReg, data: []byte(hosts)}
 		if at, out := strings.CutPrefix(at, outside); out {
 			put(all, at, file)
+			delete(placed, at) // it is serv's own, whoever mounts something there
 		} else {
 			put(files, at, file)
 		}
