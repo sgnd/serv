@@ -36,15 +36,16 @@ import (
 	"github.com/sgnd/serv/internal/wasm"
 )
 
-const version = "0.12.0"
+const version = "0.13.0"
 
 const usage = `serv runs apps and their services on a blockchain.
 
 Usage:
-  serv dev    [-addr host:port] [-app name]
+  serv dev    [-addr host:port] [-app name] [-redis host:port] [-postgres host:port]
         Run one node on a chain held in memory. Everything is lost on exit.
 
   serv node   -rpc url [-contract 0x...] [-rent 0x...] [-app name] [-addr host:port]
+              [-redis host:port] [-postgres host:port]
         Run one node on an EVM chain. The account's private key is read from
         the environment variable SERV_KEY. Without -contract a new log
         contract is put on the chain and its address is printed. An app that
@@ -137,6 +138,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	addr := fs.String("addr", "127.0.0.1:7378", "address to listen on")
 	redis := fs.String("redis", "", "local address for Redis clients, such as 127.0.0.1:6379; empty: none")
+	postgres := fs.String("postgres", "", "local address for Postgres clients, such as 127.0.0.1:5432; empty: none")
 	app := fs.String("app", "dev", "app name")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -147,7 +149,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
 	n := node.New(&chain.Mem{}, appID(*app), chain.Address{}, runner(rt))
-	return serve(ctx, n, *addr, *redis, 0, stdout, fmt.Sprintf("app %q, chain in memory (lost on exit)", *app))
+	return serve(ctx, n, *addr, *redis, *postgres, 0, stdout, fmt.Sprintf("app %q, chain in memory (lost on exit)", *app))
 }
 
 func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -158,6 +160,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	app := fs.String("app", "app", "app name")
 	addr := fs.String("addr", "127.0.0.1:7378", "address to listen on")
 	redis := fs.String("redis", "", "local address for Redis clients, such as 127.0.0.1:6379; empty: none")
+	postgres := fs.String("postgres", "", "local address for Postgres clients, such as 127.0.0.1:5432; empty: none")
 	rent := fs.String("rent", "", "address of the rent contract; empty: the node asks no rent")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -183,7 +186,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			return err
 		}
 	}
-	return serve(ctx, n, *addr, *redis, 2*time.Second, stdout, banner)
+	return serve(ctx, n, *addr, *redis, *postgres, 2*time.Second, stdout, banner)
 }
 
 // dialEVM connects to the EVM chain at rpc with the account of SERV_KEY.
@@ -254,6 +257,7 @@ type config struct {
 type appConfig struct {
 	Listen   string   `yaml:"listen"`
 	Redis    string   `yaml:"redis"`     // local address for Redis clients; absent: none
+	Postgres string   `yaml:"postgres"`  // local address for Postgres clients; absent: none
 	Build    []string `yaml:"build"`     // command that builds the code, run in the file's folder
 	BuildEnv []string `yaml:"build_env"` // extra environment for it
 	Code     string   `yaml:"code"`      // WebAssembly file of the app
@@ -289,13 +293,15 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("%s: apps %q and %q listen on the same address", *file, other, name)
 		}
 		listens[app.Listen] = name
-		if app.Redis == "" {
-			continue
+		for _, addr := range []string{app.Redis, app.Postgres} {
+			if addr == "" {
+				continue
+			}
+			if other, taken := listens[addr]; taken {
+				return fmt.Errorf("%s: apps %q and %q listen on the same address", *file, other, name)
+			}
+			listens[addr] = name
 		}
-		if other, taken := listens[app.Redis]; taken {
-			return fmt.Errorf("%s: apps %q and %q listen on the same address", *file, other, name)
-		}
-		listens[app.Redis] = name
 	}
 	root, err := os.OpenRoot(filepath.Dir(*file)) // code and site cannot point outside the file's folder
 	if err != nil {
@@ -318,8 +324,8 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 
 	type running struct {
-		n                     *node.Node
-		listen, redis, banner string
+		n                               *node.Node
+		listen, redis, postgres, banner string
 	}
 	var nodes []running
 	for _, name := range slices.Sorted(maps.Keys(cfg.Apps)) {
@@ -371,7 +377,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			}
 			fmt.Fprintf(stdout, "serv: %s: site of %d files, %d entries written\n", name, len(files), written)
 		}
-		nodes = append(nodes, running{n, app.Listen, app.Redis, banner})
+		nodes = append(nodes, running{n, app.Listen, app.Redis, app.Postgres, banner})
 	}
 
 	// Serve every app; the first one that fails stops the others.
@@ -381,7 +387,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var wg sync.WaitGroup
 	for i, r := range nodes {
 		wg.Go(func() {
-			errs[i] = serve(ctx, r.n, r.listen, r.redis, follow, stdout, r.banner)
+			errs[i] = serve(ctx, r.n, r.listen, r.redis, r.postgres, follow, stdout, r.banner)
 			cancel()
 		})
 	}
@@ -427,26 +433,43 @@ func readSite(root *os.Root, dir string) (map[string]node.File, error) {
 // serve runs the node's HTTP API until ctx ends. With follow above zero it
 // also reads new entries from the chain at that interval, so writes of other
 // nodes show up here.
-func serve(ctx context.Context, n *node.Node, addr, redis string, follow time.Duration, stdout io.Writer, banner string) error {
+func serve(ctx context.Context, n *node.Node, addr, redis, postgres string, follow time.Duration, stdout io.Writer, banner string) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listening on %s: %w", addr, err)
 	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	var redisLn net.Listener
-	if redis != "" {
-		// The Redis protocol has no passwords here, and every write spends the node's money.
-		host, _, err := net.SplitHostPort(redis)
+	// Redis and Postgres clients are not asked for a password here, and every
+	// write spends the node's money: they are listened for on this computer only.
+	type local struct {
+		name, addr string
+		serve      func(context.Context, net.Listener) error
+		ln         net.Listener
+	}
+	locals := []*local{{name: "redis", addr: redis, serve: n.ServeRedis}, {name: "postgres", addr: postgres, serve: n.ServePostgres}}
+	closeAll := func() {
+		_ = ln.Close()
+		for _, l := range locals {
+			if l.ln != nil {
+				_ = l.ln.Close()
+			}
+		}
+	}
+	for _, l := range locals {
+		if l.addr == "" {
+			continue
+		}
+		host, _, err := net.SplitHostPort(l.addr)
 		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-			_ = ln.Close()
-			return fmt.Errorf("the address for Redis clients must be a local one such as 127.0.0.1:6379, not %q", redis)
+			closeAll()
+			return fmt.Errorf("the address for %s clients must be a local one such as 127.0.0.1:6379, not %q", l.name, l.addr)
 		}
-		if redisLn, err = net.Listen("tcp", redis); err != nil {
-			_ = ln.Close()
-			return fmt.Errorf("listening on %s: %w", redis, err)
+		if l.ln, err = net.Listen("tcp", l.addr); err != nil {
+			closeAll()
+			return fmt.Errorf("listening on %s: %w", l.addr, err)
 		}
-		banner += ", redis://" + redisLn.Addr().String()
+		banner += ", " + l.name + "://" + l.ln.Addr().String()
 	}
 	srv := &http.Server{
 		Handler:           n.Handler(),
@@ -458,10 +481,13 @@ func serve(ctx context.Context, n *node.Node, addr, redis string, follow time.Du
 	fmt.Fprintf(stdout, "serv: http://%s, %s\n", ln.Addr(), banner)
 
 	var wg sync.WaitGroup
-	if redisLn != nil {
+	for _, l := range locals {
+		if l.ln == nil {
+			continue
+		}
 		wg.Go(func() {
-			if err := n.ServeRedis(ctx, redisLn); err != nil {
-				slog.Error("serving Redis clients failed", "err", err)
+			if err := l.serve(ctx, l.ln); err != nil {
+				slog.Error("serving clients failed", "protocol", l.name, "err", err)
 			}
 		})
 	}

@@ -4,7 +4,7 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.12.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**State: v0.13.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
 
 What runs on serv today, and what does not yet: [docs/compatibility.md](docs/compatibility.md).
 
@@ -231,3 +231,16 @@ serv node -rpc <url> -contract 0x... -rent 0x... -app shop         # serves whil
 ```
 
 In `serv.yaml` the rent contract is `rent:` under `chain:`. A node that asks rent answers `402 Payment Required` once the paid hours are over; `/_serv/status` still says until when the rent was paid. The rate can never be set below the floor the contract was created with. What was paid is not paid back. `-contract` is the log contract the app lives in: the same name in another log is another app. What is not there yet is in [the list of what works](docs/compatibility.md).
+
+## Redis and Postgres clients
+
+A node also answers clients of two popular protocols, on a local address only (no password is asked):
+
+```sh
+serv dev -redis 127.0.0.1:6379 -postgres 127.0.0.1:5432
+redis-cli set greeting hello
+psql "host=127.0.0.1 port=5432 sslmode=disable" -c "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"
+```
+
+The Postgres protocol is in front of the SQL service, so the SQL is SQLite's, and there are no transactions over more than one statement. What each one can and cannot do is in [the list of what works](docs/compatibility.md).
+

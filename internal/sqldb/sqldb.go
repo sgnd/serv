@@ -33,6 +33,10 @@ var denied = map[string]bool{
 	"current_date": true, "current_time": true, "current_timestamp": true,
 }
 
+// ErrWrites is what Query answers to a statement that would change the
+// database: it has to be sent as a write.
+var ErrWrites = errors.New("a query must only read; send a statement that writes as a write")
+
 // Engine is a state.SQLEngine. The zero value is ready and safe for
 // concurrent use.
 type Engine struct{}
@@ -121,7 +125,7 @@ func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer [
 		return nil, errors.New("a query is one statement")
 	}
 	if !stmt.ReadOnly() {
-		return nil, errors.New("a query must only read; send a statement that writes as a write")
+		return nil, ErrWrites
 	}
 	if err := bind(stmt, values); err != nil {
 		return nil, err

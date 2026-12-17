@@ -438,7 +438,7 @@ func (m *Machine) SQLQuery(sql string, args []byte, now uint64) ([]byte, error) 
 	}
 	out, err := m.SQL.Query(m.data[pSQL+"main"], now, sql, args)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrSQL, err)
+		return nil, fmt.Errorf("%w: %w", ErrSQL, err) // the engine's own error stays to be asked for
 	}
 	return out, nil
 }

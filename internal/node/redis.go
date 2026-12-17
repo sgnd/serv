@@ -40,6 +40,12 @@ var errRedis = errors.New("not a Redis command")
 
 // ServeRedis answers Redis clients on ln until ctx ends. It closes ln.
 func (n *Node) ServeRedis(ctx context.Context, ln net.Listener) error {
+	return serveConns(ctx, ln, "redis", redisConns, n.redis)
+}
+
+// serveConns hands every connection to ln to handle, at most limit at a
+// time, until ctx ends. It closes ln and waits for the connections.
+func serveConns(ctx context.Context, ln net.Listener, name string, limit int, handle func(context.Context, net.Conn)) error {
 	var (
 		wg    sync.WaitGroup
 		mu    sync.Mutex
@@ -57,7 +63,7 @@ func (n *Node) ServeRedis(ctx context.Context, ln net.Listener) error {
 	defer stop()
 	defer wg.Wait()
 	defer cancel() // before the wait: on an error the connections are closed, not waited for
-	slots := make(chan struct{}, redisConns)
+	slots := make(chan struct{}, limit)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -65,7 +71,7 @@ func (n *Node) ServeRedis(ctx context.Context, ln net.Listener) error {
 				return nil
 			}
 			if errors.Is(err, net.ErrClosed) {
-				return fmt.Errorf("redis: %w", err)
+				return fmt.Errorf("%s: %w", name, err)
 			}
 			// Out of file handles, most likely: it passes when a connection ends.
 			select {
@@ -93,7 +99,7 @@ func (n *Node) ServeRedis(ctx context.Context, ln net.Listener) error {
 				<-slots
 			}()
 			if ctx.Err() == nil { // else the close may have missed this one
-				n.redis(ctx, c)
+				handle(ctx, c)
 			}
 		})
 	}

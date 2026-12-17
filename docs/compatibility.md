@@ -8,7 +8,7 @@ The aim: people move from an ordinary server without rewriting. So serv is
 to speak what popular tools already speak (the S3 API, the Redis protocol,
 the Postgres protocol, container images), not only an API of its own.
 
-State: v0.12.0, checked on a local chain only.
+State: v0.13.0, checked on a local chain only.
 
 ## Apps
 
@@ -29,7 +29,8 @@ State: v0.12.0, checked on a local chain only.
 | Files of a program | works | Stored as the app's data on the chain. Up to 1 MiB a file; folders cannot be listed |
 | Key-value | works | serv's own HTTP API and SDK |
 | SQL: SQLite | works | Through serv's HTTP API. Not from inside an app yet |
-| PostgreSQL (protocol and dialect) | not yet | |
+| PostgreSQL protocol | works, in part | A node started with `-postgres 127.0.0.1:5432` (in `serv.yaml`: `postgres:`), a local address only: no password is asked and TLS is refused. Tried with `psql` 17 only: statements, several in one query, parameters (`\bind`, the extended protocol), rows in parts, CSV. **The SQL is that of the SQL service (SQLite), not that of Postgres**: no `pg_catalog` (so `\d` fails), no Postgres types or functions. A statement that only reads is answered by the node; any other is one paid entry in the log, also when it then fails on a rule of the table. **No transactions over more than one statement**: `BEGIN` and `COMMIT` are accepted with a warning, every statement is committed as it runs, and `ROLLBACK` warns that what was written stays. Parameters and answers as text only; `RETURNING` gives no rows; a column is told as `int8`, `float8` or `text` by the values in it; no `COPY`, `LISTEN`, cancel. Not tried with any driver or ORM |
+| PostgreSQL dialect (its SQL, types, catalogs) | not yet | |
 | MySQL / MariaDB | not yet | |
 | MongoDB | not yet | |
 | Cache with expiry | works | serv's own HTTP API |
@@ -63,5 +64,4 @@ State: v0.12.0, checked on a local chain only.
 
 ## Order of work
 
-By how many people each one unblocks: the Postgres protocol; a file tree from a
-container image; Python and Node.js; `docker-compose.yml`.
+By how many people each one unblocks: a file tree from a container image; Python and Node.js; `docker-compose.yml`.
