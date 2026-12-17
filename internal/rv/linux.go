@@ -712,7 +712,8 @@ func (m *Machine) schedule() {
 	me := &m.threads[m.current]
 	me.pc, me.x, me.f, me.fcsr = m.PC, m.X, m.F, m.FCSR
 	if m.again { // the call it made was not answered: it stands before it
-		me.pc, me.again, m.again = me.pc-4, true, false
+		m.PC -= 4 // also in the machine: a server that waits comes here again with it
+		me.pc, me.again, m.again = m.PC, true, false
 	}
 	for {
 		earliest, sleeper := uint64(0), -1
@@ -758,6 +759,7 @@ func (m *Machine) schedule() {
 // drop takes whole pages out of memory: they read as zero again.
 func (m *Machine) drop(addr, length uint64) {
 	first, count := addr/PageSize, length/PageSize
+	clear(m.near[:])
 	if count < uint64(len(m.pages)) {
 		for n := first; n < first+count; n++ {
 			delete(m.pages, n)

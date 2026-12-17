@@ -53,6 +53,7 @@ const (
 
 	eIO          = 5
 	eEXIST       = 17
+	eXDEV        = 18
 	eISDIR       = 21
 	eMFILE       = 24
 	eFBIG        = 27
@@ -432,6 +433,57 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return 0, false
 		}
 		return 0, true
+	case 34: // mkdirat(folder, path, mode): a folder is there as soon as a file is in it
+		name, ok := m.fileName(a0, a1)
+		switch {
+		case !ok || m.Files == nil:
+			return failed(eNOENT), true
+		case m.exists(name):
+			return failed(eEXIST), true
+		case m.belowFile(name):
+			return failed(eNOTDIR), true
+		}
+		return 0, true
+	case 38, 276: // renameat, renameat2(folder, path, folder, new path, flags): of a file
+		from, ok1 := m.fileName(a0, a1)
+		to, ok2 := m.fileName(a2, m.X[13])
+		if !ok1 || !ok2 || m.Files == nil || from == "" {
+			return failed(eNOENT), true
+		}
+		data, isFile := m.Files.Read(from)
+		m.charge(2 * uint64(len(data)))
+		_, toFile := m.Files.Read(to)
+		const keep = 1 // RENAME_NOREPLACE
+		switch {
+		case m.X[17] == 276 && m.X[14]&^keep != 0:
+			return failed(eINVAL), true
+		case !isFile && m.exists(from): // a folder of files: not there yet
+			return failed(eXDEV), true
+		case !isFile:
+			return failed(eNOENT), true
+		case toFile && m.X[17] == 276 && m.X[14] == keep:
+			return failed(eEXIST), true
+		case from == to:
+			return 0, true
+		case !toFile && m.exists(to):
+			return failed(eISDIR), true
+		case len(to) > MaxFileName:
+			return failed(eNAMETOOLONG), true
+		case m.belowFile(to):
+			return failed(eNOTDIR), true
+		case !m.Files.Remove(from): // it came with the program
+			return failed(eROFS), true
+		}
+		if m.Files.Write(to, data) != nil {
+			m.FilesLost++
+			return failed(eIO), true
+		}
+		for _, f := range m.files { // what is open goes with it
+			if f != nil && f.name == from {
+				f.name = to
+			}
+		}
+		return 0, true
 	case 35: // unlinkat(folder, path, flags)
 		name, ok := m.fileName(a0, a1)
 		const folder = 0x200
@@ -461,8 +513,6 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eNOTEMPTY), true
 		}
 		return failed(eROFS), true
-	case 34: // mkdirat: folders are there as soon as a file is in them
-		return 0, true
 	}
 	return 0, false
 }

@@ -92,6 +92,7 @@ func (m *Machine) Clone() *Machine {
 	c := *m
 	c.threads = slices.Clone(m.threads)
 	c.errors = slices.Clone(m.errors)
+	clear(c.near[:]) // they are the pages of m
 	c.pages = make(map[uint64]*[PageSize]byte, len(m.pages))
 	for number, page := range m.pages {
 		copied := *page

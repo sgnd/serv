@@ -14,7 +14,7 @@ import (
 
 // StartLimit is the most steps a program may take until it listens. Every
 // node takes them again whenever it reads the log from its beginning.
-const StartLimit = 100_000_000
+const StartLimit = 500_000_000
 
 // DefaultPages is the most memory a server may hold: 64 MiB. Every request
 // copies it, and every request that counts hashes it.

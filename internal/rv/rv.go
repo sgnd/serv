@@ -96,6 +96,27 @@ type Machine struct {
 	OnUnknownCall func(number uint64)
 
 	pages map[uint64]*[PageSize]byte
+	// near remembers where pages are: looking one up in the map for every
+	// instruction would take most of the time. It holds nothing that pages
+	// does not, and is emptied when a page goes away.
+	near [256]struct {
+		number uint64 // of the page, plus one; 0 is an empty place
+		page   *[PageSize]byte
+	}
+}
+
+// at is the page that holds addr, or nil when there is none.
+func (m *Machine) at(addr uint64) *[PageSize]byte {
+	n := addr >> pageBits
+	e := &m.near[n%uint64(len(m.near))]
+	if e.number == n+1 {
+		return e.page
+	}
+	p := m.pages[n]
+	if p != nil {
+		e.number, e.page = n+1, p
+	}
+	return p
 }
 
 // zeroHashes[i] is the root of an empty subtree of height i; height 0 is one
@@ -120,8 +141,9 @@ func (m *Machine) Load(addr uint64, data []byte) bool {
 	if addr >= 1<<AddrBits || uint64(len(data)) > 1<<AddrBits-addr {
 		return false
 	}
-	for i, b := range data {
-		m.page(addr + uint64(i))[(addr+uint64(i))%PageSize] = b
+	for len(data) > 0 {
+		n := copy(m.page(addr)[addr%PageSize:], data)
+		data, addr = data[n:], addr+uint64(n)
 	}
 	return true
 }
@@ -155,9 +177,9 @@ func (m *Machine) Output() ([]byte, bool) {
 
 // page returns the page that holds addr, making it when it does not exist.
 func (m *Machine) page(addr uint64) *[PageSize]byte {
-	n := addr >> pageBits
-	p := m.pages[n]
+	p := m.at(addr)
 	if p == nil {
+		n := addr >> pageBits
 		if m.pages == nil {
 			m.pages = make(map[uint64]*[PageSize]byte)
 		}
@@ -270,7 +292,7 @@ func (m *Machine) Hash() [32]byte {
 			for _, v := range t.f {
 				state = binary.BigEndian.AppendUint64(state, v)
 			}
-			for _, v := range []uint64{t.fcsr, b2u(t.dead), b2u(t.blocked), t.futex, t.deadline, t.clearTID} {
+			for _, v := range []uint64{t.fcsr, b2u(t.dead), b2u(t.blocked), t.futex, t.deadline, t.clearTID, b2u(t.again)} {
 				state = binary.BigEndian.AppendUint64(state, v)
 			}
 		}
@@ -328,6 +350,17 @@ func (m *Machine) Witness() (state, proof []byte) {
 	return state, append(proof, after.Proof(last)...)
 }
 
+// short holds what every instruction of 16 bits stands for, or 0 for one the
+// machine does not have.
+var short = func() (t [1 << 16]uint32) {
+	for c := range t {
+		if in, ok := expand(uint16(c)); ok {
+			t[c] = in
+		}
+	}
+	return t
+}()
+
 // Run steps the machine until it halts or has taken limit more steps.
 // RunUntil runs until the machine halts or has taken this many steps in
 // all. In Linux mode the bytes a system call moves count as steps too.
@@ -350,10 +383,26 @@ func (m *Machine) read(addr uint64, size uint64) (uint64, bool) {
 	if addr >= 1<<AddrBits || size > 1<<AddrBits-addr {
 		return 0, false
 	}
+	if at := addr % PageSize; at+size <= PageSize { // in one page, as almost always
+		p := m.at(addr)
+		if p == nil {
+			return 0, true
+		}
+		switch b := p[at:]; size {
+		case 1:
+			return uint64(b[0]), true
+		case 2:
+			return uint64(binary.LittleEndian.Uint16(b)), true
+		case 4:
+			return uint64(binary.LittleEndian.Uint32(b)), true
+		case 8:
+			return binary.LittleEndian.Uint64(b), true
+		}
+	}
 	var v uint64
 	for i := range size {
 		a := addr + i
-		if p := m.pages[a>>pageBits]; p != nil {
+		if p := m.at(a); p != nil {
 			v |= uint64(p[a%PageSize]) << (8 * i)
 		}
 	}
@@ -363,6 +412,22 @@ func (m *Machine) read(addr uint64, size uint64) (uint64, bool) {
 func (m *Machine) write(addr, size, v uint64) bool {
 	if addr >= 1<<AddrBits || size > 1<<AddrBits-addr {
 		return false
+	}
+	if at := addr % PageSize; at+size <= PageSize {
+		switch b := m.page(addr)[at:]; size {
+		case 1:
+			b[0] = byte(v)
+			return true
+		case 2:
+			binary.LittleEndian.PutUint16(b, uint16(v))
+			return true
+		case 4:
+			binary.LittleEndian.PutUint32(b, uint32(v))
+			return true
+		case 8:
+			binary.LittleEndian.PutUint64(b, v)
+			return true
+		}
 	}
 	for i := range size {
 		a := addr + i
@@ -403,7 +468,7 @@ func (m *Machine) Step() {
 	}
 	in := uint32(word)
 	if m.Linux && in&3 != 3 {
-		if in, ok = expand(uint16(in)); !ok {
+		if in = short[uint16(in)]; in == 0 {
 			m.fault(FaultInstr)
 			return
 		}
