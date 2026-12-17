@@ -180,3 +180,23 @@ func TestACopyOfAConnection(t *testing.T) {
 		t.Error("a connection has no size")
 	}
 }
+
+// What came before a simple query without a Sync is kept first. When that
+// fails, the query does not run.
+func TestAQueryAfterAFailedCommit(t *testing.T) {
+	db := state.Scratch(sqldb.Engine{}, 1).(Database)
+	a, b := greeted(t, db), greeted(t, db)
+	tell(a, db, "CREATE TABLE t (n INTEGER)")
+	for _, m := range [][]byte{message('P', "\x00INSERT INTO t VALUES (5)\x00\x00\x00"), message('B', strings.Repeat("\x00", 8)), message('E', "\x00\x00\x00\x00\x00")} {
+		a.Answer(context.Background(), db, &bytes.Buffer{}, m)
+	}
+	if got := tell(b, db, "INSERT INTO t VALUES (7)"); got != "INSERT 0 1" {
+		t.Fatal(got)
+	}
+	if got := tell(a, db, "INSERT INTO t VALUES (6)"); got != "error 40001" {
+		t.Errorf("after a failed commit: %s", got)
+	}
+	if got := tell(b, db, "SELECT group_concat(n) FROM t"); got != "7, SELECT 1" {
+		t.Errorf("there is %s", got)
+	}
+}

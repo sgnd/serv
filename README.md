@@ -139,7 +139,8 @@ curl -d '{"sql":"SELECT * FROM note"}'                                      loca
 
 SQL whose result would differ between nodes is refused: `random()`, the date
 and time functions (use `now()`, the time of the block), `PRAGMA`, `ATTACH`.
-One request may ask 10 million steps of the SQL machine; a statement that
+The work of a statement is counted, also what a function does with a long
+text, and has a limit (about 800,000 rows written by one request); one that
 needs more fails, the same on every node. An app's own code uses the
 database too: `serv.Exec` and `serv.Query` of the SDK (`examples/notes`),
 or over HTTP from a Linux program (below).

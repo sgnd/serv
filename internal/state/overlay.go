@@ -102,7 +102,8 @@ func (o *overlay) SQLColumnsOn(image []byte, sql string) ([]string, bool, error)
 	if o.m.SQL == nil {
 		return nil, false, errNoSQL
 	}
-	columns, reads, err := o.m.SQL.Columns(image, o.now, sql)
+	columns, reads, work, err := o.m.SQL.Columns(image, o.now, sql)
+	o.work += work
 	return columns, reads, told(err)
 }
 

@@ -42,8 +42,8 @@ const (
 	// What one statement costs a request, in steps: the work of opening
 	// the database is in its size.
 	sqlSteps     = 200_000
-	sqlWorkSteps = 2_000 // for every thousand steps of the SQL machine
-	sqlImageStep = 16    // bytes of the database for a step
+	sqlWorkSteps = 500 // for every thousand of its work, see sqldb.MaxWork
+	sqlImageStep = 16  // bytes of the database for a step
 
 	maxInsideHead = 8 << 10
 	maxInsideBody = state.MaxValue - 64 // as the node takes from a client outside
@@ -160,6 +160,12 @@ const valueSteps = 300
 func (c *counted) sql(image []byte) { c.cost += sqlSteps + uint64(len(image))/sqlImageStep }
 func (c *counted) ran()             { c.cost += c.SQLWork() * sqlWorkSteps }
 
+// rows counts an answer of the database: it is read, held and written again.
+func (c *counted) rows(answer []byte) {
+	c.cost += 4 * uint64(len(answer))
+	c.told += len(answer)
+}
+
 func (c *counted) Cache(key string) ([]byte, bool) {
 	v, ok := c.Database.Cache(key)
 	c.cost += valueSteps + uint64(len(v))/8
@@ -183,7 +189,10 @@ func (c *counted) Write(ctx context.Context, entry []byte) (state.Result, error)
 			return state.Result{}, err
 		}
 		c.sql(c.SQLImage())
-		defer c.ran()
+		res, err := c.Database.Write(ctx, entry)
+		c.ran()
+		c.rows(res.Value)
+		return res, err
 	}
 	return c.Database.Write(ctx, entry)
 }
@@ -209,8 +218,7 @@ func (c *counted) SQLQueryOn(image []byte, sql string, args []byte) ([]byte, err
 	c.sql(image)
 	answer, err := c.Database.SQLQueryOn(image, sql, args)
 	c.ran()
-	c.cost += 4 * uint64(len(answer)) // it is read, held and written again
-	c.told += len(answer)
+	c.rows(answer)
 	if len(answer) > maxInsideAnswer {
 		return nil, errors.New("the answer is larger than " + strconv.Itoa(maxInsideAnswer) + " bytes: ask for fewer rows")
 	}
@@ -222,6 +230,7 @@ func (c *counted) SQLColumnsOn(image []byte, sql string) ([]string, bool, error)
 		return nil, false, err
 	}
 	c.sql(image)
+	defer c.ran()
 	return c.Database.SQLColumnsOn(image, sql)
 }
 
@@ -230,8 +239,10 @@ func (c *counted) SQLExecOn(image []byte, sql string, args []byte) ([]byte, []by
 		return nil, nil, err
 	}
 	c.sql(image)
-	defer c.ran()
-	return c.Database.SQLExecOn(image, sql, args)
+	newImage, answer, err := c.Database.SQLExecOn(image, sql, args)
+	c.ran()
+	c.rows(answer)
+	return newImage, answer, err
 }
 
 // http reads one HTTP request with a body of a known length and answers

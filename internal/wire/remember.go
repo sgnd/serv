@@ -157,9 +157,12 @@ func (p *Postgres) Hash() [32]byte {
 	}
 	if p.tx != nil {
 		flag(p.tx.begun)
-		images := [][]byte{p.tx.base, p.tx.image}
+		num(p.tx.changes)
+		b = append(b, p.tx.base[:]...)
+		images := [][]byte{p.tx.image}
 		for _, point := range p.tx.points {
 			text(point.name)
+			num(point.changes)
 			images = append(images, point.image)
 		}
 		for _, image := range images {

@@ -3,6 +3,7 @@ package wire
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"slices"
 	"strings"
 
@@ -14,15 +15,17 @@ import (
 // one it was made of, and fails when that has changed since, as Postgres
 // does for transactions that are serializable.
 type transaction struct {
-	begun  bool // at the first statement that needs the database
-	base   []byte
-	image  []byte
-	points []savepoint
+	begun   bool     // at the first statement that needs the database
+	image   []byte   // as it is in the transaction
+	base    [32]byte // the hash of what it was made of, once it is another
+	changes int      // how often it became another
+	points  []savepoint
 }
 
 type savepoint struct {
-	name  string
-	image []byte
+	name    string
+	image   []byte
+	changes int // images with the same number are one
 }
 
 // maxHeld is the most bytes the copies of one transaction take.
@@ -31,9 +34,9 @@ const maxHeld = 96 << 20
 // together ends the transaction that serv began by itself: the statements
 // of one message, or those up to a Sync, are kept together when all went
 // well and else not at all, as Postgres does.
-func (p *Postgres) together(well bool) {
+func (p *Postgres) together(well bool) (kept bool) {
 	if !p.alone {
-		return
+		return true
 	}
 	var err error
 	if well {
@@ -43,6 +46,7 @@ func (p *Postgres) together(well bool) {
 	if err != nil {
 		p.fail(err, "ERROR")
 	}
+	return err == nil
 }
 
 // database is the database of the transaction, as it is now.
@@ -56,8 +60,7 @@ func (p *Postgres) database() (Database, bool) {
 	}
 	if !p.tx.begun {
 		p.tx.begun = true
-		p.tx.base = db.SQLImage()
-		p.tx.image = p.tx.base
+		p.tx.image = db.SQLImage()
 	}
 	return db, true
 }
@@ -79,8 +82,12 @@ func (p *Postgres) named(sql string) ([]string, bool, error) {
 func (p *Postgres) exec(ctx context.Context, sql string, args []byte) ([]byte, error) {
 	if db, ok := p.database(); ok {
 		image, answer, err := db.SQLExecOn(p.tx.image, sql, args)
-		if err == nil {
+		if err == nil && !bytes.Equal(image, p.tx.image) {
+			if p.tx.changes == 0 {
+				p.tx.base = p.sum(p.tx.image)
+			}
 			p.tx.image = image
+			p.tx.changes++
 		}
 		return answer, err
 	}
@@ -90,11 +97,11 @@ func (p *Postgres) exec(ctx context.Context, sql string, args []byte) ([]byte, e
 
 // commit puts what the transaction wrote in place.
 func (p *Postgres) commit() error {
-	if p.failed || !p.tx.begun || bytes.Equal(p.tx.base, p.tx.image) {
+	if p.failed || p.tx.changes == 0 {
 		return nil
 	}
 	db, ok := p.database()
-	if !ok || !bytes.Equal(db.SQLImage(), p.tx.base) {
+	if !ok || p.sum(db.SQLImage()) != p.tx.base {
 		return pgErr("40001", "another connection wrote to the database since this transaction began: try it again")
 	}
 	db.SetSQLImage(p.tx.image)
@@ -103,11 +110,21 @@ func (p *Postgres) commit() error {
 
 // held is how many bytes the copies of the transaction take.
 func (t *transaction) held() uint64 {
-	n := uint64(len(t.base) + len(t.image))
-	for _, point := range t.points {
-		n += uint64(len(point.name) + len(point.image))
+	n := uint64(len(t.image))
+	last := t.changes
+	for _, point := range slices.Backward(t.points) {
+		n += uint64(len(point.name))
+		if point.changes != last {
+			n += uint64(len(point.image))
+			last = point.changes
+		}
 	}
 	return n
+}
+
+func (p *Postgres) sum(image []byte) [32]byte {
+	p.work += uint64(len(image)) / 8
+	return sha256.Sum256(image)
 }
 
 // transact carries out the statements about transactions. Only the forms
@@ -212,7 +229,7 @@ func (p *Postgres) savepoint(word, name string) (pgResult, error) {
 		if tx.held()+uint64(len(tx.image)) > maxHeld {
 			return pgResult{}, pgErr("53200", "the savepoints of one transaction hold at most %d MiB", maxHeld>>20)
 		}
-		tx.points = append(tx.points[:len(tx.points):len(tx.points)], savepoint{name, tx.image})
+		tx.points = append(tx.points[:len(tx.points):len(tx.points)], savepoint{name, tx.image, tx.changes})
 		return pgResult{tag: word}, nil
 	}
 	for i := len(tx.points) - 1; i >= 0; i-- {
@@ -222,7 +239,8 @@ func (p *Postgres) savepoint(word, name string) (pgResult, error) {
 		if word == "RELEASE" {
 			tx.points = tx.points[:i:i]
 		} else { // the savepoint stays
-			tx.image, tx.points, p.failed = tx.points[i].image, tx.points[:i+1:i+1], false
+			tx.image, tx.changes = tx.points[i].image, tx.points[i].changes
+			tx.points, p.failed = tx.points[:i+1:i+1], false
 		}
 		return pgResult{tag: word}, nil
 	}

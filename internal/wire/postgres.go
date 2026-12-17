@@ -143,6 +143,9 @@ func (p *Postgres) Answer(ctx context.Context, s Store, out Writer, sent []byte)
 	p.s, p.out, p.work = s, out, 0
 	used, last = p.answer(ctx, sent)
 	if used > 0 {
+		if p.alone && p.tx.changes == 0 { // it only read: there is nothing to keep together yet
+			p.tx, p.alone = nil, false
+		}
 		p.size = p.measure()
 		p.work += uint64(used)/2 + 100*uint64(len(p.stmts)+len(p.portals))
 	}
@@ -192,8 +195,9 @@ func (p *Postgres) message(ctx context.Context, kind byte, body []byte) (last bo
 		return true
 	case kind == 'Q':
 		p.skip = false
-		p.together(true) // what came before without a Sync
-		p.simple(ctx, body)
+		if p.together(true) { // what came before without a Sync
+			p.simple(ctx, body)
+		}
 		if !p.inTx {
 			clear(p.portals) // a portal lives as long as its transaction
 		}

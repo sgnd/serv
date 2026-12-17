@@ -82,6 +82,7 @@ func BenchmarkPrice(b *testing.B) {
 		"a small query":         sql("SELECT 1"),
 		"read many rows":        sql("SELECT n, n, n FROM many"),
 		"work of the database":  sql("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<400000) SELECT max(x) FROM c"),
+		"search a long text":    sql("WITH RECURSIVE s(v) AS MATERIALIZED (SELECT printf('%.*c',1000000,'x')), c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<4000) SELECT sum(instr(v,'xxxxxxxxxxxy')) FROM c,s"),
 		"words without SQL":     sql(strings.Repeat("SET a;", 8000)),
 		"savepoints":            sql("BEGIN;" + strings.Repeat("SAVEPOINT b;", 200) + strings.Repeat("SAVEPOINT a;RELEASE a;", 2000) + "ROLLBACK"),
 		"a transaction":         sql("BEGIN; INSERT INTO many VALUES (1); ROLLBACK"),

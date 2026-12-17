@@ -57,7 +57,7 @@ type SQLEngine interface {
 	Query(image []byte, now uint64, sql string, args []byte) (answer []byte, work uint64, err error)
 	// Columns tells the columns one statement answers with, without
 	// running it. reads is false for a statement that would write.
-	Columns(image []byte, now uint64, sql string) (columns []string, reads bool, err error)
+	Columns(image []byte, now uint64, sql string) (columns []string, reads bool, work uint64, err error)
 }
 
 // Runner runs the code of an app for one request. It must be deterministic:
@@ -490,7 +490,7 @@ func (m *Machine) SQLColumns(sql string, now uint64) (columns []string, reads bo
 	if m.SQL == nil {
 		return nil, false, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
 	}
-	if columns, reads, err = m.SQL.Columns(m.data[pSQL+"main"], now, sql); err != nil {
+	if columns, reads, _, err = m.SQL.Columns(m.data[pSQL+"main"], now, sql); err != nil {
 		return nil, false, fmt.Errorf("%w: %w", ErrSQL, err)
 	}
 	return columns, reads, nil
