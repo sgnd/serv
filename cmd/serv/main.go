@@ -39,7 +39,7 @@ import (
 	"github.com/sgnd/serv/internal/wasm"
 )
 
-const version = "0.18.0"
+const version = "0.19.0"
 
 const usage = `serv runs apps and their services on a blockchain.
 
@@ -239,46 +239,65 @@ func host(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	h := &node.Host{Follow: followEvery, Open: func(ctx context.Context, app string) (*node.Node, func(), error) {
 		return openHosted(ctx, client, app, *rent)
 	}}
-	srv := webServer(h)
 	fmt.Fprintf(stdout, "serv: http://<app>.localhost:%d, %d apps of %s, account %s\n", ln.Addr().(*net.TCPAddr).Port, len(apps), *list, client.Address())
-	h.Set(ctx, apps)
+	return serveList(ctx, h, ln, *list, string(text), apps)
+}
+
+// stopTime is how long requests have to end when the node stops, and then
+// the apps.
+var stopTime = 5 * time.Second
+
+// serveList serves apps, what the file list says in text, on ln until ctx
+// ends, and the others it says later.
+func serveList(ctx context.Context, h *node.Host, ln net.Listener, list, text string, apps []string) error {
+	srv := webServer(h)
+	// Requests in work may still end well after ctx did: see below.
+	running, stopAll := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopAll()
+	h.Set(running, apps)
+	stopped := func() error {
+		h.Set(running, nil)
+		wait, cancel := context.WithTimeout(context.Background(), stopTime)
+		defer cancel()
+		return h.Wait(wait)
+	}
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(ln) }()
-	tick := time.NewTicker(followEvery)
+	tick := time.NewTicker(h.Follow)
 	defer tick.Stop()
 	// A list counts once it was read twice: it may be read while it is written.
-	last := string(text)
+	last := text
 	taken := last
 	for {
 		select {
 		case err := <-failed:
-			h.Set(ctx, nil)
-			return err
+			return errors.Join(err, stopped())
 		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdown, cancel := context.WithTimeout(context.Background(), stopTime)
 			defer cancel()
-			err := srv.Shutdown(shutdown)
+			if srv.Shutdown(shutdown) != nil { // somebody is slow: they had their time
+				_ = srv.Close()
+			}
 			<-failed // http.ErrServerClosed
-			h.Set(ctx, nil)
-			return err
+			return stopped()
 		case <-tick.C:
 		}
-		text, err := os.ReadFile(*list)
+		now, err := os.ReadFile(list)
 		if err != nil {
 			slog.Error("the list of apps cannot be read; what runs goes on", "err", err)
 			continue
 		}
-		again := string(text) == last
-		last = string(text)
+		again := string(now) == last
+		last = string(now)
 		if !again || last == taken {
 			continue
 		}
 		taken = last
-		if apps, err = node.ReadApps(last); err != nil {
-			slog.Error("the list of apps is wrong; what runs goes on", "file", *list, "err", err)
-			continue
+		if apps, err := node.ReadApps(last); err != nil {
+			slog.Error("the list of apps is wrong; what runs goes on", "file", list, "err", err)
+		} else {
+			h.Set(running, apps)
 		}
-		h.Set(ctx, apps)
 	}
 }
 

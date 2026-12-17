@@ -5,7 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -311,5 +315,65 @@ func TestOnAChain(t *testing.T) {
 	// The reader is not a writer of the app: the chain must refuse it.
 	if _, err := b.Write(ctx, state.EncodeKVSet("name", []byte("intruder"))); err == nil {
 		t.Fatal("an account that is not a writer appended to the log")
+	}
+}
+
+// Two reads of one app at the same time: the one that ends last was behind.
+func TestTheReadCursorOnlyGoesForward(t *testing.T) {
+	c := &Client{contract: chain.Address{1}, cursors: map[chain.AppID]cursor{}}
+	app := chain.AppID{1}
+	var from []string
+	entries := func(seqs ...uint64) (logs []rpcLog) {
+		for _, seq := range seqs {
+			logs = append(logs, logFor(c, app, seq, seq+100))
+		}
+		return logs
+	}
+	var during func()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Params []struct{ FromBlock string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		from = append(from, req.Params[0].FromBlock)
+		logs := entries(0)
+		if next := during; next != nil {
+			during = nil
+			next()
+		} else if len(from) == 2 {
+			logs = entries(0, 1, 2)
+		} else {
+			logs = nil
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": logs})
+	}))
+	defer srv.Close()
+	c.url, c.http = srv.URL, srv.Client()
+	during = func() {
+		if e, err := c.Read(t.Context(), app, 0, 10); err != nil || len(e) != 3 {
+			t.Error(e, err)
+		}
+	}
+	if e, err := c.Read(t.Context(), app, 0, 10); err != nil || len(e) != 1 {
+		t.Fatal(e, err)
+	}
+	if _, err := c.Read(t.Context(), app, 3, 10); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"0x0", "0x0", "0x66"}; !slices.Equal(from, want) {
+		t.Errorf("asked from blocks %q, want %q", from, want)
+	}
+}
+
+// logFor is the log of an entry without data, as a chain tells it.
+func logFor(c *Client, app chain.AppID, seq, block uint64) rpcLog {
+	return rpcLog{
+		Address: c.contract.String(),
+		Topics: []string{"0x" + hex.EncodeToString(topicAppend), "0x" + hex.EncodeToString(app[:]),
+			"0x" + hex.EncodeToString(word(seq)), "0x" + hex.EncodeToString(word(1))},
+		Data:        "0x" + hex.EncodeToString(slices.Concat(word(1), word(0x40), word(0))),
+		BlockNumber: "0x" + strconv.FormatUint(block, 16),
 	}
 }

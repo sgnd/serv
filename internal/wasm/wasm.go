@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -23,6 +24,11 @@ const (
 	maxResponse = 4 << 20 // bytes an app may answer with
 	notFound    = -1      // kv_get: no such key
 )
+
+// queryTime is how long an app may take for a question. Only this node
+// answers it, so a clock may end it. What changes the state has no such
+// limit: every node has to come to the same end.
+var queryTime = 10 * time.Second
 
 // Runtime is a state.Runner. It is safe for concurrent use.
 type Runtime struct {
@@ -43,7 +49,7 @@ type call struct {
 type callKey struct{}
 
 func New(ctx context.Context) (*Runtime, error) {
-	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithMemoryLimitPages(memoryPages))
+	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithMemoryLimitPages(memoryPages).WithCloseOnContextDone(true))
 	r := &Runtime{rt: rt, compiled: make(map[[32]byte]wazero.CompiledModule)}
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
 		return nil, errors.Join(fmt.Errorf("setting up WASI: %w", err), rt.Close(ctx))
@@ -75,6 +81,11 @@ func (r *Runtime) Run(codeHash [32]byte, code []byte, req state.Request, store s
 	}
 	c := &call{req: req, store: store}
 	ctx := context.WithValue(context.Background(), callKey{}, c)
+	if req.Query {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, queryTime)
+		defer cancel()
+	}
 	// No name: instances of one module may run side by side. _initialize is
 	// the start function of a WASI reactor; a module without one is fine.
 	mod, err := r.rt.InstantiateModule(ctx, compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions("_initialize"))

@@ -180,7 +180,7 @@ func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit i
 	cur := c.cursors[app]
 	c.mu.Unlock()
 	fromBlock := uint64(0)
-	if cur.next == from {
+	if cur.next <= from {
 		fromBlock = cur.block
 	}
 	seqs := make([]string, limit)
@@ -221,7 +221,9 @@ func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit i
 	if n > 0 {
 		last := entries[n-1].Seq
 		c.mu.Lock()
-		c.cursors[app] = cursor{next: last + 1, block: blocks[last]}
+		if last >= c.cursors[app].next { // else another read got further in the meantime
+			c.cursors[app] = cursor{next: last + 1, block: blocks[last]}
+		}
 		c.mu.Unlock()
 	}
 	return entries, nil

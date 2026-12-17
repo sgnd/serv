@@ -86,6 +86,7 @@ func TestHostRunsWhatItIsTold(t *testing.T) {
 	until(t, "b follows its log", func() bool { _, body := askHost(h, "b.x", "/_serv/kv/who"); return body == "b2" })
 
 	h.Set(ctx, []string{"b", "c"})
+	gone(t, h)
 	if count("a") != 0 || count("late") != 0 {
 		t.Error("a copy that was stopped is not freed")
 	}
@@ -97,6 +98,7 @@ func TestHostRunsWhatItIsTold(t *testing.T) {
 		t.Error("b was started again")
 	}
 	h.Set(ctx, nil)
+	gone(t, h)
 	if n := count("b") + count("c") + len(h.Apps()); n != 0 {
 		t.Errorf("%d copies are left", n)
 	}
@@ -118,8 +120,20 @@ func TestHostLetsRequestsFinish(t *testing.T) {
 	answer, stopped := make(chan string), make(chan struct{})
 	go func() { _, body := askHost(h, "a", "/"); answer <- body }()
 	<-app.busy
-	go func() { h.Set(t.Context(), nil); close(stopped) }()
-	until(t, "a is not asked for any more", func() bool { h.mu.Lock(); defer h.mu.Unlock(); return len(h.copies) == 0 })
+	h.Set(t.Context(), nil)
+	go func() { gone(t, h); close(stopped) }()
+	if code, _ := askHost(h, "a", "/"); code != http.StatusNotFound {
+		t.Errorf("an app that stops: %d", code)
+	}
+	h.Set(t.Context(), []string{"a"}) // it comes back only when the old copy is gone
+	soon, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := h.Wait(soon); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "app a") {
+		t.Errorf("waiting for a copy that stays: %v", err)
+	}
+	if h.Apps()["a"] {
+		t.Error("two copies of an app at the same time")
+	}
 	if freed.Load() {
 		t.Error("freed while a request is in work")
 	}
@@ -131,6 +145,7 @@ func TestHostLetsRequestsFinish(t *testing.T) {
 	if !freed.Load() {
 		t.Error("not freed")
 	}
+	until(t, "a is back", func() bool { return h.Apps()["a"] })
 }
 
 type asked struct{ busy, finish chan struct{} }
@@ -150,5 +165,90 @@ func TestReadApps(t *testing.T) {
 		if _, err := ReadApps("ok\n" + bad); err == nil || !strings.Contains(err.Error(), "line 2") {
 			t.Errorf("%q: %v", bad, err)
 		}
+	}
+}
+
+// gone waits for the copies that were stopped.
+func gone(t *testing.T, h *Host) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := h.Wait(ctx); err != nil {
+		t.Error(err)
+	}
+}
+
+func hostOf(open func(name string) *Node) *Host {
+	return &Host{Follow: time.Hour, Open: func(_ context.Context, name string) (*Node, func(), error) {
+		return open(name), func() {}, nil
+	}}
+}
+
+// A write that waits for the chain ends when its app is stopped.
+func TestHostStopsWhileTheChainDoesNotAnswer(t *testing.T) {
+	c := &silent{Chain: &chain.Mem{}}
+	h := hostOf(func(string) *Node { return New(c, chain.AppID{1}, chain.Address{1}, nil) })
+	h.Set(t.Context(), []string{"a"})
+	until(t, "a serves", func() bool { return h.Apps()["a"] })
+	gate := make(chan struct{})
+	defer close(gate)
+	c.set(gate)
+	code := make(chan int)
+	go func() {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPut, "/_serv/kv/x", strings.NewReader("1"))
+		r.Host = "a"
+		h.ServeHTTP(w, r)
+		code <- w.Code
+	}()
+	time.Sleep(50 * time.Millisecond) // until it stands before the chain; sooner only makes the test easier
+	h.Set(t.Context(), nil)
+	gone(t, h)
+	if got := <-code; got < 500 && got != http.StatusNotFound {
+		t.Errorf("a write that was not kept: %d", got)
+	}
+}
+
+// Apps whose questions do not end leave turns for an app that has none.
+func TestAppsLeaveTurnsToOthers(t *testing.T) {
+	app := asked{make(chan struct{}, 1000), make(chan struct{})}
+	h := hostOf(func(name string) *Node {
+		var r state.Runner = app
+		if name == "good" {
+			r = slow{}
+		}
+		n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{1}, r)
+		if _, err := n.Deploy(t.Context(), []byte("code")); err != nil {
+			t.Error(err)
+		}
+		return n
+	})
+	h.Set(t.Context(), []string{"good", "bad0", "bad1", "bad2"})
+	until(t, "all serve", func() bool {
+		s := h.Apps()
+		return s["good"] && s["bad0"] && s["bad1"] && s["bad2"]
+	})
+	var wg sync.WaitGroup
+	for i := range 3 {
+		for range perApp {
+			wg.Go(func() { askHost(h, fmt.Sprint("bad", i), "/") })
+		}
+	}
+	half := cap(h.slots) / 2
+	most := min(3*perApp, 3+half)
+	until(t, "the bad apps have all they can get", func() bool { return len(h.slots) == most })
+	time.Sleep(50 * time.Millisecond)
+	if n := len(h.slots); n != most {
+		t.Errorf("%d questions of three apps are worked on, want %d", n, most)
+	}
+	within(t, "a question to an app that has none", func() {
+		if code, _ := askHost(h, "good", "/"); code != http.StatusOK {
+			t.Errorf("answered %d", code)
+		}
+	})
+	close(app.finish)
+	wg.Wait()
+	if len(h.slots)+len(h.shared) != 0 {
+		t.Error("turns are not given back")
 	}
 }

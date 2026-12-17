@@ -45,7 +45,10 @@ type Node struct {
 	paidUntil uint64     // what rent answered last
 	writers   map[*writer]bool
 
-	slots []chan struct{} // see Ask
+	// See Ask: the questions in work, and whether one of them is the first.
+	slots, first chan struct{}
+	// In a Host: what its apps have together. nil: the node is alone.
+	shared, host chan struct{}
 }
 
 // moment is the app after some entry.
@@ -59,6 +62,7 @@ type moment struct {
 // writer is a Write that waits for what its entry gives back.
 type writer struct {
 	since   uint64 // its entry has this seq or a later one
+	known   bool   // since is its entry: the others are of no use
 	results map[uint64]applied
 }
 
@@ -113,7 +117,8 @@ func New(c chain.Chain, app chain.AppID, sender chain.Address, runner state.Runn
 		chain: c, app: app, sender: sender,
 		machine: state.Machine{Runner: runner, SQL: sqldb.Engine{}},
 		writers: map[*writer]bool{},
-		slots:   []chan struct{}{make(chan struct{}, perApp)},
+		slots:   make(chan struct{}, perApp),
+		first:   make(chan struct{}, 1),
 	}
 	n.now.Store(&moment{machine: n.machine.Picture()})
 	return n
@@ -148,7 +153,7 @@ type File struct {
 // second run with the same files writes nothing. It returns how many
 // entries it wrote.
 func (n *Node) DeploySite(ctx context.Context, files map[string]File) (int, error) {
-	if err := n.syncLog(ctx); err != nil {
+	if err := n.syncLog(ctx, nil); err != nil {
 		return 0, err
 	}
 	written := 0
@@ -221,13 +226,14 @@ func (n *Node) Status() Status {
 
 // Sync applies every entry the chain holds that the node has not applied yet.
 func (n *Node) Sync(ctx context.Context) error {
-	return errors.Join(n.syncLog(ctx), n.readRent(ctx))
+	return errors.Join(n.syncLog(ctx, nil), n.readRent(ctx))
 }
 
-// syncLog applies the entries of the chain up to its end. Several callers
-// may read the same entries at the same time; each is applied once.
-func (n *Node) syncLog(ctx context.Context) error {
-	for {
+// syncLog applies the entries of the chain up to its end, or until enough:
+// while others go on writing the end may never come. Several callers may
+// read the same entries at the same time; each is applied once.
+func (n *Node) syncLog(ctx context.Context, enough func() bool) error {
+	for enough == nil || !enough() {
 		entries, err := n.chain.Read(ctx, n.app, n.now.Load().next, readBatch)
 		if err != nil {
 			return fmt.Errorf("reading the log: %w", err)
@@ -281,7 +287,7 @@ func (n *Node) told(seq uint64, a applied) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for w := range n.writers {
-		if seq >= w.since {
+		if seq == w.since || seq > w.since && !w.known {
 			w.results[seq] = a
 		}
 	}
@@ -325,10 +331,18 @@ func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
 	if err != nil {
 		return state.Result{}, fmt.Errorf("appending to the log: %w", err)
 	}
-	syncErr := n.syncLog(ctx)
 	n.mu.Lock()
-	a, ok := w.results[e.Seq]
+	w.since, w.known = e.Seq, true
+	maps.DeleteFunc(w.results, func(seq uint64, _ applied) bool { return seq != e.Seq })
 	n.mu.Unlock()
+	result := func() (applied, bool) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		a, ok := w.results[e.Seq]
+		return a, ok
+	}
+	syncErr := n.syncLog(ctx, func() bool { _, ok := result(); return ok })
+	a, ok := result()
 	switch {
 	case ok && !errors.Is(syncErr, ErrDiverged): // also when the chain went away after it: the entry counts
 		return a.res, a.err
@@ -347,9 +361,20 @@ func (n *Node) View(read func(m *state.Machine)) { read(n.now.Load().machine) }
 
 // Ask is View for a question that takes work and memory: only so many are
 // worked on at the same time, and the others wait for their turn or for the
-// end of ctx.
+// end of ctx. In a Host an app that has no question in work gets its turn
+// before those that have some: half of the turns are for such apps only.
 func (n *Node) Ask(ctx context.Context, read func(m *state.Machine)) error {
-	for _, s := range n.slots {
+	turns := []chan struct{}{n.slots, n.shared, n.host}
+	select {
+	case n.first <- struct{}{}:
+		defer func() { <-n.first }()
+		turns[1] = nil
+	default:
+	}
+	for _, s := range turns {
+		if s == nil {
+			continue
+		}
 		select {
 		case s <- struct{}{}:
 			defer func() { <-s }()

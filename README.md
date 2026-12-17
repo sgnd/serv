@@ -4,7 +4,7 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.18.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**State: v0.19.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
 
 What runs on serv today, and what does not yet: [docs/compatibility.md](docs/compatibility.md).
 
@@ -101,7 +101,7 @@ serv host -rpc <url> -contract 0x... -apps apps.txt
 curl http://shop.localhost:7378/
 ```
 
-Add a name and that app starts; take one out and it stops. The others do not notice. While the chain does not answer, reading goes on and writing waits. `go test -v -run TestTwentyApps ./internal/cgi` measures what twenty apps take on your computer.
+Add a name and that app starts; take one out and it stops. The others go on: an app that is asked much leaves turns for those that are asked little. While the chain does not answer, reading goes on and writing waits. `go test -v -run TestTwentyApps ./internal/cgi` measures what twenty apps take on your computer.
 
 ### The services by hand
 
