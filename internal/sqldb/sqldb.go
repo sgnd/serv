@@ -15,10 +15,10 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"syscall"
 
 	"github.com/ncruces/go-sqlite3"
 	sqlite3_wasm "github.com/ncruces/go-sqlite3-wasm/v6"
-	"github.com/ncruces/go-sqlite3/ext/serdes"
 )
 
 const (
@@ -32,7 +32,7 @@ const (
 
 	// heap is what SQLite may hold while it works: the database, what a
 	// transaction changes of it, and what it sorts.
-	heap = "PRAGMA hard_heap_limit=268435456"
+	heap = "PRAGMA hard_heap_limit=268435456; PRAGMA temp_store=MEMORY"
 )
 
 var errMemory = errors.New("the statement needs more memory than one request may take")
@@ -44,6 +44,10 @@ var denied = map[string]bool{
 	"date": true, "time": true, "datetime": true, "julianday": true, "unixepoch": true,
 	"strftime": true, "timediff": true,
 	"current_date": true, "current_time": true, "current_timestamp": true,
+	// Their last digits differ between processors, and mod is not counted.
+	"sin": true, "cos": true, "tan": true, "asin": true, "acos": true, "atan": true, "atan2": true,
+	"sinh": true, "cosh": true, "tanh": true, "asinh": true, "acosh": true, "atanh": true,
+	"exp": true, "ln": true, "log": true, "log10": true, "log2": true, "pow": true, "power": true, "mod": true,
 }
 
 // ErrWrites is what Query answers to a statement that would change the
@@ -64,7 +68,7 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	defer func() { work, err = done(db, recover(), err) }()
+	defer func() { work, err = done(db, recover(), work, err) }()
 	values, err := decodeArgs(args)
 	if err != nil {
 		return nil, nil, 0, err
@@ -117,14 +121,16 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	newImage, err = serdes.Serialize(db, "main")
+	work = used(db)
+	allow(db, -1) // saving is no work of the statement
+	newImage, err = save(db)
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("saving the database: %w", err)
 	}
 	if len(newImage) > MaxImage {
 		return nil, nil, 0, fmt.Errorf("database of %d bytes is above the limit of %d", len(newImage), MaxImage)
 	}
-	return newImage, answer, 0, nil
+	return newImage, answer, work, nil
 }
 
 // Query runs one statement that only reads and returns
@@ -134,7 +140,7 @@ func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer [
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { work, err = done(db, recover(), err) }()
+	defer func() { work, err = done(db, recover(), work, err) }()
 	values, err := decodeArgs(args)
 	if err != nil {
 		return nil, 0, err
@@ -183,6 +189,7 @@ func collect(stmt *sqlite3.Stmt) ([][]any, error) {
 	size := 0
 	for stmt.Step() {
 		row := make([]any, stmt.ColumnCount())
+		size += 32 + 20*len(row) // also when there is nothing in it
 		for i := range row {
 			switch stmt.ColumnType(i) {
 			case sqlite3.INTEGER:
@@ -220,7 +227,7 @@ func (Engine) Columns(image []byte, now uint64, sql string) (columns []string, r
 	if err != nil {
 		return nil, false, 0, err
 	}
-	defer func() { work, err = done(db, recover(), err) }()
+	defer func() { work, err = done(db, recover(), work, err) }()
 	stmt, tail, err := db.Prepare(sql)
 	if err != nil {
 		return nil, false, 0, err
@@ -240,7 +247,7 @@ func (Engine) Columns(image []byte, now uint64, sql string) (columns []string, r
 // machine, the search for a way to answer, and what a function does with a
 // long text. The count is the same on every node, so a statement that runs
 // too long fails on all of them alike.
-const MaxWork = 200_000
+const MaxWork = 100_000
 
 // ErrWork is what a request that needs more than MaxWork fails with.
 var ErrWork = errors.New("the statement needs more work than one request may ask of the database")
@@ -250,19 +257,34 @@ func allow(db *sqlite3.Conn, thousands int) { db.Limit(sqlite3_wasm.OpWork, thou
 
 // done is deferred with what recover says. It closes a connection, and tells
 // the work its statements took, in thousands, and err as a caller is told it.
-func done(db *sqlite3.Conn, stopped any, err error) (uint64, error) {
+func done(db *sqlite3.Conn, stopped any, work uint64, err error) (uint64, error) {
 	if stopped != nil {
-		if stopped != sqlite3_wasm.ErrSpent {
-			panic(stopped)
+		if stopped == sqlite3_wasm.ErrSpent {
+			_ = db.Close() // it only frees the memory
+			return MaxWork, ErrWork
 		}
-		return MaxWork, errors.Join(ErrWork, db.Close())
+		if _, system := stopped.(syscall.Errno); system || fmt.Sprint(stopped) != "sqlite3: out of memory" {
+			panic(stopped) // of this computer or a mistake in here: not the same everywhere
+		}
+		err = errMemory
 	}
-	left, _, failed := db.Status(sqlite3_wasm.OpWork, false)
+	if work == 0 {
+		work = used(db)
+	}
 	allow(db, -1) // closing is no work of the statement
-	if err = errors.Join(err, failed, db.Close()); err != nil && errors.Is(err, sqlite3.NOMEM) {
+	if err = errors.Join(err, db.Close()); err != nil && errors.Is(err, sqlite3.NOMEM) {
 		err = errMemory // the text of our own
 	}
-	return uint64(MaxWork*1000-left+999) / 1000, err
+	return work, err
+}
+
+// used is the work the statements of db took so far, in thousands.
+func used(db *sqlite3.Conn) uint64 {
+	left, _, err := db.Status(sqlite3_wasm.OpWork, false)
+	if err != nil {
+		return MaxWork
+	}
+	return uint64(MaxWork*1000-left+999) / 1000
 }
 
 // open returns a connection to a copy of image with the rules of this
@@ -275,7 +297,7 @@ func open(image []byte, now uint64) (db *sqlite3.Conn, unlock func(bool), err er
 		return nil, nil, errors.Join(err, db.Close())
 	}
 	if len(image) > 0 {
-		if err := serdes.Deserialize(db, "main", image); err != nil {
+		if err := load(db, image); err != nil {
 			return fail(fmt.Errorf("opening the database: %w", err))
 		}
 	}
