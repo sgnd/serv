@@ -433,7 +433,7 @@ func (m *Machine) processCall() (ret uint64, handled bool) {
 			return me
 		}
 		for _, p := range m.processes {
-			if p.id == id {
+			if p.id == id && p.place == me.place { // another container is another world
 				return p
 			}
 		}
@@ -533,7 +533,7 @@ func (m *Machine) hashProcesses(state []byte) []byte {
 	}
 	state = m.hashFiles(state, files)
 	state = m.hashSockets(state, socks)
-	add(m.settle, m.grown, m.inputRead, m.randoms, uint64(len(m.input)))
+	add(m.settle, m.patience, m.grown, m.inputRead, m.randoms, uint64(len(m.input)))
 	for _, b := range [][]byte{m.input, m.output, m.errors} {
 		sum := sha256.Sum256(b)
 		state = append(state, sum[:]...)

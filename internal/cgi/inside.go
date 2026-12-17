@@ -42,8 +42,8 @@ const (
 	// What one statement costs a request, in steps: the work of opening
 	// the database is in its size.
 	sqlSteps     = 200_000
-	sqlWorkSteps = 500 // for every thousand of its work, see sqldb.MaxWork
-	sqlImageStep = 16  // bytes of the database for a step
+	sqlWorkSteps = 1500 // for every thousand of its work, see sqldb.MaxWork
+	sqlImageStep = 16   // bytes of the database for a step
 
 	maxInsideHead = 8 << 10
 	maxInsideBody = state.MaxValue - 64 // as the node takes from a client outside
@@ -201,7 +201,7 @@ func (c *counted) SQLQuery(sql string, args []byte) ([]byte, error) {
 	return c.SQLQueryOn(c.SQLImage(), sql, args)
 }
 
-func (c *counted) SQLColumns(sql string) ([]string, bool, error) {
+func (c *counted) SQLColumns(sql string) (columns, kinds []string, reads bool, err error) {
 	return c.SQLColumnsOn(c.SQLImage(), sql)
 }
 
@@ -225,9 +225,9 @@ func (c *counted) SQLQueryOn(image []byte, sql string, args []byte) ([]byte, err
 	return answer, err
 }
 
-func (c *counted) SQLColumnsOn(image []byte, sql string) ([]string, bool, error) {
+func (c *counted) SQLColumnsOn(image []byte, sql string) (columns, kinds []string, reads bool, err error) {
 	if err := c.spent(); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	c.sql(image)
 	defer c.ran()

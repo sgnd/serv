@@ -47,7 +47,7 @@ func (r *Runner) start(hash [32]byte, code []byte, now uint64, store state.Store
 		return
 	}
 	files := &tree{store: store, pack: r.pack, starts: true}
-	m, err := r.pack.load(files)
+	m, err := r.pack.load(files, r.pages())
 	if err != nil {
 		return
 	}
@@ -55,7 +55,6 @@ func (r *Runner) start(hash [32]byte, code []byte, now uint64, store state.Store
 		m.Service = s
 	}
 	m.SetTime(now)
-	m.Room = r.pack.room(r.pages())
 	m.RunUntil(r.pack.startLimit())
 	m.KeepFiles()
 	if m.Halt == rv.Waiting && m.FilesLost == 0 && used(m) <= m.Room {
@@ -127,12 +126,12 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 	case m.Halt == rv.Exited:
 		return nil, fmt.Errorf("the program ended with code %d instead of answering: %s", m.Exit, tail(m.LinuxErrors()))
 	case m.Halt == rv.FaultRoom:
-		return nil, fmt.Errorf("the program took more than %d KiB of memory", r.pages()*4)
+		return nil, fmt.Errorf("the program took more than %d KiB of memory", m.Room*rv.PageSize>>10)
 	case m.Halt != rv.Waiting:
 		return nil, stopped(m)
 	}
-	if used(m) > r.pages() {
-		return nil, fmt.Errorf("the program holds more than %d MiB of memory", r.pages()>>8)
+	if used(m) > m.Room {
+		return nil, fmt.Errorf("the program holds more than %d MiB of memory", m.Room*rv.PageSize>>20)
 	}
 	status, kind, extra, answer, err := parseAnswer(m.Response())
 	if err != nil {

@@ -344,7 +344,7 @@ func (m *Machine) signalCall() (ret uint64, handled bool) {
 		}
 		m.Cycles += uint64(len(m.processes))
 		if m.X[17] != 129 { // one thread
-			if to <= 0 || to > int64(len(m.threads)) || m.threads[to-1].dead {
+			if to <= 0 || to > int64(len(m.threads)) || m.threads[to-1].dead || m.owner(&m.threads[to-1]).place != p.place {
 				return failed(eSRCH), true
 			}
 			if signal != 0 {
@@ -359,7 +359,13 @@ func (m *Machine) signalCall() (ret uint64, handled bool) {
 		}
 		found := false
 		for _, o := range slices.Clone(m.processes) {
-			if to > 0 && o.id != uint64(to) || to <= 0 && to != -1 && o.group != group || to == -1 && (o == p || o.id == 1) {
+			if o.place != p.place { // of another container
+				continue
+			}
+			if to == 1 && o.main { // what a container was started with is its first process
+				to = int64(o.id)
+			}
+			if to > 0 && o.id != uint64(to) || to <= 0 && to != -1 && o.group != group || to == -1 && (o == p || o.id == 1 || o.main) {
 				continue
 			}
 			found = true

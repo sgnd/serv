@@ -18,6 +18,7 @@ func TestImagesBecomeOneApp(t *testing.T) {
 		entry{name: "opt/up", kind: tar.TypeSymlink, link: "../../../opt/run"},
 		entry{name: "srv/app/media/first", data: "1"},
 		entry{name: "srv/app/media/link", kind: tar.TypeSymlink, link: "/srv/app/x"},
+		entry{name: "srv/app/media/now", kind: tar.TypeSymlink, link: "first"},
 		entry{name: "srv/app/node_modules/dep", data: "dep"},
 		entry{name: "srv/app/old.py", data: "old"},
 		entry{name: "etc/conf", data: "old"},
@@ -35,7 +36,9 @@ func TestImagesBecomeOneApp(t *testing.T) {
 		{Name: "jobs", Archive: img, Command: []string{"work"}, Folder: "sub", After: []string{"web"}, Mounts: []Mount{
 			{Target: "srv/app/media", Volume: "media"}, {Target: "data/deep", Volume: "deep"},
 		}},
-		{Name: "bare", Archive: img, Entrypoint: []string{"/opt/run"}},
+		{Name: "bare", Names: []string{"b.local"}, Archive: img, Entrypoint: []string{"/opt/run"}, Mounts: []Mount{
+			{Target: "var", Volume: "code"}, {Target: "var/conf/x", File: []byte("x")}, {Target: "var/deep", Volume: "deep"}, {Target: "etc", Volume: "settings"},
+		}},
 	}
 	all, variables, err := together(ctx, list, []string{"db", "cache"})
 	if err != nil {
@@ -61,8 +64,13 @@ func TestImagesBecomeOneApp(t *testing.T) {
 		"jobs/var/data/seed":           "s",
 		"web/srv/app/media":            "-> /.volumes/media",
 		".volumes/media/first":         "1",
+		".volumes/media/now":           "-> /.volumes/media/first",
+		".volumes/code/data/seed":      "s",
+		".volumes/code/conf/x":         "x", // below a volume
+		".volumes/code/deep":           "-> /.volumes/deep",
+		".volumes/settings/hosts":      "127.0.0.1 localhost\n127.0.1.1 web\n127.0.1.2 jobs\n127.0.1.3 bare b.local\n127.0.0.1 db cache\n",
 		"bare/srv/app/old.py":          "old",
-		"web/etc/hosts":                "127.0.0.1 localhost\n127.0.1.1 web\n127.0.1.2 jobs\n127.0.1.3 bare\n127.0.0.1 db cache\n",
+		"web/etc/hosts":                "127.0.0.1 localhost\n127.0.1.1 web\n127.0.1.2 jobs\n127.0.1.3 bare b.local\n127.0.0.1 db cache\n",
 	} {
 		have := got[name]
 		for strings.HasPrefix(have, "= ") {
@@ -84,6 +92,24 @@ func TestImagesBecomeOneApp(t *testing.T) {
 	}
 }
 
+func TestTheKeyDoesNotGoToTheChain(t *testing.T) {
+	const key = "0xabcdef0123456789"
+	img := saved(t, about, archive(t, entry{name: "opt/run", data: string(elf)}))
+	for name, c := range map[string]Container{
+		"a variable": {Env: []string{"K=" + key[2:]}},
+		"a file":     {Mounts: []Mount{{Target: "x", File: []byte("SERV_KEY=" + key)}}},
+		"the image":  {Archive: saved(t, about, archive(t, entry{name: "opt/run", data: string(elf)}, entry{name: "app/config", data: key}))},
+	} {
+		c.Name = "a"
+		if c.Archive == nil {
+			c.Archive = img
+		}
+		if _, err := Compose(context.Background(), []Container{c}, nil, key, sqldb.Engine{}, io.Discard); err == nil || !strings.Contains(err.Error(), "the key of your account") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestImagesThatMakeNoApp(t *testing.T) {
 	img := saved(t, about, archive(t, entry{name: "opt/run", data: string(elf)}))
 	for name, list := range map[string][]Container{
@@ -94,7 +120,7 @@ func TestImagesThatMakeNoApp(t *testing.T) {
 		"it does not run":  {{Name: "a", Archive: img, Front: 80}},
 		"too many":         make([]Container, 40),
 	} {
-		if _, err := Compose(context.Background(), list, nil, sqldb.Engine{}, io.Discard); err == nil {
+		if _, err := Compose(context.Background(), list, nil, "", sqldb.Engine{}, io.Discard); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}

@@ -2,6 +2,7 @@ package image
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 // file says about it.
 type Container struct {
 	Name       string
+	Names      []string // others it has
 	Archive    []byte   // of its image
 	Entrypoint []string // nil: that of the image
 	Command    []string // nil: that of the image, unless Entrypoint is there
@@ -41,12 +43,20 @@ type Mount struct {
 }
 
 // Compose makes one package of containers. Requests from outside go to the
-// first. inside are the names of the services serv has itself. The app is
+// first. inside are the names of the services serv has itself; secret is a
+// text that must not be in the package, or empty. The app is
 // started here once: one that does not come to listen is not worth paying for.
-func Compose(ctx context.Context, containers []Container, inside []string, engine state.SQLEngine, log io.Writer) ([]byte, error) {
+func Compose(ctx context.Context, containers []Container, inside []string, secret string, engine state.SQLEngine, log io.Writer) ([]byte, error) {
 	files, variables, err := together(ctx, containers, inside)
 	if err != nil {
 		return nil, err
+	}
+	if secret = strings.TrimPrefix(secret, "0x"); secret != "" {
+		for name, n := range files {
+			if bytes.Contains(n.data, []byte(secret)) {
+				return nil, fmt.Errorf("the key of your account is in %q, and all of that goes to the chain where anyone reads it: take it out", name)
+			}
+		}
 	}
 	fmt.Fprintf(log, "serv: the files of the images go to the chain, where anyone reads them, and so do these variables with their values: %s\n", strings.Join(variables, ", "))
 	return finish(ctx, files, true, engine, log)
@@ -60,7 +70,7 @@ func together(ctx context.Context, containers []Container, inside []string) (all
 	}
 	hosts := "127.0.0.1 localhost\n"
 	for i, c := range containers {
-		hosts += fmt.Sprintf("127.0.1.%d %s\n", i+1, c.Name)
+		hosts += fmt.Sprintf("127.0.1.%d %s\n", i+1, strings.Join(append([]string{c.Name}, c.Names...), " "))
 	}
 	if len(inside) > 0 {
 		hosts += "127.0.0.1 " + strings.Join(inside, " ") + "\n"
@@ -93,11 +103,16 @@ func together(ctx context.Context, containers []Container, inside []string) (all
 			return strings.Count(a.Target, "/") - strings.Count(b.Target, "/")
 		})
 		for _, m := range mounts {
-			if err := c.mount(files, m); err != nil {
+			if err := c.mount(files, all, m); err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", c.Name, err)
 			}
 		}
-		put(files, "etc/hosts", node{kind: tar.TypeReg, data: []byte(hosts)})
+		at, file := real(files, "etc/hosts", true), node{kind: tar.TypeReg, data: []byte(hosts)}
+		if at, out := strings.CutPrefix(at, outside); out {
+			put(all, at, file)
+		} else {
+			put(files, at, file)
+		}
 		below(all, c.Name, files)
 	}
 	all[cgi.StartName] = node{kind: tar.TypeReg, data: cgi.StartFile(starts...)}
@@ -131,18 +146,34 @@ func begin(files, all map[string]node, m Mount) {
 	}
 	put(all, to, node{kind: tar.TypeDir})
 	at := real(files, m.Target, true) + "/"
+	if strings.HasPrefix(at, outside) {
+		return
+	}
 	for name, n := range files {
-		if strings.HasPrefix(name, at) && n.kind != tar.TypeSymlink { // a link would lead elsewhere from there
-			put(all, to+"/"+name[len(at):], n)
+		if !strings.HasPrefix(name, at) {
+			continue
 		}
+		if n.kind == tar.TypeSymlink {
+			leads := real(files, name, true)
+			if !strings.HasPrefix(leads, at) {
+				continue // from a volume no link leads into a container
+			}
+			n.target = "/" + to + "/" + leads[len(at):]
+		}
+		put(all, to+"/"+name[len(at):], n)
 	}
 }
 
-// mount puts m in the files of the container.
-func (c Container) mount(files map[string]node, m Mount) error {
+// mount puts m in the files of the container, or in those of the volume that
+// is at that place.
+func (c Container) mount(files, all map[string]node, m Mount) error {
 	at := real(files, m.Target, true)
 	if at == "" || at == rv.Shared || strings.HasPrefix(at, rv.Shared+"/") {
 		return fmt.Errorf("nothing can be put at %q", "/"+m.Target)
+	}
+	link := outside
+	if in, out := strings.CutPrefix(at, outside); out {
+		at, files, link = in, all, "/"
 	}
 	kept := func(name string) bool { // what the image has under a mount of its own stays
 		return slices.ContainsFunc(c.Mounts, func(o Mount) bool {
@@ -156,7 +187,7 @@ func (c Container) mount(files map[string]node, m Mount) error {
 			return fmt.Errorf("the volume %q has no good name", m.Volume)
 		}
 		maps.DeleteFunc(files, func(name string, _ node) bool { return under(name) })
-		put(files, at, node{kind: tar.TypeSymlink, target: outside + rv.Shared + "/" + m.Volume})
+		put(files, at, node{kind: tar.TypeSymlink, target: link + rv.Shared + "/" + m.Volume})
 	case m.File != nil:
 		maps.DeleteFunc(files, func(name string, _ node) bool { return under(name) })
 		put(files, at, node{kind: tar.TypeReg, data: m.File})

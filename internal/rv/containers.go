@@ -48,12 +48,13 @@ type Program struct {
 }
 
 // Start is a machine that runs these programs, each in a container. Requests
-// from outside go to the first; when that ends, all end.
-func Start(programs []Program, files Files) (*Machine, error) {
+// from outside go to the first; when that ends, all end. room is the most
+// pages of memory they may take together; 0 is no limit.
+func Start(programs []Program, files Files, room int) (*Machine, error) {
 	if len(programs) == 0 || len(programs) > MaxContainers {
 		return nil, fmt.Errorf("a machine runs 1 to %d programs, not %d", MaxContainers, len(programs))
 	}
-	m := &Machine{Linux: true, Files: files}
+	m := &Machine{Linux: true, Files: files, Room: room}
 	for i, p := range programs {
 		if i == 0 {
 			me := m.self()
@@ -65,6 +66,9 @@ func Start(programs []Program, files Files) (*Machine, error) {
 			m.Folder = p.Folder
 		} else if err := m.add(p); err != nil {
 			return nil, err
+		}
+		if room > 0 && m.Pages() > room { // before the next one is read
+			return nil, fmt.Errorf("the programs alone take more than %d MiB of memory", room*PageSize>>20)
 		}
 		if len(programs) > 1 {
 			c := m.processes[i]
@@ -103,9 +107,42 @@ func (m *Machine) add(p Program) error {
 	return nil
 }
 
+// State is how a container of a machine is at this moment.
+type State struct {
+	Listens bool
+	Held    bool // it waits for another to end well
+	Ended   bool
+	Code    int // when it ended
+}
+
+// Containers is how each container is, in the order of Start; of a machine
+// with one program it is nil.
+func (m *Machine) Containers() []State {
+	_, socks := m.walk()
+	mains := slices.DeleteFunc(slices.Clone(m.processes), func(p *process) bool { return !p.main || p.ended })
+	all := make([]State, len(mains)+len(m.exits))
+	for _, e := range m.exits {
+		all[e.place-1] = State{Ended: true, Code: int(e.status >> 8 & 0xff)}
+		if signal := e.status & 0x7f; signal != 0 {
+			all[e.place-1].Code = 128 + int(signal)
+		}
+	}
+	for _, p := range mains {
+		all[p.place-1] = State{
+			Listens: slices.ContainsFunc(socks, func(s *socket) bool { return s.kind == sockListening && s.place == p.place }),
+			Held:    len(p.after) > 0,
+		}
+	}
+	return all
+}
+
+// exit is how the container at a place ended, as wait tells it.
+type exit struct{ place, status uint64 }
+
 // contained is the end of the program a container was started with: what
 // else runs in it ends, and those start that waited for it to end well.
 func (m *Machine) contained(p *process) {
+	m.exits = append(slices.Clone(m.exits), exit{p.place, p.status})
 	for _, o := range slices.Clone(m.processes) {
 		if o != p && !o.ended && o.place == p.place {
 			m.end(o, 9)

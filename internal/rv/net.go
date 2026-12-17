@@ -30,6 +30,10 @@ import (
 // with nothing to do. It is not an end: Deliver starts it again.
 const Waiting = 7
 
+// patience is how long, on the clock of the machine, a client waits for a
+// program that sleeps before it ends its side of the connection.
+const patience = 60e9
+
 const (
 	pipeSize   = 64 << 10
 	pipePiece  = 4 << 10 // what is written in one piece: never mixed with what others write
@@ -108,6 +112,7 @@ type socket struct {
 	pos     uint64    // bytes of it the program has read
 	out     []byte    // the answer so far
 	watched bool      // by a poller, now or before
+	shut    bool      // the program writes no more to it
 	noMore  bool      // the program was told that nothing follows the request
 	waits   bool      // a call that finds nothing waits for it, as sockets do unless told not to
 	port    uint64    // its own, 0 when it has none yet
@@ -163,6 +168,7 @@ func (m *Machine) Deliver(request []byte, wall uint64) bool {
 		}
 	}
 	m.SetTime(wall)
+	m.patience = m.now() + patience
 	m.wakeAll()
 	m.Halt = Running
 	m.schedule()
@@ -195,9 +201,9 @@ func (m *Machine) KeepFiles() { m.flushAll() }
 // rest reports what a machine with nothing to run does about its sockets:
 // wait for a request (true, and the machine halts), tell the program that
 // its request has ended (true, a thread may run now), or nothing (false).
-// An alarm is set when a thread will wake up by itself: a machine that was
-// told its front waits for it until somebody listens there.
-func (m *Machine) rest(alarm bool) bool {
+// An alarm is set when a thread will wake up by itself, at that time: a
+// machine that was told its front waits for it until somebody listens there.
+func (m *Machine) rest(alarm bool, at uint64) bool {
 	open := (*socket)(nil)
 	_, socks := m.walk()
 	front := m.front(m.listeners(socks))
@@ -214,10 +220,11 @@ func (m *Machine) rest(alarm bool) bool {
 	case listening && open == nil && m.arriving == nil && !(alarm && m.settling(socks)):
 		m.Halt, m.settle = Waiting, 0
 		return true
-	case open != nil && !open.noMore:
+	case open != nil && !open.noMore && !(alarm && at < m.patience):
 		// The program sleeps with a connection open: it waits for more of
 		// a request that has no more. It is told so, as a client does that
-		// has sent everything.
+		// has sent everything. Not at once when it will wake up by itself:
+		// to some servers a client that ends has gone away.
 		open.noMore = true
 		m.happened(open)
 		return true
@@ -393,9 +400,18 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 	case 205: // getpeername
 		m.address(a1, a2, s.peer, s.from)
 	case 210: // shutdown(socket, how)
-		if (a1 == 1 || a1 == 2) && s.kind == sockPair && s.other != nil {
-			s.other.noMore = true // it reads what is there, and then the end
-			m.happened(s.other)
+		if a1 == 0 || a1 == 2 {
+			if s.kind == sockPair || s.kind == sockConnection || s.kind == sockDialed { // who reads it gets what is there, and then the end
+				s.noMore = true
+				m.happened(s)
+			}
+		}
+		if (a1 == 1 || a1 == 2) && s.kind == sockPair {
+			s.shut = true
+			if s.other != nil {
+				s.other.noMore = true
+				m.happened(s.other)
+			}
 		}
 	case 208: // setsockopt(socket, level, name, value, length)
 		if v, ok := m.read(m.X[13], 4); a1 == 1 && a2 == reusePort && ok {
@@ -861,7 +877,7 @@ func (m *Machine) pipeCall(s *socket, reads bool) uint64 {
 		return n
 	case (s.kind == sockPipeEnd || s.kind == sockPair) && !reads:
 		r := s.other
-		if r == nil {
+		if r == nil || s.shut {
 			if t := &m.threads[m.current]; t.moved > 0 {
 				n, t.moved = t.moved, 0
 				return n
@@ -904,7 +920,7 @@ func (m *Machine) hashSockets(state []byte, socks []*socket) []byte {
 	}
 	state = binary.BigEndian.AppendUint64(state, uint64(len(socks)))
 	for _, s := range socks {
-		for _, v := range []uint64{s.kind, s.news, s.pos, b2u(s.noMore), b2u(s.waits), b2u(s.watched), s.port, s.peer, s.place, s.from, b2u(s.shares), place(s.other), uint64(len(s.watch)), uint64(len(s.queue))} {
+		for _, v := range []uint64{s.kind, s.news, s.pos, b2u(s.noMore), b2u(s.shut), b2u(s.waits), b2u(s.watched), s.port, s.peer, s.place, s.from, b2u(s.shares), place(s.other), uint64(len(s.watch)), uint64(len(s.queue))} {
 			state = binary.BigEndian.AppendUint64(state, v)
 		}
 		for _, c := range s.queue {

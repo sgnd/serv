@@ -12,15 +12,27 @@ import (
 // What a connection remembers is part of the machine of an app when the
 // client is the app's own program: it is copied and hashed with it.
 
-// Clone is a connection that goes on from here on its own. Statements,
-// arguments and rows are never changed once they are there.
+// Clone is a connection that goes on from here on its own. Arguments and
+// rows are never changed once they are there.
 func (p *Postgres) Clone() *Postgres {
 	c := *p
-	c.stmts = maps.Clone(p.stmts)
+	copies := map[*pgStatement]*pgStatement{}
+	statement := func(st *pgStatement) *pgStatement {
+		if copies[st] == nil {
+			copied := *st
+			copies[st] = &copied
+		}
+		return copies[st]
+	}
+	c.stmts = make(map[string]*pgStatement, len(p.stmts))
+	for name, st := range p.stmts {
+		c.stmts[name] = statement(st)
+	}
 	c.portals = make(map[string]*pgPortal, len(p.portals))
 	c.waiting = nil
 	for name, po := range p.portals {
 		copied := *po
+		copied.stmt = statement(po.stmt)
 		c.portals[name] = &copied
 		if po == p.waiting {
 			c.waiting = &copied
@@ -28,6 +40,7 @@ func (p *Postgres) Clone() *Postgres {
 	}
 	if p.waiting != nil && c.waiting == nil { // its name was given to another since
 		copied := *p.waiting
+		copied.stmt = statement(copied.stmt)
 		c.waiting = &copied
 	}
 	if p.tx != nil {
@@ -45,7 +58,7 @@ func (p *Postgres) measure() uint64 {
 	const each = 128
 	n := uint64(each)
 	for name, st := range p.stmts {
-		n += each + uint64(len(name)+len(st.sql)+4*len(st.types))
+		n += each + uint64(len(name)+len(st.sql)+4*(len(st.types)+len(st.kept)+len(st.told)))
 	}
 	for name, po := range p.portals {
 		n += each + uint64(len(name)+len(po.stmt.sql)+2*len(po.formats)) + po.res.size
@@ -105,9 +118,13 @@ func (p *Postgres) Hash() [32]byte {
 	}
 	statement := func(st *pgStatement) {
 		text(st.sql)
-		num(st.params, len(st.types))
-		for _, t := range st.types {
-			num(int(t))
+		flag(st.guessed)
+		num(st.params)
+		for _, kinds := range [][]uint32{st.types, st.kept, st.told} {
+			num(len(kinds))
+			for _, t := range kinds {
+				num(int(t))
+			}
 		}
 	}
 	result := func(r pgResult) {

@@ -237,7 +237,7 @@ func finish(ctx context.Context, files map[string]node, trial bool, engine state
 	}
 	fmt.Fprintf(log, "serv: %s; %d modules compiled\n", end, len(compiled))
 	if len(compiled) == 0 {
-		return code, nil
+		return code, fits(code, trial, engine)
 	}
 	for name, data := range compiled {
 		put(files, name, node{kind: tar.TypeReg, data: data})
@@ -245,7 +245,18 @@ func finish(ctx context.Context, files map[string]node, trial bool, engine state
 	if code, err = write(files); err != nil {
 		return nil, err
 	}
-	return code, cgi.Check(code)
+	if err := cgi.Check(code); err != nil {
+		return nil, err
+	}
+	return code, fits(code, trial, engine)
+}
+
+// fits starts the finished package as a node does, with a node's limits.
+func fits(code []byte, trial bool, engine state.SQLEngine) error {
+	if trial && !cgi.Starts(code, engine) {
+		return fmt.Errorf("%w within the steps a node gives it to start (%d million for a container, at most four times that)", errSilent, cgi.StartLimit/1_000_000)
+	}
+	return nil
 }
 
 // parts finds the configuration and the layers of the image for our
@@ -340,6 +351,9 @@ func real(files map[string]node, name string, last bool) string {
 				continue
 			}
 			to := n.target
+			if strings.HasPrefix(to, outside) { // a volume
+				return to + name[end:]
+			}
 			if !strings.HasPrefix(to, "/") {
 				to = path.Dir("/"+name[:end]) + "/" + to
 			}

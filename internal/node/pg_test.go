@@ -153,12 +153,12 @@ func TestPostgresSimpleQueries(t *testing.T) {
 	for _, c := range []struct{ sql, want string }{
 		{"CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, stars INTEGER, score REAL)", "C(CREATE TABLE) Z(I)"},
 		{"INSERT INTO notes (body, stars, score) VALUES ('first', 5, 1.5), ('se;cond', NULL, 2)", "C(INSERT 0 2) Z(I)"},
-		{"SELECT * FROM notes ORDER BY id", "T(id:20,body:25,stars:20,score:701) D(1,first,5,1.5) D(2,se;cond,NULL,2) C(SELECT 2) Z(I)"},
+		{"SELECT * FROM notes ORDER BY id", "T(id:23,body:25,stars:23,score:701) D(1,first,5,1.5) D(2,se;cond,NULL,2) C(SELECT 2) Z(I)"},
 		{"UPDATE notes SET stars = 4 WHERE id = 1; -- a comment; with a semicolon\nDELETE FROM notes WHERE id = 9;", "C(UPDATE 1) C(DELETE 0) Z(I)"},
 		{"", "I Z(I)"},
 		{" ; /* nothing */ ; ", "I Z(I)"},
 		{"SELECT 1 AS a; SELECT x FROM nowhere; SELECT 2", `T(a:20) D(1) C(SELECT 1) E(ERROR 42601 SQL failed: sqlite3: SQL logic error: no such table: nowhere) Z(I)`},
-		{"SELECT 'it''s', \"id\" FROM notes WHERE id = 1", "T('it''s':25,id:20) D(it's,1) C(SELECT 1) Z(I)"},
+		{"SELECT 'it''s', \"id\" FROM notes WHERE id = 1", "T('it''s':25,id:23) D(it's,1) C(SELECT 1) Z(I)"},
 		{"SELECT $1", "E(ERROR 08P01 a simple query has no parameters; $1 has no value) Z(I)"},
 		{"SELECT 'open", "E(ERROR 42601 a quote that opens with ' is not closed) Z(I)"},
 		{"SELECT body FROM notes WHERE id = 99", "T(body:25) C(SELECT 0) Z(I)"},
@@ -182,7 +182,7 @@ func TestPostgresSimpleQueries(t *testing.T) {
 	}
 	// A trigger holds statements of its own.
 	trigger := "CREATE TRIGGER count_notes AFTER INSERT ON notes BEGIN UPDATE notes SET stars = 9 WHERE id = new.id; END; INSERT INTO notes (body) VALUES ('third'); SELECT stars FROM notes WHERE body = 'third'"
-	if got, want := p.query(trigger), "C(CREATE TRIGGER) C(INSERT 0 1) T(stars:20) D(9) C(SELECT 1) Z(I)"; got != want {
+	if got, want := p.query(trigger), "C(CREATE TRIGGER) C(INSERT 0 1) T(stars:23) D(9) C(SELECT 1) Z(I)"; got != want {
 		t.Errorf("a trigger:\n got %s\nwant %s", got, want)
 	}
 	p.send('X')
@@ -224,7 +224,7 @@ func TestPostgresExtendedProtocol(t *testing.T) {
 	p.send('E', z("rows"), u32(2))
 	p.send('S')
 	// Two rows match and two are asked for: all are sent, nothing waits.
-	if got, want := p.until('Z'), "1 t(0,0,0) T(name:25,n:25) 2 T(name:25,n:20) D(ana,7) D(007,12) C(SELECT 2) C(SELECT 2) Z(I)"; got != want {
+	if got, want := p.until('Z'), "1 t(23,0,20) T(name:25,n:23) 2 T(name:25,n:23) D(ana,7) D(007,12) C(SELECT 2) C(SELECT 2) Z(I)"; got != want {
 		t.Errorf("a query:\n got %s\nwant %s", got, want)
 	}
 	p.send('B', z("one"), z("sel"), u16(0), u16(3), val("0"), val(""), val("10"), u16(0))
@@ -480,7 +480,7 @@ func TestPostgresReturningAndBinary(t *testing.T) {
 	n, addr := pgServer(t)
 	p := pgDial(t, addr)
 	p.query("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, f REAL)")
-	if got, want := p.query("INSERT INTO t (name) VALUES ('a'), ('b') RETURNING id, name"), "T(id:20,name:25) D(1,a) D(2,b) C(INSERT 0 2) Z(I)"; got != want {
+	if got, want := p.query("INSERT INTO t (name) VALUES ('a'), ('b') RETURNING id, name"), "T(id:23,name:25) D(1,a) D(2,b) C(INSERT 0 2) Z(I)"; got != want {
 		t.Errorf("a simple query:\n got %s\nwant %s", got, want)
 	}
 	bind := func(form int) {
@@ -492,13 +492,13 @@ func TestPostgresReturningAndBinary(t *testing.T) {
 	bind(0)
 	p.send('E', z(""), u32(0))
 	p.send('S')
-	if got, want := p.until('Z'), "1 2 T(id:20,f:701,name:25) D(3,1.5,c) C(INSERT 0 1) Z(I)"; got != want {
+	if got, want := p.until('Z'), "1 2 T(id:23,f:701,name:25) D(3,1.5,c) C(INSERT 0 1) Z(I)"; got != want {
 		t.Errorf("in text:\n got %s\nwant %s", got, want)
 	}
 	bind(1)
 	p.send('E', z(""), u32(0))
 	p.send('S')
-	if got, want := p.until('Z'), "1 2 T(id:20,f:701,name:25) D(\x00\x00\x00\x00\x00\x00\x00\x04,\x3f\xf8\x00\x00\x00\x00\x00\x00,c) C(INSERT 0 1) Z(I)"; got != want {
+	if got, want := p.until('Z'), "1 2 T(id:23,f:701,name:25) D(\x00\x00\x00\x04,\x3f\xf8\x00\x00\x00\x00\x00\x00,c) C(INSERT 0 1) Z(I)"; got != want {
 		t.Errorf("in binary:\n got %q\nwant %q", got, want)
 	}
 	if got := n.Status().Applied - before; got != 2 {
@@ -507,7 +507,7 @@ func TestPostgresReturningAndBinary(t *testing.T) {
 	// Described and not executed: the columns are told, nothing is written.
 	bind(1)
 	p.send('S')
-	if got, want := p.until('Z'), "1 2 T(id:25,f:25,name:25) Z(I)"; got != want || n.Status().Applied-before != 2 {
+	if got, want := p.until('Z'), "1 2 T(id:23,f:701,name:25) Z(I)"; got != want || n.Status().Applied-before != 2 {
 		t.Errorf("only described:\n got %s\nwant %s", got, want)
 	}
 	// A write that fails is one error, and no columns before it.
@@ -561,7 +561,7 @@ func TestPostgresDeallocateAndFloats(t *testing.T) {
 	p.send('D', []byte{'P'}, z(""))
 	p.send('E', z("nope"), u32(0))
 	p.send('S')
-	if got, want := p.until('Z'), `1 2 T(id:25) E(ERROR 34000 portal "nope" does not exist) Z(I)`; got != want {
+	if got, want := p.until('Z'), `1 2 T(id:23) E(ERROR 34000 portal "nope" does not exist) Z(I)`; got != want {
 		t.Errorf("got %s\nwant %s", got, want)
 	}
 }

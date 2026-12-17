@@ -174,7 +174,7 @@ func TestAnAppUsesTheSQLService(t *testing.T) {
 			t.Fatalf("writing %q: %q, %v", note, out.Value, err)
 		}
 	}
-	const want = `{"columns":["id","body"],"rows":[[1,"first"],[2,"it's the second"]]}`
+	const want = `{"columns":["id","body"],"rows":[[1,"first"],[2,"it's the second"]],"types":["INTEGER","TEXT"]}`
 	if got := query(t, n, "GET /notes"); got != want {
 		t.Errorf("the notes: %s", got)
 	}

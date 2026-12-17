@@ -19,7 +19,7 @@ func TestSplitSQL(t *testing.T) {
 		{"-- only a comment;\n/* and; another */", nil, 0},
 		{"x -- tail; \n ; y /* ; */ z", []string{"x -- tail;", "y /* ; */ z"}, 0},
 		{"SELECT $1, $12, '$3', \"$4\", a$5, $2", []string{"SELECT ?1, ?12, '$3', \"$4\", a$5, ?2"}, 12},
-		{"SELECT $1::text", []string{"SELECT ?1::text"}, 1},
+		{"SELECT $1::text", []string{"SELECT CAST(?1 AS TEXT)"}, 1},
 		{"SELECT 'é', $1", []string{"SELECT 'é', ?1"}, 1},
 		// A trigger ends at "; END ;" as SQLite reads it, whatever else ends in "end".
 		{"/* c */ CREATE /* c */ TRIGGER t AFTER INSERT ON x BEGIN SELECT a FROM legend; SELECT CASE WHEN 1 THEN 2 ELSE 3 END; SELECT 'END;'; end ; y",
@@ -105,7 +105,7 @@ func TestPgBinary(t *testing.T) {
 			t.Errorf("kind %d, %q: %q, %v; want %q", c.kind, c.value, got, err, c.want)
 		}
 	}
-	for _, kind := range []uint32{oidInt4, oidBool, oidTimestamp, 17} {
+	for _, kind := range []uint32{oidInt4, oidBool, oidTimestamp, 600} {
 		if got, err := pgBinary([]byte("abc"), kind, 1); err == nil {
 			t.Errorf("kind %d of three bytes was read as %q", kind, got)
 		}

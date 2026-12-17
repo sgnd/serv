@@ -57,7 +57,7 @@ type SQLEngine interface {
 	Query(image []byte, now uint64, sql string, args []byte) (answer []byte, work uint64, err error)
 	// Columns tells the columns one statement answers with, without
 	// running it. reads is false for a statement that would write.
-	Columns(image []byte, now uint64, sql string) (columns []string, reads bool, work uint64, err error)
+	Columns(image []byte, now uint64, sql string) (columns, kinds []string, reads bool, work uint64, err error)
 }
 
 // Runner runs the code of an app for one request. It must be deterministic:
@@ -484,16 +484,17 @@ func (m *Machine) Query(payload, headers []byte, now uint64) ([]byte, error) {
 	return m.call(Request{Time: now, Payload: payload, Headers: headers}, false)
 }
 
-// SQLColumns tells the columns a statement answers with and whether it only
+// SQLColumns tells the columns a statement answers with, the kinds they were
+// declared with, and whether it only
 // reads, without running it.
-func (m *Machine) SQLColumns(sql string, now uint64) (columns []string, reads bool, err error) {
+func (m *Machine) SQLColumns(sql string, now uint64) (columns, kinds []string, reads bool, err error) {
 	if m.SQL == nil {
-		return nil, false, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
+		return nil, nil, false, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
 	}
-	if columns, reads, _, err = m.SQL.Columns(m.data[pSQL+"main"], now, sql); err != nil {
-		return nil, false, fmt.Errorf("%w: %w", ErrSQL, err)
+	if columns, kinds, reads, _, err = m.SQL.Columns(m.data[pSQL+"main"], now, sql); err != nil {
+		return nil, nil, false, fmt.Errorf("%w: %w", ErrSQL, err)
 	}
-	return columns, reads, nil
+	return columns, kinds, reads, nil
 }
 
 // SQLQuery answers a SQL question as JSON. It cannot change the database.

@@ -37,6 +37,7 @@ const (
 	pgCancel       = 80877102       // "stop that other connection": not here
 	pgProtocol3    = 3 << 16        // version 3.0
 	oidBool        = 16
+	oidBytes       = 17
 	oidInt8        = 20
 	oidInt2        = 21
 	oidInt4        = 23
@@ -49,6 +50,9 @@ const (
 	oidTimestamp   = 1114
 	oidTimestamptz = 1184
 	oidNumeric     = 1700
+	oidJSON        = 114
+	oidUUID        = 2950
+	oidJSONB       = 3802
 	pgNoTx         = "serv has no transactions over more than one statement: every statement is committed as it runs"
 )
 
@@ -72,6 +76,10 @@ type pgStatement struct {
 	sql    string
 	params int      // how many parameters it has
 	types  []uint32 // what the client said they are; 0: not said
+
+	guessed bool
+	kept    []uint32 // the kinds of the columns they are for; 0: not known
+	told    []uint32 // the kinds of the answer's columns the client was told
 }
 
 // pgPortal is a statement with its arguments, and its answer once it ran.
@@ -406,20 +414,16 @@ func (p *Postgres) row(row []any, types []uint32, po *pgPortal) {
 			continue
 		case json.Number:
 			text = v.String()
-			if po.binary(i) && types[i] == oidInt8 {
-				n, _ := v.Int64() // it is one: the kind says so
-				b = binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint32(b, 8), uint64(n))
-				continue
-			}
-			if po.binary(i) && types[i] == oidFloat8 {
-				f, _ := v.Float64()
-				b = binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint32(b, 8), math.Float64bits(f))
-				continue
-			}
 		case string:
 			text = v
 		default:
 			text = fmt.Sprint(v)
+		}
+		if types[i] != oidText {
+			said, bin, _ := pgValue(v, types[i]) // it is one: that was looked at
+			if text = said; po.binary(i) && bin != nil {
+				text = string(bin)
+			}
 		}
 		b = append(binary.BigEndian.AppendUint32(b, uint32(len(text))), text...)
 	}
@@ -537,6 +541,7 @@ func pgShow(sql string) (pgResult, error) {
 func pgRows(answer []byte) (pgResult, error) {
 	var a struct {
 		Columns []string `json:"columns"`
+		Types   []string `json:"types"`
 		Rows    [][]any  `json:"rows"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(answer))
@@ -549,6 +554,12 @@ func pgRows(answer []byte) (pgResult, error) {
 	}
 	res := pgResult{columns: a.Columns, rows: a.Rows, types: make([]uint32, len(a.Columns)), isRows: true}
 	for i := range res.types {
+		if i < len(a.Types) {
+			if said := declared(a.Types[i]); said != 0 && are(a.Rows, i, said) {
+				res.types[i] = said
+				continue
+			}
+		}
 		kind := uint32(0)
 		for _, row := range a.Rows {
 			if i >= len(row) || row[i] == nil {
@@ -652,6 +663,7 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 		if count != st.params || (len(formats) > 1 && len(formats) != count) {
 			return pgErr("08P01", "the statement has %d parameters, %d were bound", st.params, count)
 		}
+		p.guess(st)
 		args := make([]any, count)
 		for i := range args {
 			size := r.u32()
@@ -668,10 +680,7 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 			if size == 0xffffffff {
 				continue // NULL
 			}
-			var kind uint32
-			if i < len(st.types) {
-				kind = st.types[i]
-			}
+			kind := st.kindOf(i)
 			value := r.bytes(size)
 			if r.bad {
 				return pgErr("08P01", "a Bind message that is cut short")
@@ -686,6 +695,7 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 			if args[i], err = pgArgument(text, kind, i+1); err != nil {
 				return err
 			}
+			args[i] = st.keeps(i, args[i])
 		}
 		columns := make([]uint16, r.u16())
 		for i := range columns {
@@ -711,17 +721,14 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 			if st == nil {
 				return pgErr("26000", "prepared statement %q does not exist", name)
 			}
+			p.guess(st)
 			b := binary.BigEndian.AppendUint16(nil, uint16(st.params))
 			for i := range st.params {
-				kind := uint32(0) // not known: a driver then sends the kind its own value has
-				if i < len(st.types) {
-					kind = st.types[i]
-				}
-				b = binary.BigEndian.AppendUint32(b, kind)
+				b = binary.BigEndian.AppendUint32(b, st.kindOf(i)) // 0: a driver then sends the kind its own value has
 			}
 			p.send('t', b)
-			// The statement is not run for this. Its columns are described
-			// as text: their kinds depend on the rows.
+			// The statement is not run for this: its columns are told as
+			// they were declared, and its rows have to be so.
 			res, err := p.columns(st)
 			if err != nil {
 				return err
@@ -730,6 +737,7 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 				p.send('n', nil)
 				return nil
 			}
+			st.told = res.types
 			p.describe(res, &pgPortal{})
 			return nil
 		}
@@ -794,6 +802,14 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 		if po == p.waiting {
 			p.waiting, po.typed = nil, true
 			p.describe(po.res, po)
+		}
+		if told := po.stmt.told; !po.typed && po.res.isRows && len(told) == len(po.res.types) && po.sent == 0 {
+			for i, kind := range told {
+				if !are(po.res.rows, i, kind) {
+					return pgErr("22P02", "the column %q holds something that is not of the kind it was declared with", po.res.columns[i])
+				}
+			}
+			po.res.types, po.typed = told, true
 		}
 		if po.stmt.sql == "" {
 			p.send('I', nil)
@@ -869,7 +885,8 @@ func (p *Postgres) room(po *pgPortal) error {
 }
 
 // columns tells whether a statement answers with rows and names its
-// columns, all as text, without running it.
+// columns, without running it: one that is no column of a table is told as
+// text.
 func (p *Postgres) columns(st *pgStatement) (pgResult, error) {
 	switch word, _ := firstWords(st.sql); word {
 	case "SHOW":
@@ -880,13 +897,15 @@ func (p *Postgres) columns(st *pgStatement) (pgResult, error) {
 	if why := p.s.Unpaid(); why != "" {
 		return pgResult{}, pgErr("53400", "%s", why)
 	}
-	names, reads, err := p.named(st.sql)
+	names, kinds, reads, err := p.named(st.sql)
 	if err != nil || !reads && len(names) == 0 || len(names) > math.MaxUint16 {
 		return pgResult{}, err
 	}
 	res := pgResult{columns: names, types: make([]uint32, len(names)), isRows: true}
 	for i := range res.types {
-		res.types[i] = oidText
+		if res.types[i] = declared(kinds[i]); res.types[i] == 0 {
+			res.types[i] = oidText
+		}
 	}
 	return res, nil
 }
@@ -927,8 +946,18 @@ func pgBinary(value []byte, kind uint32, index int) (string, error) {
 		n = n<<8 | uint64(b)
 	}
 	switch {
-	case kind == oidText || kind == oidVarchar:
+	case kind == oidText || kind == oidVarchar || kind == oidJSON:
 		return string(value), nil
+	case kind == oidJSONB && len(value) > 0 && value[0] == 1:
+		return string(value[1:]), nil
+	case kind == oidUUID && len(value) == 16:
+		return fmt.Sprintf("%x-%x-%x-%x-%x", value[:4], value[4:6], value[6:8], value[8:10], value[10:]), nil
+	case kind == oidBytes:
+		return fmt.Sprintf(`\x%x`, value), nil
+	case kind == oidNumeric:
+		if text, ok := pgDecimal(value); ok {
+			return text, nil
+		}
 	case kind == oidBool && len(value) == 1:
 		return strconv.FormatBool(n != 0), nil
 	case kind == oidInt2 && len(value) == 2:

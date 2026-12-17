@@ -28,7 +28,7 @@ type Store interface {
 	CacheExpiry(key string) (uint64, bool)
 	QueueLen(name string) uint64
 	SQLQuery(sql string, args []byte) (answer []byte, err error)
-	SQLColumns(sql string) (columns []string, reads bool, err error)
+	SQLColumns(sql string) (columns, kinds []string, reads bool, err error)
 	// Write carries out an entry of the log, see the Encode functions of
 	// package state.
 	Write(ctx context.Context, entry []byte) (state.Result, error)
@@ -44,5 +44,5 @@ type Database interface {
 	SetSQLImage(image []byte)
 	SQLExecOn(image []byte, sql string, args []byte) (newImage, answer []byte, err error)
 	SQLQueryOn(image []byte, sql string, args []byte) (answer []byte, err error)
-	SQLColumnsOn(image []byte, sql string) (columns []string, reads bool, err error)
+	SQLColumnsOn(image []byte, sql string) (columns, kinds []string, reads bool, err error)
 }

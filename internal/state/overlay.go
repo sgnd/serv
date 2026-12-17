@@ -75,7 +75,7 @@ func (o *overlay) SQLQuery(sql string, args []byte) ([]byte, error) {
 	return o.SQLQueryOn(o.SQLImage(), sql, args)
 }
 
-func (o *overlay) SQLColumns(sql string) ([]string, bool, error) {
+func (o *overlay) SQLColumns(sql string) (columns, kinds []string, reads bool, err error) {
 	return o.SQLColumnsOn(o.SQLImage(), sql)
 }
 
@@ -98,13 +98,14 @@ func (o *overlay) SQLQueryOn(image []byte, sql string, args []byte) ([]byte, err
 	return answer, told(err)
 }
 
-func (o *overlay) SQLColumnsOn(image []byte, sql string) ([]string, bool, error) {
+func (o *overlay) SQLColumnsOn(image []byte, sql string) (columns, kinds []string, reads bool, err error) {
 	if o.m.SQL == nil {
-		return nil, false, errNoSQL
+		return nil, nil, false, errNoSQL
 	}
-	columns, reads, work, err := o.m.SQL.Columns(image, o.now, sql)
+	var work uint64
+	columns, kinds, reads, work, err = o.m.SQL.Columns(image, o.now, sql)
 	o.work += work
-	return columns, reads, told(err)
+	return columns, kinds, reads, told(err)
 }
 
 func (o *overlay) SQLExecOn(image []byte, sql string, args []byte) (newImage, answer []byte, err error) {

@@ -53,7 +53,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	if err != nil {
 		return err
 	}
-	env, err := composeEnv(root)
+	env, key, err := composeEnv(root)
 	if err != nil {
 		return err
 	}
@@ -74,7 +74,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	redis, postgres := "", ""
 	for _, s := range p.Services {
 		if s.Kind != compose.App {
-			inside = append(inside, s.Name)
+			inside = append(append(inside, s.Name), s.Names...)
 			if len(s.Ports) > 0 {
 				addr := "127.0.0.1:" + strconv.Itoa(s.Ports[0].Host)
 				if s.Kind == compose.Redis {
@@ -91,7 +91,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 		}
 		containers = append(containers, c)
 	}
-	code, err := image.Compose(ctx, containers, inside, sqldb.Engine{}, stdout)
+	code, err := image.Compose(ctx, containers, inside, key, sqldb.Engine{}, stdout)
 	if err != nil {
 		return fmt.Errorf("%s: %w", p.Name, err)
 	}
@@ -120,29 +120,31 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 }
 
 // composeEnv gives the variables a compose file can name: those of this
-// process, then those of the file .env beside it.
-func composeEnv(root *os.Root) (func(string) (string, bool), error) {
+// process, then those of the file .env beside it. The key of the account is
+// none of them.
+func composeEnv(root *os.Root) (env func(string) (string, bool), key string, err error) {
 	values := map[string]string{}
 	text, err := root.ReadFile(".env")
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, "", err
 	}
-	pairs, err := compose.EnvFile(text)
+	pairs, err := compose.EnvFile(text, os.LookupEnv)
 	if err != nil {
-		return nil, fmt.Errorf(".env: %w", err)
+		return nil, "", fmt.Errorf(".env: %w", err)
 	}
 	for _, e := range slices.Concat(pairs, os.Environ()) {
 		name, value, _ := strings.Cut(e, "=")
 		values[name] = value
 	}
+	key = values["SERV_KEY"]
 	delete(values, "SERV_KEY") // what is in the file goes to the chain
-	return func(name string) (string, bool) { v, ok := values[name]; return v, ok }, nil
+	return func(name string) (string, bool) { v, ok := values[name]; return v, ok }, key, nil
 }
 
 // container builds or fetches the image of a service with docker, and reads
 // what is mounted in it.
 func container(ctx context.Context, root *os.Root, project string, s compose.Service, stdout, stderr io.Writer) (image.Container, error) {
-	c := image.Container{Name: s.Name, Entrypoint: s.Entrypoint, Command: s.Command, Env: s.Env, Folder: s.Dir, After: s.After}
+	c := image.Container{Name: s.Name, Names: s.Names, Entrypoint: s.Entrypoint, Command: s.Command, Env: s.Env, Folder: s.Dir, After: s.After}
 	if len(s.Ports) > 0 {
 		c.Front = s.Ports[0].Container
 	}
@@ -162,10 +164,11 @@ func container(ctx context.Context, root *os.Root, project string, s compose.Ser
 				for name, f := range files {
 					mount.Files[name] = f.Data
 				}
+				fmt.Fprintf(stdout, "serv: %s: of %s, names that begin with a point are left out\n", s.Name, m.Source)
 			} else if mount.File, err = root.ReadFile(m.Source); err != nil {
 				return c, err
 			}
-			fmt.Fprintf(stdout, "serv: %s: %s is copied to /%s as it is now; names that begin with a point are left out\n", s.Name, m.Source, m.Target)
+			fmt.Fprintf(stdout, "serv: %s: %s is copied to /%s as it is now\n", s.Name, m.Source, m.Target)
 		}
 		c.Mounts = append(c.Mounts, mount)
 	}
@@ -183,7 +186,11 @@ func container(ctx context.Context, root *os.Root, project string, s compose.Ser
 	args := []string{"build", "--platform", platform, "-t", name}
 	if s.Build != nil {
 		if s.Build.Dockerfile != "" {
-			args = append(args, "-f", filepath.Join(s.Build.Context, s.Build.Dockerfile))
+			file := s.Build.Dockerfile
+			if !filepath.IsAbs(file) && !strings.Contains(s.Build.Context, "://") {
+				file = filepath.Join(s.Build.Context, file)
+			}
+			args = append(args, "-f", file)
 		}
 		if s.Build.Target != "" {
 			args = append(args, "--target", s.Build.Target)

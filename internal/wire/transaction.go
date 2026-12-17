@@ -72,7 +72,7 @@ func (p *Postgres) query(sql string, args []byte) ([]byte, error) {
 	return p.s.SQLQuery(sql, args)
 }
 
-func (p *Postgres) named(sql string) ([]string, bool, error) {
+func (p *Postgres) named(sql string) (columns, kinds []string, reads bool, err error) {
 	if db, ok := p.database(); ok {
 		return db.SQLColumnsOn(p.tx.image, sql)
 	}

@@ -254,7 +254,7 @@ computer first, at every `serv up`, about half a minute, to bring the modules Py
 compiling them at every start takes longer than a start may.
 
 A program can start another in its place (`exec` in a shell script, or
-`CMD python app.py`); it cannot start one beside it yet.
+`CMD python app.py`), or one beside it.
 
 A Linux program finds the services of its app where it finds them on any
 server, with the client or the driver it already uses:

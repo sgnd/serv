@@ -58,10 +58,10 @@ func (n served) SQLQuery(sql string, args []byte) (answer []byte, err error) {
 	return answer, err
 }
 
-func (n served) SQLColumns(sql string) (columns []string, reads bool, err error) {
+func (n served) SQLColumns(sql string) (columns, kinds []string, reads bool, err error) {
 	now := n.Now()
-	n.View(func(m *state.Machine) { columns, reads, err = m.SQLColumns(sql, now) })
-	return columns, reads, err
+	n.View(func(m *state.Machine) { columns, kinds, reads, err = m.SQLColumns(sql, now) })
+	return columns, kinds, reads, err
 }
 
 // ServeRedis answers Redis clients on ln until ctx ends. It closes ln.
