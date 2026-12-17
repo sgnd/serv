@@ -31,37 +31,38 @@ const sharedSteps = 100
 // Start starts the program that became the app, to see which kind it is. It
 // reports whether it is a server: what that wrote while it started is kept.
 func (r *Runner) Start(hash [32]byte, code []byte, now uint64, store state.Store) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.start(hash, code, now, store)
-	return r.server != nil
+	k := r.start(hash, code, now, store)
+	r.keep(k)
+	return k.server != nil
 }
 
 // start runs the program, without a request, until it listens and has
 // nothing more to do: then it is a server and is kept. A program that ends, fails or takes too long is started for
 // every request.
-func (r *Runner) start(hash [32]byte, code []byte, now uint64, store state.Store) {
-	r.hash, r.started, r.server, r.sum = hash, true, nil, nil
-	r.pack, r.broken = nil, errors.New("the code could not be read") // stays so when reading it panics
-	if r.pack, r.broken = unpack(code); r.broken != nil {
-		return
+func (r *Runner) start(hash [32]byte, code []byte, now uint64, store state.Store) kept {
+	k := kept{hash: hash, started: true, broken: errors.New("the code could not be read")}
+	r.keep(k) // stays so when reading it panics
+	if k.pack, k.broken = unpack(code); k.broken != nil {
+		return k
 	}
-	files := &tree{store: store, pack: r.pack, starts: true}
-	m, err := r.pack.load(files, r.pages())
+	r.keep(k) // and so does this when starting it does
+	files := &tree{store: store, pack: k.pack, starts: true}
+	m, err := k.pack.load(files, r.pages())
 	if err != nil {
-		return
+		return k
 	}
 	if s := services(store); s != nil {
 		m.Service = s
 	}
 	m.SetTime(now)
-	m.RunUntil(r.pack.startLimit())
+	m.RunUntil(k.pack.startLimit())
 	m.KeepFiles()
 	if m.Halt == rv.Waiting && m.FilesLost == 0 && used(m) <= m.Room {
 		m.Files, m.Service = nil, nil
 		sum := m.Hash()
-		r.server, r.sum = m, sum[:]
+		k.server = &server{m: m, sum: sum[:]}
 	}
+	return k
 }
 
 // used is the memory of a server in pages, with what the machine holds for it.
@@ -76,26 +77,26 @@ func (r *Runner) pages() int {
 
 // Process is the hash of the server as its last request that counted left it.
 func (r *Runner) Process() []byte {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.sum
+	if s := r.keeps().server; s != nil {
+		return s.sum
+	}
+	return nil
 }
 
 // serve hands the server one request and returns its answer. The server
 // works on a copy of itself; the copy takes its place when the request is
 // one that counts and was answered.
-func (r *Runner) serve(method, target string, headers [][2]string, body []byte, req state.Request, store state.Store) ([]byte, error) {
+func (r *Runner) serve(k kept, method, target string, headers [][2]string, body []byte, req state.Request, store state.Store) ([]byte, error) {
 	limit := r.Limit
 	if limit == 0 {
 		limit = DefaultLimit
 	}
-	work := uint64(r.server.Pages())*pageSteps + uint64(r.server.Mapped())*sharedSteps + r.server.OpenSize()/16
+	m, work := k.server.copy()
 	if work >= limit {
 		return nil, fmt.Errorf("the program holds too much memory to answer in %d steps", limit)
 	}
 	limit -= work
-	m := r.server.Clone()
-	m.Files = &tree{store: store, pack: r.pack}
+	m.Files = &tree{store: store, pack: k.pack}
 	if s := services(store); s != nil {
 		m.Service = s
 	}
@@ -143,8 +144,18 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 	}
 	sum := m.Hash()
 	m.Files, m.Service = nil, nil
-	r.server, r.sum = m, sum[:]
+	k.server = &server{m: m, sum: sum[:]}
+	r.keep(k)
 	return out, nil
+}
+
+// copy is the server for one request, and what its memory costs that
+// request in steps.
+func (s *server) copy() (m *rv.Machine, work uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	work = uint64(s.m.Pages())*pageSteps + uint64(s.m.Mapped())*sharedSteps + s.m.OpenSize()/16
+	return s.m.Clone(), work
 }
 
 // parseAnswer reads what a server wrote to its connection: a status line,

@@ -121,6 +121,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return dev(ctx, args[1:], stdout, stderr)
 	case "node":
 		return runNode(ctx, args[1:], stdout, stderr)
+	case "host":
+		return host(ctx, args[1:], stdout, stderr)
 	case "up":
 		return up(ctx, args[1:], stdout, stderr)
 	case "run":
@@ -135,6 +137,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("unknown command %q; run 'serv help'", args[0])
 	}
 }
+
+// followEvery is how often a node asks the chain for what is new.
+const followEvery = 2 * time.Second
 
 func appID(name string) chain.AppID { return chain.AppID(sha256.Sum256([]byte(name))) }
 
@@ -191,7 +196,111 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			return err
 		}
 	}
-	return serve(ctx, n, *addr, *redis, *postgres, 2*time.Second, stdout, banner)
+	return serve(ctx, n, *addr, *redis, *postgres, followEvery, stdout, banner)
+}
+
+// host serves every app of a list, and follows the list: an app that is
+// added starts, one that is taken out stops.
+func host(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("serv host", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	rpc := fs.String("rpc", "", "JSON-RPC address of an EVM node")
+	contractHex := fs.String("contract", "", "address of the log contract")
+	list := fs.String("apps", "", "file with the names of the apps, one on a line; it is read again when it changes")
+	addr := fs.String("addr", "127.0.0.1:7378", "address to listen on; app shop is at shop.localhost and that port")
+	rent := fs.String("rent", "", "address of the rent contract; empty: the node asks no rent")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *rpc == "" || *contractHex == "" || *list == "" {
+		return errors.New("-rpc, -contract and -apps are required")
+	}
+	text, err := os.ReadFile(*list)
+	if err != nil {
+		return err
+	}
+	apps, err := node.ReadApps(string(text))
+	if err != nil {
+		return fmt.Errorf("%s: %w", *list, err)
+	}
+	client, err := dialEVM(ctx, *rpc, *contractHex, stdout)
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return fmt.Errorf("listening on %s: %w", *addr, err)
+	}
+	h := &node.Host{Follow: followEvery, Open: func(ctx context.Context, app string) (*node.Node, func(), error) {
+		return openHosted(ctx, client, app, *rent)
+	}}
+	srv := webServer(h)
+	fmt.Fprintf(stdout, "serv: http://<app>.localhost:%d, %d apps of %s, account %s\n", ln.Addr().(*net.TCPAddr).Port, len(apps), *list, client.Address())
+	h.Set(ctx, apps)
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(ln) }()
+	tick := time.NewTicker(followEvery)
+	defer tick.Stop()
+	// A list counts once it was read twice: it may be read while it is written.
+	last := string(text)
+	taken := last
+	for {
+		select {
+		case err := <-failed:
+			h.Set(ctx, nil)
+			return err
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err := srv.Shutdown(shutdown)
+			<-failed // http.ErrServerClosed
+			h.Set(ctx, nil)
+			return err
+		case <-tick.C:
+		}
+		text, err := os.ReadFile(*list)
+		if err != nil {
+			slog.Error("the list of apps cannot be read; what runs goes on", "err", err)
+			continue
+		}
+		again := string(text) == last
+		last = string(text)
+		if !again || last == taken {
+			continue
+		}
+		taken = last
+		if apps, err = node.ReadApps(last); err != nil {
+			slog.Error("the list of apps is wrong; what runs goes on", "file", *list, "err", err)
+			continue
+		}
+		h.Set(ctx, apps)
+	}
+}
+
+// openHosted opens an app that is on the chain already. It has a runtime of
+// its own, so that stopping it frees what its code took.
+func openHosted(ctx context.Context, client *evm.Client, app, rent string) (*node.Node, func(), error) {
+	owner, err := client.Owner(ctx, appID(app))
+	if err != nil {
+		return nil, nil, err
+	}
+	if owner == (chain.Address{}) {
+		return nil, nil, errors.New("nobody created this app on the chain yet")
+	}
+	rt, err := wasm.New(context.Background())
+	if err != nil {
+		return nil, nil, err
+	}
+	free := func() { _ = rt.Close(context.Background()) } // nothing to do about it
+	n, _, err := openApp(ctx, client, app, runner(rt), io.Discard)
+	if err == nil && rent != "" {
+		err = askRent(ctx, n, client, rent, app, io.Discard)
+	}
+	if err != nil {
+		free()
+		return nil, nil, err
+	}
+	return n, free, nil
 }
 
 // dialEVM connects to the EVM chain at rpc with the account of SERV_KEY.
@@ -336,7 +445,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if client, err = dialEVM(ctx, cfg.Chain.RPC, cfg.Chain.Contract, stdout); err != nil {
 			return err
 		}
-		follow = 2 * time.Second
+		follow = followEvery
 	}
 
 	type running struct {
@@ -531,13 +640,7 @@ func serve(ctx context.Context, n *node.Node, addr, redis, postgres string, foll
 		}
 		banner += ", " + l.name + "://" + l.ln.Addr().String()
 	}
-	srv := &http.Server{
-		Handler:           n.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       2 * time.Minute,
-		WriteTimeout:      10 * time.Minute, // a deploy is many transactions
-		IdleTimeout:       2 * time.Minute,
-	}
+	srv := webServer(n.Handler())
 	fmt.Fprintf(stdout, "serv: http://%s, %s\n", ln.Addr(), banner)
 
 	var wg sync.WaitGroup
@@ -580,6 +683,16 @@ func serve(ctx context.Context, n *node.Node, addr, redis, postgres string, foll
 	stop() // also when the web server failed: what else runs here ends with it
 	wg.Wait()
 	return err
+}
+
+func webServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		WriteTimeout:      10 * time.Minute, // a deploy is many transactions
+		IdleTimeout:       2 * time.Minute,
+	}
 }
 
 func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error {

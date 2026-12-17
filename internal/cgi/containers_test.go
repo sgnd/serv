@@ -88,7 +88,7 @@ func deployed(t *testing.T, code []byte) (*Runner, func(method string) (string, 
 func TestContainersOfOneApp(t *testing.T) {
 	code := pod(t)
 	r, ask := deployed(t, code)
-	if r.server == nil {
+	if r.now.server == nil {
 		t.Fatal("it is no server")
 	}
 	for i, method := range []string{"POST", "GET", "GET", "POST"} {
@@ -100,7 +100,7 @@ func TestContainersOfOneApp(t *testing.T) {
 	}
 	again, _ := deployed(t, code)
 	other, askOther := deployed(t, code)
-	if !bytes.Equal(again.sum, other.sum) {
+	if !bytes.Equal(again.Process(), other.Process()) {
 		t.Error("two nodes start it differently")
 	}
 	for range 2 {
@@ -108,7 +108,7 @@ func TestContainersOfOneApp(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !bytes.Equal(other.sum, r.sum) {
+	if !bytes.Equal(other.Process(), r.Process()) {
 		t.Error("questions in between changed the server")
 	}
 }
@@ -116,7 +116,7 @@ func TestContainersOfOneApp(t *testing.T) {
 // When the one it waits for ends badly, a container does not start.
 func TestAContainerThatWaitsForOneThatFails(t *testing.T) {
 	r, ask := deployed(t, pod(t, "FAIL=1"))
-	if r.server == nil {
+	if r.now.server == nil {
 		t.Fatal("the front is there all the same")
 	}
 	if got, err := ask("GET"); err != nil || !strings.Contains(got, "nobody") {

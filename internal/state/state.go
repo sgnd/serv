@@ -150,7 +150,24 @@ type Machine struct {
 	// SQL is the SQL service. A machine without one refuses OpSQL.
 	SQL SQLEngine
 
-	data map[string][]byte
+	data table
+}
+
+// Pictured is a Runner that keeps something between calls. Picture is a
+// Runner that answers questions as this one would now, at the same time as
+// this one goes on.
+type Pictured interface {
+	Picture() Runner
+}
+
+// Picture is the machine as it is now, for questions: it stays as it is
+// while the machine goes on. It is made at once, however much there is.
+func (m *Machine) Picture() *Machine {
+	p := *m
+	if r, ok := m.Runner.(Pictured); ok {
+		p.Runner = r.Picture()
+	}
+	return &p
 }
 
 // Result is what an applied entry gave back to its sender.
@@ -284,7 +301,7 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 			return Result{}, fmt.Errorf("%w: blob hashes are not a multiple of 32 bytes", ErrBadEntry)
 		}
 		for h := range slices.Chunk(hashes, 32) {
-			if _, ok := m.data[pBlob+string(h)]; !ok {
+			if _, ok := m.data.get(pBlob + string(h)); !ok {
 				return Result{}, fmt.Errorf("%w: site file names a blob that is not stored", ErrBadEntry)
 			}
 		}
@@ -294,7 +311,7 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		if !r.done() {
 			return Result{}, r.fail()
 		}
-		delete(m.data, pSite+path)
+		m.data.del(pSite + path)
 	case OpSQL:
 		sql, args := r.value(), r.value()
 		if !r.done() {
@@ -303,7 +320,7 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		if m.SQL == nil {
 			return Result{}, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
 		}
-		image, answer, _, err := m.SQL.Exec(m.data[pSQL+"main"], e.Time, string(sql), args)
+		image, answer, _, err := m.SQL.Exec(m.data.at(pSQL+"main"), e.Time, string(sql), args)
 		if err != nil {
 			return Result{}, fmt.Errorf("%w: %v", ErrSQL, err)
 		}
@@ -314,7 +331,7 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		if !r.done() {
 			return Result{}, r.fail()
 		}
-		pending := m.data[pApp+"pending"]
+		pending := m.data.at(pApp + "pending")
 		if len(pending)+len(part) > MaxApp {
 			return Result{}, fmt.Errorf("%w: app code above %d bytes", ErrBadEntry, MaxApp)
 		}
@@ -324,15 +341,15 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		if !r.done() {
 			return Result{}, r.fail()
 		}
-		code := m.data[pApp+"pending"]
-		delete(m.data, pApp+"pending")
+		code := m.data.at(pApp + "pending")
+		m.data.del(pApp + "pending")
 		sum := sha256.Sum256(code)
 		if len(code) == 0 || !bytes.Equal(want, sum[:]) {
 			return Result{}, ErrBadApp
 		}
 		m.set(pApp+"code", code)
 		m.set(pApp+"hash", sum[:])
-		delete(m.data, pApp+"process") // of the code that was the app before
+		m.data.del(pApp + "process") // of the code that was the app before
 		if s, ok := m.Runner.(Starter); ok {
 			tx := &overlay{m: m, writes: make(map[string][]byte), now: e.Time}
 			if start(s, sum, code, e.Time, tx) {
@@ -366,9 +383,9 @@ type values interface {
 	del(key string)
 }
 
-func (m *Machine) get(key string) ([]byte, bool) { v, ok := m.data[key]; return v, ok }
+func (m *Machine) get(key string) ([]byte, bool) { return m.data.get(key) }
 func (m *Machine) put(key string, value []byte)  { m.set(key, value) }
-func (m *Machine) del(key string)                { delete(m.data, key) }
+func (m *Machine) del(key string)                { m.data.del(key) }
 
 // serve carries out an entry for the key-value store, the cache, the queue
 // or the blobs at the time now.
@@ -441,7 +458,7 @@ type SiteFile struct {
 
 // Site returns the file of the site at path.
 func (m *Machine) Site(path string) (SiteFile, bool) {
-	v, ok := m.data[pSite+path]
+	v, ok := m.data.get(pSite + path)
 	if !ok {
 		return SiteFile{}, false
 	}
@@ -460,7 +477,7 @@ func (m *Machine) SiteData(path string) (data []byte, contentType string, ok boo
 		return nil, "", false
 	}
 	for _, p := range f.Parts {
-		data = append(data, m.data[pBlob+string(p[:])]...)
+		data = append(data, m.data.at(pBlob+string(p[:]))...)
 	}
 	return data, f.ContentType, true
 }
@@ -468,18 +485,15 @@ func (m *Machine) SiteData(path string) (data []byte, contentType string, ok boo
 // SitePaths lists the files of the site, sorted.
 func (m *Machine) SitePaths() []string {
 	var paths []string
-	for k := range m.data {
-		if strings.HasPrefix(k, pSite) {
-			paths = append(paths, k[len(pSite):])
-		}
+	for k := range m.data.from(pSite) {
+		paths = append(paths, k[len(pSite):])
 	}
-	slices.Sort(paths)
 	return paths
 }
 
 // HasBlob reports whether the blob with this SHA-256 is stored.
 func (m *Machine) HasBlob(sum [32]byte) bool {
-	_, ok := m.data[pBlob+string(sum[:])]
+	_, ok := m.data.get(pBlob + string(sum[:]))
 	return ok
 }
 
@@ -497,7 +511,7 @@ func (m *Machine) SQLColumns(sql string, now uint64) (columns []string, reads bo
 	if m.SQL == nil {
 		return nil, false, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
 	}
-	if columns, reads, _, err = m.SQL.Columns(m.data[pSQL+"main"], now, sql); err != nil {
+	if columns, reads, _, err = m.SQL.Columns(m.data.at(pSQL+"main"), now, sql); err != nil {
 		return nil, false, fmt.Errorf("%w: %w", ErrSQL, err)
 	}
 	return columns, reads, nil
@@ -508,7 +522,7 @@ func (m *Machine) SQLQuery(sql string, args []byte, now uint64) ([]byte, error) 
 	if m.SQL == nil {
 		return nil, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
 	}
-	out, _, err := m.SQL.Query(m.data[pSQL+"main"], now, sql, args)
+	out, _, err := m.SQL.Query(m.data.at(pSQL+"main"), now, sql, args)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSQL, err) // the engine's own error stays to be asked for
 	}
@@ -517,7 +531,7 @@ func (m *Machine) SQLQuery(sql string, args []byte, now uint64) ([]byte, error) 
 
 // AppHash returns the SHA-256 of the deployed app code.
 func (m *Machine) AppHash() ([32]byte, bool) {
-	h, ok := m.data[pApp+"hash"]
+	h, ok := m.data.get(pApp + "hash")
 	if !ok {
 		return [32]byte{}, false
 	}
@@ -558,7 +572,7 @@ func (m *Machine) call(req Request, commit bool) ([]byte, error) {
 	}
 	req.Query = !commit
 	tx := &overlay{m: m, writes: make(map[string][]byte), now: req.Time}
-	out, err := run(m.Runner, hash, m.data[pApp+"code"], req, tx)
+	out, err := run(m.Runner, hash, m.data.at(pApp+"code"), req, tx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrAppFailed, err)
 	}
@@ -582,7 +596,7 @@ func checkAppKey(key string) error {
 
 // KV returns the value stored under key.
 func (m *Machine) KV(key string) ([]byte, bool) {
-	v, ok := m.data[pKV+key]
+	v, ok := m.data.get(pKV + key)
 	return bytes.Clone(v), ok
 }
 
@@ -618,21 +632,15 @@ func queueLen(d values, name string, now uint64) uint64 {
 
 // Blob returns the data whose SHA-256 is sum.
 func (m *Machine) Blob(sum [32]byte) ([]byte, bool) {
-	v, ok := m.data[pBlob+string(sum[:])]
+	v, ok := m.data.get(pBlob + string(sum[:]))
 	return bytes.Clone(v), ok
 }
 
 // Root is a hash of the whole state. Equal roots mean equal state.
 func (m *Machine) Root() chain.Hash {
-	keys := make([]string, 0, len(m.data))
-	for k := range m.data {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
 	h := sha256.New()
 	var n [binary.MaxVarintLen64]byte
-	for _, k := range keys {
-		v := m.data[k]
+	for k, v := range m.data.from("") {
 		h.Write(n[:binary.PutUvarint(n[:], uint64(len(k)))])
 		h.Write([]byte(k))
 		h.Write(n[:binary.PutUvarint(n[:], uint64(len(v)))])
@@ -642,10 +650,7 @@ func (m *Machine) Root() chain.Hash {
 }
 
 func (m *Machine) set(k string, v []byte) {
-	if m.data == nil {
-		m.data = make(map[string][]byte)
-	}
-	m.data[k] = bytes.Clone(v)
+	m.data.set(k, bytes.Clone(v))
 }
 
 func queueKey(name string, i uint64) string {

@@ -854,7 +854,7 @@ func redisTTL(c *redisCall, w [][]byte) {
 // names are the names there are, in order.
 func (c *redisCall) names() []string {
 	all := map[string]bool{}
-	c.spend(uint64(len(c.o.m.data)+len(c.o.writes)) * 6)
+	c.spend(uint64(c.o.m.data.len+len(c.o.writes)) * 6)
 	see := func(k string) {
 		for _, prefix := range []string{pCache, pRedis, pMeta} {
 			if name, ok := strings.CutPrefix(k, prefix); ok && !all[name] {
@@ -865,7 +865,7 @@ func (c *redisCall) names() []string {
 			}
 		}
 	}
-	for k := range c.o.m.data { // in any order: what it costs is the same
+	for k := range c.o.m.data.from("") {
 		see(k)
 	}
 	for k := range c.o.writes {

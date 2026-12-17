@@ -37,7 +37,7 @@ func TestAServerUsesRedisAndPostgres(t *testing.T) {
 	if _, err := apply(state.EncodeAppCommit(sum)); err != nil {
 		t.Fatal(err)
 	}
-	if r.server == nil {
+	if r.now.server == nil {
 		t.Fatal("it is no server")
 	}
 	text := func(out []byte, err error) string {

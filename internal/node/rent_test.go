@@ -156,9 +156,9 @@ func TestTheRentRunsOutByTheTimeOfTheChain(t *testing.T) {
 	if _, paid := n.Paid(); !paid {
 		t.Fatal("paid for an hour, and not served")
 	}
-	n.mu.Lock()
-	n.clock = soon // an entry of that second was applied
-	n.mu.Unlock()
+	now := *n.now.Load()
+	now.clock = soon // an entry of that second was applied
+	n.now.Store(&now)
 	if _, paid := n.Paid(); paid {
 		t.Error("served at the second the rent ran out")
 	}

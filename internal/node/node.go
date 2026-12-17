@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sgnd/serv/internal/chain"
@@ -30,15 +31,46 @@ type Node struct {
 	app    chain.AppID
 	sender chain.Address
 
-	mu      sync.Mutex
-	machine state.Machine
+	// now is what questions are answered from. It is never changed, only
+	// replaced: whoever reads needs no lock.
+	now atomic.Pointer[moment]
+
+	// applying is held while entries are applied, for as long as the app
+	// takes to answer them, and never while the chain is asked.
+	applying sync.Mutex
+	machine  state.Machine
+
+	mu        sync.Mutex // held for moments only
+	rent      Rent       // nil: this node asks no rent
+	paidUntil uint64     // what rent answered last
+	writers   map[*writer]bool
+
+	slots []chan struct{} // see Ask
+}
+
+// moment is the app after some entry.
+type moment struct {
+	machine *state.Machine
 	next    uint64     // seq of the next entry to apply
 	head    chain.Hash // head of the applied entries
 	clock   uint64     // time of the newest applied entry
-
-	rent      Rent   // nil: this node asks no rent
-	paidUntil uint64 // what rent answered last
 }
+
+// writer is a Write that waits for what its entry gives back.
+type writer struct {
+	since   uint64 // its entry has this seq or a later one
+	results map[uint64]applied
+}
+
+// applied is what one entry gave back.
+type applied struct {
+	res state.Result
+	err error
+}
+
+// perApp is the most questions one app works on at the same time: each may
+// take as much memory as the app is allowed.
+const perApp = 4
 
 // Rent tells the second up to which the rent of the node's app is paid.
 type Rent func(ctx context.Context) (uint64, error)
@@ -64,22 +96,27 @@ func (n *Node) Paid() (until uint64, paid bool) {
 	if n.rent == nil {
 		return 0, true
 	}
-	return n.paidUntil, n.paidUntil > max(uint64(time.Now().Unix()), n.clock)
+	return n.paidUntil, n.paidUntil > max(uint64(time.Now().Unix()), n.now.Load().clock)
 }
 
 // Now is the second by which this node reads what runs out: its own clock,
 // or the time of the newest entry when the chain is ahead of it. Without
 // that a value removed a moment ago would still be there.
 func (n *Node) Now() uint64 {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return max(uint64(time.Now().Unix()), n.clock)
+	return max(uint64(time.Now().Unix()), n.now.Load().clock)
 }
 
 // New returns a node for app on c. runner runs the app's code; nil gives a
 // node that serves the built-in services only and refuses calls to an app.
 func New(c chain.Chain, app chain.AppID, sender chain.Address, runner state.Runner) *Node {
-	return &Node{chain: c, app: app, sender: sender, machine: state.Machine{Runner: runner, SQL: sqldb.Engine{}}}
+	n := &Node{
+		chain: c, app: app, sender: sender,
+		machine: state.Machine{Runner: runner, SQL: sqldb.Engine{}},
+		writers: map[*writer]bool{},
+		slots:   []chan struct{}{make(chan struct{}, perApp)},
+	}
+	n.now.Store(&moment{machine: n.machine.Picture()})
+	return n
 }
 
 // Deploy writes code to the log in parts and makes it the app. Every node
@@ -178,9 +215,8 @@ type Status struct {
 }
 
 func (n *Node) Status() Status {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return Status{Applied: n.next, Head: n.head, Root: n.machine.Root()}
+	now := n.now.Load()
+	return Status{Applied: now.next, Head: now.head, Root: now.machine.Root()}
 }
 
 // Sync applies every entry the chain holds that the node has not applied yet.
@@ -188,11 +224,67 @@ func (n *Node) Sync(ctx context.Context) error {
 	return errors.Join(n.syncLog(ctx), n.readRent(ctx))
 }
 
+// syncLog applies the entries of the chain up to its end. Several callers
+// may read the same entries at the same time; each is applied once.
 func (n *Node) syncLog(ctx context.Context) error {
+	for {
+		entries, err := n.chain.Read(ctx, n.app, n.now.Load().next, readBatch)
+		if err != nil {
+			return fmt.Errorf("reading the log: %w", err)
+		}
+		if len(entries) == 0 {
+			break
+		}
+		if err := n.apply(entries); err != nil {
+			return err
+		}
+	}
+	count, head, err := n.chain.Head(ctx, n.app)
+	if err != nil {
+		return fmt.Errorf("reading the chain head: %w", err)
+	}
+	if now := n.now.Load(); count == now.next && head != now.head {
+		return ErrDiverged
+	}
+	return nil
+}
+
+// apply applies entries that follow each other, without those another
+// caller applied in the meantime.
+func (n *Node) apply(entries []chain.Entry) error {
+	n.applying.Lock()
+	defer n.applying.Unlock()
+	for _, e := range entries {
+		was := n.now.Load()
+		if e.Seq < was.next {
+			continue
+		}
+		if e.Seq != was.next {
+			return fmt.Errorf("%w: got entry %d, want %d", ErrDiverged, e.Seq, was.next)
+		}
+		res, err := n.machine.Apply(e) // a bad entry is a no-op on every node
+		if e.Sender == n.sender {
+			n.told(e.Seq, applied{res, err})
+		}
+		n.now.Store(&moment{
+			machine: n.machine.Picture(),
+			next:    e.Seq + 1,
+			head:    chain.Link(was.head, e),
+			clock:   max(was.clock, e.Time),
+		})
+	}
+	return nil
+}
+
+// told keeps what an entry gave back for the writers it may be of.
+func (n *Node) told(seq uint64, a applied) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	_, _, err := n.syncLocked(ctx, 0, false)
-	return err
+	for w := range n.writers {
+		if seq >= w.since {
+			w.results[seq] = a
+		}
+	}
 }
 
 // readRent asks the chain again until when the rent is paid. The chain is
@@ -219,62 +311,52 @@ func (n *Node) readRent(ctx context.Context) error {
 // Write appends data to the app's log, applies the log up to that entry and
 // returns what the entry gave back.
 func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
-	// The lock is held across the chain call so the result of this entry is
-	// captured when it is applied. A real chain needs a result table instead.
+	w := &writer{results: map[uint64]applied{}}
 	n.mu.Lock()
-	defer n.mu.Unlock()
+	w.since = n.now.Load().next
+	n.writers[w] = true
+	n.mu.Unlock()
+	defer func() {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		delete(n.writers, w)
+	}()
 	e, err := n.chain.Append(ctx, n.app, n.sender, data)
 	if err != nil {
 		return state.Result{}, fmt.Errorf("appending to the log: %w", err)
 	}
-	res, applyErr, err := n.syncLocked(ctx, e.Seq, true)
-	if err != nil {
-		return state.Result{}, err
-	}
-	if n.next <= e.Seq {
+	syncErr := n.syncLog(ctx)
+	n.mu.Lock()
+	a, ok := w.results[e.Seq]
+	n.mu.Unlock()
+	switch {
+	case ok && !errors.Is(syncErr, ErrDiverged): // also when the chain went away after it: the entry counts
+		return a.res, a.err
+	case syncErr != nil:
+		return state.Result{}, syncErr
+	default:
 		// The chain took the entry, but the node we read from does not show it yet.
 		return state.Result{}, fmt.Errorf("entry %d is on the chain but cannot be read back yet", e.Seq)
 	}
-	return res, applyErr
 }
 
-// View runs read against the current state.
-func (n *Node) View(read func(m *state.Machine)) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	read(&n.machine)
-}
+// View runs read on the app as it is now. It waits for nothing: not for the
+// chain, and not for an entry that is being applied. It is for what costs
+// little; a question that makes the app or the database work goes to Ask.
+func (n *Node) View(read func(m *state.Machine)) { read(n.now.Load().machine) }
 
-// syncLocked applies new entries. With capture set it also returns the result
-// and the apply error of the entry at seq want.
-func (n *Node) syncLocked(ctx context.Context, want uint64, capture bool) (res state.Result, applyErr, err error) {
-	for {
-		entries, err := n.chain.Read(ctx, n.app, n.next, readBatch)
-		if err != nil {
-			return res, nil, fmt.Errorf("reading the log: %w", err)
-		}
-		if len(entries) == 0 {
-			break
-		}
-		for _, e := range entries {
-			if e.Seq != n.next {
-				return res, nil, fmt.Errorf("%w: got entry %d, want %d", ErrDiverged, e.Seq, n.next)
-			}
-			r, aerr := n.machine.Apply(e) // a bad entry is a no-op on every node
-			if capture && e.Seq == want {
-				res, applyErr = r, aerr
-			}
-			n.head = chain.Link(n.head, e)
-			n.clock = max(n.clock, e.Time)
-			n.next++
+// Ask is View for a question that takes work and memory: only so many are
+// worked on at the same time, and the others wait for their turn or for the
+// end of ctx.
+func (n *Node) Ask(ctx context.Context, read func(m *state.Machine)) error {
+	for _, s := range n.slots {
+		select {
+		case s <- struct{}{}:
+			defer func() { <-s }()
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for other questions: %w", ctx.Err())
 		}
 	}
-	count, head, err := n.chain.Head(ctx, n.app)
-	if err != nil {
-		return res, nil, fmt.Errorf("reading the chain head: %w", err)
-	}
-	if count == n.next && head != n.head {
-		return res, nil, ErrDiverged
-	}
-	return res, applyErr, nil
+	n.View(read)
+	return nil
 }

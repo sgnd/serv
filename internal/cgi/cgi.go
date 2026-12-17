@@ -38,13 +38,44 @@ type Runner struct {
 	// DefaultPages.
 	Pages int
 
-	mu      sync.Mutex
-	hash    [32]byte    // the code that was started
-	started bool        // whether any was
-	pack    *pack       // the code that was started, read
-	broken  error       // why it could not be read
-	server  *rv.Machine // the program while it waits for a request; nil: it is started for every request
-	sum     []byte      // the hash of server
+	mu  sync.Mutex // for now only: not held while a program runs
+	now kept
+}
+
+// kept is what a Runner keeps between calls. Nothing in it changes: what
+// follows takes its place.
+type kept struct {
+	hash    [32]byte // the code that was started
+	started bool     // whether any was
+	pack    *pack    // the code that was started, read
+	broken  error    // why it could not be read
+	server  *server  // the program while it waits for a request; nil: it is started for every request
+}
+
+// server is a program that waits for a request.
+type server struct {
+	mu  sync.Mutex // making a copy of a machine writes to it too
+	m   *rv.Machine
+	sum []byte // the hash of m
+}
+
+// Picture implements state.Pictured.
+func (r *Runner) Picture() state.Runner {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return &Runner{Limit: r.Limit, Pages: r.Pages, now: r.now}
+}
+
+func (r *Runner) keep(k kept) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.now = k
+}
+
+func (r *Runner) keeps() kept {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.now
 }
 
 // DefaultLimit is the most steps one request may take: about five seconds
@@ -60,15 +91,14 @@ const (
 // Run starts the program for one request and returns its answer in the form
 // the node serves: "status content-type\n" and the body.
 func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.started || r.hash != hash {
+	k := r.keeps()
+	if !k.started || k.hash != hash {
 		// Starting it now, with what is stored now, could give another
 		// program than the one the other nodes started.
 		return nil, errors.New("this code was not started when it became the app")
 	}
-	if r.broken != nil {
-		return nil, r.broken
+	if k.broken != nil {
+		return nil, k.broken
 	}
 	line, body, _ := bytes.Cut(req.Payload, []byte("\n"))
 	method, target, _ := strings.Cut(string(line), " ")
@@ -77,8 +107,8 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 		return nil, errors.New("the request line is not a method and a target")
 	}
 	headers := headerLines(req.Headers)
-	if r.server != nil {
-		return r.serve(method, target, headers, body, req, store)
+	if k.server != nil {
+		return r.serve(k, method, target, headers, body, req, store)
 	}
 	var env []string
 	if !slices.ContainsFunc(headers, func(h [2]string) bool { return h[0] == "host" }) {
@@ -108,11 +138,11 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 		"SERV_SENDER="+hex.EncodeToString(req.Sender[:]),
 		"SERV_URL="+InsideURL,
 	)
-	files := &tree{store: store, pack: r.pack}
-	if len(r.pack.runs) > 1 {
+	files := &tree{store: store, pack: k.pack}
+	if len(k.pack.runs) > 1 {
 		return nil, errors.New("the containers did not all start: none listened on the port requests go to")
 	}
-	p := r.pack.runs[0]
+	p := k.pack.runs[0]
 	m, err := rv.LoadELF(p.program, p.args, p.environment(env), body, files)
 	if err != nil {
 		return nil, err
@@ -125,7 +155,7 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 	if limit == 0 {
 		limit = DefaultLimit
 	}
-	m.Room = r.pack.room(r.pages())
+	m.Room = k.pack.room(r.pages())
 	m.RunUntil(limit)
 	switch {
 	case m.FilesLost > 0:
@@ -243,6 +273,14 @@ func (e Either) Process() []byte {
 func (e Either) Start(hash [32]byte, code []byte, now uint64, store state.Store) bool {
 	s, ok := e.Program.(state.Starter)
 	return ok && IsProgram(code) && s.Start(hash, code, now, store)
+}
+
+// Picture implements state.Pictured.
+func (e Either) Picture() state.Runner {
+	if p, ok := e.Program.(state.Pictured); ok {
+		e.Program = p.Picture()
+	}
+	return e
 }
 
 func (e Either) Run(hash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {

@@ -25,10 +25,10 @@ func TestAServerStaysRunning(t *testing.T) {
 	hash := [32]byte{1}
 	r, store := &Runner{}, memory{}
 	r.Start(hash, code, 1700000000, store)
-	if r.server == nil {
+	if r.now.server == nil {
 		t.Fatal("the program was not taken for a server")
 	}
-	t.Logf("listening after %d steps, %d pages", r.server.Cycles, r.server.Pages())
+	t.Logf("listening after %d steps, %d pages", r.now.server.m.Cycles, r.now.server.m.Pages())
 	ask := func(r *Runner, store memory, query bool, payload string) string {
 		t.Helper()
 		out, err := r.Run(hash, code, state.Request{Time: 1_700_000_000, Payload: []byte(payload), Query: query}, store)
@@ -48,9 +48,9 @@ func TestAServerStaysRunning(t *testing.T) {
 		t.Errorf("hits: %q", got)
 	}
 	// A question changes nothing, however it is asked.
-	before := r.server.Hash()
+	before := r.now.server.m.Hash()
 	ask(r, store, true, "POST /hit\n")
-	if r.server.Hash() != before {
+	if r.now.server.m.Hash() != before {
 		t.Error("a question changed the server")
 	}
 	if got := ask(r, store, true, "GET /hits"); got != want {
@@ -71,7 +71,7 @@ func TestAServerStaysRunning(t *testing.T) {
 	for i := range 3 {
 		ask(r2, store2, false, "POST /hit?name=n"+string(rune('a'+i))+"\n")
 	}
-	if r.server.Hash() != r2.server.Hash() {
+	if r.now.server.m.Hash() != r2.now.server.m.Hash() {
 		t.Error("two nodes with the same requests have different servers")
 	}
 	if string(r.Process()) != string(r2.Process()) || len(r.Process()) != 32 {
@@ -81,7 +81,7 @@ func TestAServerStaysRunning(t *testing.T) {
 	ask(r2, store2, true, "GET /slow")
 	ask(r, store, false, "POST /hit\n")
 	ask(r2, store2, false, "POST /hit\n")
-	if r.server.Hash() != r2.server.Hash() {
+	if r.now.server.m.Hash() != r2.now.server.m.Hash() {
 		t.Error("questions made two nodes differ")
 	}
 }
@@ -92,15 +92,15 @@ func TestAServerSurvivesARequestThatFails(t *testing.T) {
 	hash := [32]byte{1}
 	r, store := &Runner{}, memory{}
 	r.Start(hash, code, 1700000000, store)
-	if r.server == nil {
+	if r.now.server == nil {
 		t.Fatal("the program was not taken for a server")
 	}
-	before := r.server.Hash()
+	before := r.now.server.m.Hash()
 	r.Limit = 1000
 	if out, err := r.Run(hash, code, state.Request{Payload: []byte("POST /hit\n")}, store); err == nil {
 		t.Fatalf("a request of 1000 steps was answered: %q", out)
 	}
-	if r.server.Hash() != before {
+	if r.now.server.m.Hash() != before {
 		t.Error("a failed request changed the server")
 	}
 	r.Limit = 0
@@ -108,11 +108,11 @@ func TestAServerSurvivesARequestThatFails(t *testing.T) {
 		t.Errorf("after the failure: %q, %v", out, err)
 	}
 	// A request that fails after it changed what the server remembers.
-	before = r.server.Hash()
+	before = r.now.server.m.Hash()
 	if out, err := r.Run(hash, code, state.Request{Payload: []byte("POST /stuck\n")}, store); err == nil {
 		t.Fatalf("a request that never ends was answered: %q", out)
 	}
-	if r.server.Hash() != before || string(r.Process()) != string(before[:]) {
+	if r.now.server.m.Hash() != before || string(r.Process()) != string(before[:]) {
 		t.Error("a request that failed after counting changed the server")
 	}
 	if out, _ := r.Run(hash, code, state.Request{Payload: []byte("GET /hits"), Query: true}, store); !strings.Contains(string(out), "1 hits") {
@@ -187,7 +187,7 @@ func TestAServerHasAMemoryLimit(t *testing.T) {
 	code := program(t, "counter-server")
 	r := &Runner{Pages: 100}
 	r.Start([32]byte{1}, code, 1700000000, memory{})
-	if r.server != nil || r.Process() != nil {
+	if r.now.server != nil || r.Process() != nil {
 		t.Error("a program above the limit was kept as a server")
 	}
 	if out, err := r.Run([32]byte{1}, code, state.Request{Payload: []byte("GET /hits")}, memory{}); err == nil || !strings.Contains(err.Error(), "needs more than 400 KiB") {
@@ -241,7 +241,7 @@ func TestAProgramThatEndsIsNotAServer(t *testing.T) {
 	code := guestbook(t)
 	r := &Runner{}
 	r.Start([32]byte{2}, code, 1700000000, memory{})
-	if r.server != nil {
+	if r.now.server != nil {
 		t.Error("a program that ends was taken for a server")
 	}
 }

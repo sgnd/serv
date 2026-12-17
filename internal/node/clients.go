@@ -40,7 +40,9 @@ func (n served) Unpaid() string {
 // from the state; others are an entry of the log.
 func (n served) Redis(ctx context.Context, commands [][][]byte) (reply []byte, _ uint64, err error) {
 	now, writes := n.Now(), false
-	n.View(func(m *state.Machine) { reply, writes, err = m.TryRedis(now, commands) })
+	if busy := n.Ask(ctx, func(m *state.Machine) { reply, writes, err = m.TryRedis(now, commands) }); busy != nil {
+		return nil, 0, busy
+	}
 	if err != nil || !writes {
 		return reply, 0, err
 	}
@@ -53,7 +55,10 @@ func (n served) Redis(ctx context.Context, commands [][][]byte) (reply []byte, _
 
 func (n served) SQLQuery(sql string, args []byte) (answer []byte, err error) {
 	now := n.Now()
-	n.View(func(m *state.Machine) { answer, err = m.SQLQuery(sql, args, now) })
+	// The turn comes: what others ask ends after a set amount of work.
+	if busy := n.Ask(context.Background(), func(m *state.Machine) { answer, err = m.SQLQuery(sql, args, now) }); busy != nil {
+		return nil, busy
+	}
 	return answer, err
 }
 

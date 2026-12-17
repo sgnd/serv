@@ -1,0 +1,144 @@
+package state
+
+import (
+	"hash/maphash"
+	"iter"
+	"strings"
+)
+
+// table is the flat map of a machine. A copy of it is a picture that stays
+// as it is, and is made at once however much there is: what changes the
+// table makes new nodes and leaves the old ones alone. So a question is
+// answered from a picture while the next entries are applied.
+//
+// It is a binary tree by key that is also a heap by a number drawn from the
+// key, which keeps it shallow. The numbers differ from computer to computer,
+// so nobody can choose keys that make it deep, and nothing that counts
+// depends on them: the order of the keys does not.
+type table struct {
+	root *node
+	len  int
+}
+
+type node struct {
+	key         string
+	value       []byte
+	rank        uint64
+	left, right *node
+}
+
+var rankSeed = maphash.MakeSeed()
+
+func (t table) get(key string) ([]byte, bool) {
+	for n := t.root; n != nil; {
+		switch c := strings.Compare(key, n.key); {
+		case c < 0:
+			n = n.left
+		case c > 0:
+			n = n.right
+		default:
+			return n.value, true
+		}
+	}
+	return nil, false
+}
+
+// at is the value of key, nil when there is none.
+func (t table) at(key string) []byte {
+	v, _ := t.get(key)
+	return v
+}
+
+// set keeps value itself: nobody may change it afterwards.
+func (t *table) set(key string, value []byte) {
+	if _, ok := t.get(key); !ok {
+		t.len++
+	}
+	t.root = t.root.with(key, value, maphash.String(rankSeed, key))
+}
+
+func (t *table) del(key string) {
+	if _, ok := t.get(key); ok {
+		t.len--
+		t.root = t.root.without(key)
+	}
+}
+
+// with is the tree with one value more, or another value.
+func (n *node) with(key string, value []byte, rank uint64) *node {
+	if n == nil {
+		return &node{key: key, value: value, rank: rank}
+	}
+	c := *n
+	switch o := strings.Compare(key, n.key); {
+	case o < 0:
+		c.left = n.left.with(key, value, rank)
+		if l := c.left; l.rank > c.rank { // l is new: it may be changed
+			c.left, l.right = l.right, &c
+			return l
+		}
+	case o > 0:
+		c.right = n.right.with(key, value, rank)
+		if r := c.right; r.rank > c.rank {
+			c.right, r.left = r.left, &c
+			return r
+		}
+	default:
+		c.value = value
+	}
+	return &c
+}
+
+// without is the tree without key, which is in it.
+func (n *node) without(key string) *node {
+	o := strings.Compare(key, n.key)
+	if o == 0 {
+		return join(n.left, n.right)
+	}
+	c := *n
+	if o < 0 {
+		c.left = n.left.without(key)
+	} else {
+		c.right = n.right.without(key)
+	}
+	return &c
+}
+
+// join makes one tree of two; the keys of a come before those of b.
+func join(a, b *node) *node {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	case a.rank > b.rank:
+		c := *a
+		c.right = join(a.right, b)
+		return &c
+	}
+	c := *b
+	c.left = join(a, b.left)
+	return &c
+}
+
+// from gives the keys that begin with prefix and their values, in order.
+func (t table) from(prefix string) iter.Seq2[string, []byte] {
+	return func(yield func(string, []byte) bool) { t.root.from(prefix, yield) }
+}
+
+func (n *node) from(prefix string, yield func(string, []byte) bool) bool {
+	if n == nil {
+		return true
+	}
+	has := strings.HasPrefix(n.key, prefix)
+	if n.key >= prefix && !n.left.from(prefix, yield) {
+		return false
+	}
+	if has && !yield(n.key, n.value) {
+		return false
+	}
+	if n.key < prefix || has {
+		return n.right.from(prefix, yield)
+	}
+	return true
+}

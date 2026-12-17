@@ -32,14 +32,11 @@ func (o *overlay) grows(n int) error {
 
 // commit makes the writes those of the machine.
 func (o *overlay) commit() {
-	if o.m.data == nil {
-		o.m.data = map[string][]byte{}
-	}
 	for k, v := range o.writes {
 		if v == nil {
-			delete(o.m.data, k)
+			o.m.data.del(k)
 		} else {
-			o.m.data[k] = v
+			o.m.data.set(k, v)
 		}
 	}
 }
@@ -49,7 +46,7 @@ func (o *overlay) SQLImage() []byte {
 	if image, ok := o.writes[pSQL+"main"]; ok {
 		return image
 	}
-	return o.m.data[pSQL+"main"]
+	return o.m.data.at(pSQL + "main")
 }
 
 // SetSQLImage puts another database in its place.
@@ -155,8 +152,8 @@ func (o *overlay) del(key string)               { o.writes[key] = nil }
 func (o *overlay) Keys(prefix string) ([]string, int) {
 	var keys []string
 	prefix = pKV + prefix
-	for k := range o.m.data {
-		if _, changed := o.writes[k]; !changed && strings.HasPrefix(k, prefix) {
+	for k := range o.m.data.from(prefix) {
+		if _, changed := o.writes[k]; !changed {
 			keys = append(keys, k[len(pKV):])
 		}
 	}
@@ -166,7 +163,7 @@ func (o *overlay) Keys(prefix string) ([]string, int) {
 		}
 	}
 	slices.Sort(keys) // the order of a map is not the same twice
-	return keys, len(o.m.data) + len(o.writes)
+	return keys, o.m.data.len + len(o.writes)
 }
 
 func (o *overlay) Get(key string) ([]byte, bool) {

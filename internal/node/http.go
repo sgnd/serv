@@ -119,7 +119,12 @@ func (n *Node) Handler() http.Handler {
 		}
 		var err error
 		var out []byte
-		n.View(func(m *state.Machine) { out, err = m.SQLQuery(req.SQL, req.Args, uint64(time.Now().Unix())) })
+		if busy := n.Ask(r.Context(), func(m *state.Machine) {
+			out, err = m.SQLQuery(req.SQL, req.Args, uint64(time.Now().Unix()))
+		}); busy != nil {
+			http.Error(w, busy.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		if err != nil {
 			appError(w, err)
 			return
@@ -238,10 +243,15 @@ func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if fits { // a file of the site is served whatever the headers; only the app is given them
-			out, err = m.Query([]byte(http.MethodGet+" "+target+"\n"), headers, uint64(time.Now().Unix()))
-		}
 	})
+	if !found && fits { // a file of the site is served whatever the headers; only the app is given them
+		if busy := n.Ask(r.Context(), func(m *state.Machine) {
+			out, err = m.Query([]byte(http.MethodGet+" "+target+"\n"), headers, uint64(time.Now().Unix()))
+		}); busy != nil {
+			http.Error(w, busy.Error(), http.StatusServiceUnavailable)
+			return
+		}
+	}
 	switch {
 	case !found && !fits:
 		tooLarge()
