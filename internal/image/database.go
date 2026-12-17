@@ -68,6 +68,10 @@ func (c Container) prepare(ctx context.Context, log io.Writer) (Container, error
 	if count == 0 {
 		return c, fmt.Errorf("it made no files in %s", strings.Join(volumes, ", "))
 	}
+	const most = 60 << 20 // they are put in the volume in one piece of work, which writes at most state.MaxWritten
+	if size > most {
+		return c, fmt.Errorf("the files it starts with are %d MiB, and can be %d: put large data in later, with requests", size>>20, most>>20)
+	}
 	fmt.Fprintf(log, "serv: %s: %d files, %d MiB\n", c.Name, count, size>>20)
 	c.Mounts = slices.DeleteFunc(slices.Clone(c.Mounts), func(m Mount) bool { return m.Volume == "" && slices.Contains(volumes, m.Target) })
 	for i, v := range volumes {

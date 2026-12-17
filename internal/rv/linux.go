@@ -311,7 +311,7 @@ func (m *Machine) syscall() bool {
 			mapFixed     = 0x10
 			mapAnonymous = 0x20
 		)
-		var content []byte // of the file, when it is the memory of one
+		var content *stored // the file, when it is the memory of one
 		if flags := m.X[13]; flags&mapAnonymous == 0 {
 			const shared, write = 1, 2
 			f := m.file(m.X[14])
@@ -323,7 +323,7 @@ func (m *Machine) syscall() bool {
 			case m.X[15]%PageSize != 0:
 				ret = fail(eINVAL)
 			default:
-				content = f.piece(m.X[15], a1)
+				content = f.stored
 			}
 			if ret != 0 {
 				break
@@ -360,16 +360,19 @@ func (m *Machine) syscall() bool {
 			m.write(kMmapNext, 8, next+length)
 			ret = next
 		}
-		if int64(ret) > 0 && len(content) > 0 {
-			n := min(a1, uint64(len(content)))
-			m.Load(ret, content[:n]) // fits: checked above
+		if int64(ret) > 0 && content != nil {
+			from := min(m.X[15], content.size())
+			n := min(a1, content.size()-from)
 			m.charge(n)
+			for at := uint64(0); at < n && m.Halt == Running; at += BlockSize { // it can be more than there is room for
+				m.Load(ret+at, content.piece(from+at, min(BlockSize, n-at))) // fits: checked above
+			}
 		}
 	case 215: // munmap(address, length): the memory is gone, and reads as zero when handed out again
 		length := (a1 + PageSize - 1) &^ (PageSize - 1)
 		next := m.kernel(kMmapNext)
 		if p := m.pieceAt(a0); p != nil && p.length == length {
-			m.gives(m.self().memory, p.id)
+			m.gives(m.self().memory, p.id, 1)
 		}
 		if a0 >= mmapBase && a0%PageSize == 0 && a0 <= next && length <= next-a0 {
 			m.drop(a0, length)
@@ -734,7 +737,7 @@ look:
 		if earliest != 0 {
 			sleeper = 0
 		}
-		m.Cycles += uint64(len(m.threads)) / 4
+		m.Cycles += 1 + uint64(len(m.threads))/4
 		for k := 1; k <= len(m.threads); k++ {
 			i := (m.current + k) % len(m.threads)
 			t := &m.threads[i]
