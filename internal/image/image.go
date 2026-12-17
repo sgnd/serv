@@ -323,7 +323,7 @@ func real(files map[string]node, name string, last bool) string {
 			name, changed = strings.TrimPrefix(path.Clean(to+name[end:]), "/"), true
 			break
 		}
-		if !changed {
+		if !changed || len(name) > maxName {
 			break
 		}
 	}
@@ -369,6 +369,9 @@ func lay(files map[string]node, layer []byte, left *budget) error {
 			return fmt.Errorf("a layer of the image: %w", err)
 		}
 		name := real(files, strings.TrimPrefix(path.Clean("/"+h.Name), "/"), false)
+		if len(name) > maxName { // a link can lead to a longer one
+			return fmt.Errorf("a layer of the image: a name longer than %d bytes", maxName)
+		}
 		dir, base := path.Split(name)
 		dir = strings.TrimSuffix(dir, "/")
 		switch {

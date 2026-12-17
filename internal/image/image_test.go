@@ -212,6 +212,10 @@ func TestAnImageIsBounded(t *testing.T) {
 	if _, err := Pack(context.Background(), saved(t, about, archive(t, entry{name: strings.Repeat("a/", 50_000) + "b"})), nil, io.Discard); err == nil || !strings.Contains(err.Error(), "name longer") {
 		t.Errorf("a name of 100000 bytes: %v", err)
 	}
+	grows := archive(t, entry{name: "l", kind: tar.TypeSymlink, link: "l/" + strings.Repeat("a/", 2000)}, entry{name: "l/b"})
+	if _, err := Pack(context.Background(), saved(t, about, grows), nil, io.Discard); err == nil || !strings.Contains(err.Error(), "name longer") {
+		t.Errorf("a name that grows: %v", err)
+	}
 	stopped, stop := context.WithCancel(context.Background())
 	stop()
 	if _, err := Pack(stopped, saved(t, about), nil, io.Discard); !errors.Is(err, context.Canceled) {
