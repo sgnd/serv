@@ -237,7 +237,7 @@ the app is then a package, a tar archive with the program as the file
 code; an archive made with `tar` works the same. What the program writes is stored for
 the app and lies over the files of the package: a file can be written
 over, a folder lists both. A file a program writes holds at most 1 MiB, a
-package at most 64 MiB, and 128 MiB when it is unpacked.
+package at most 128 MiB, and 256 MiB when it is unpacked.
 
 A container image is an app too, from an ordinary Dockerfile. That is how
 an app in Python or JavaScript runs (`examples/python-notes`):
