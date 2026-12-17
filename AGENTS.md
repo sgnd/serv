@@ -1,0 +1,36 @@
+# AGENTS.md
+
+For AI agents and people who change this repository. How serv works: [docs/design.md](docs/design.md). What runs on it: [docs/compatibility.md](docs/compatibility.md), the one list; do not repeat it elsewhere. How to use serv: [skills/serv/SKILL.md](skills/serv/SKILL.md).
+
+## Rules of the code
+
+- Every node must come to the same state from the same log. Nothing that decides an answer, a count of steps, a stop or a hash may depend on the order of a map, the clock or the kind of the computer, a cache, or whether a machine was copied.
+- Work has a price in steps, about 10 ns for one. New work in `internal/rv` gets a price and a line in the price benchmark.
+- What a program can make a node hold in memory has a limit.
+- No code for older versions: rename, and change every caller in the same change.
+- A new dependency needs a reason in the description of the change.
+
+## Checks
+
+```sh
+gofmt -l cmd internal sdk examples
+go vet ./...
+go test ./...
+```
+
+Tests with a chain, a Redis, or an image beside them are skipped unless a variable names it; the comment above each test says which. CI runs on two kinds of processors.
+
+## Where things are
+
+| Folder | What |
+|---|---|
+| `cmd/serv` | The command |
+| `internal/node` | A node: follows the log, answers requests |
+| `internal/state` | The state machine: the log in, the state of all services out |
+| `internal/rv` | The RISC-V machine and the system calls of Linux |
+| `internal/cgi` | Packages of Linux programs, and the servers in them |
+| `internal/image`, `internal/compose` | Container images and compose files |
+| `internal/wasm` | WebAssembly apps |
+| `internal/sqldb`, `internal/wire` | SQL; the protocols of Redis and Postgres |
+| `internal/chain`, `internal/evm` | The log, and the EVM chain it is on |
+| `internal/court`, `contracts` | Disputes; the contracts |
