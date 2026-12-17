@@ -185,3 +185,11 @@ func FuzzRead(f *testing.F) {
 	f.Add("services: {a: {image: x, ports: [1], volumes: [a:/b], command: 'a b'}}")
 	f.Fuzz(func(t *testing.T, text string) { _, _ = read(t, text) })
 }
+
+// Who waits for a service that may be left out does not wait.
+func TestWaitingForWhatMayBeLeftOut(t *testing.T) {
+	p, err := read(t, `services: {a: {image: x, ports: ["1:1"], depends_on: {m: {condition: service_completed_successfully, required: false}}}, m: {image: x, profiles: [p]}}`)
+	if err != nil || len(p.Services) != 1 || len(p.Services[0].After) != 0 {
+		t.Errorf("%+v, %v", p, err)
+	}
+}

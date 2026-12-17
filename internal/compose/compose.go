@@ -56,6 +56,7 @@ type Service struct {
 	Mounts     []Mount
 	After      []string // the services that have to end well before it starts
 	healthy    []string // those that should be ready; they start together
+	optional   []string // those of After that may be left out of the file
 }
 
 // Build is how the image of a service is made.
@@ -194,7 +195,11 @@ func (p *Project) check() error {
 			fronts = append(fronts, i)
 		}
 		s.After = slices.DeleteFunc(s.After, func(name string) bool { // a database never ends
-			return slices.ContainsFunc(p.Services, func(o Service) bool { return o.Name == name && o.Kind != App })
+			there := slices.IndexFunc(p.Services, func(o Service) bool { return o.Name == name })
+			if there < 0 {
+				return slices.Contains(s.optional, name)
+			}
+			return p.Services[there].Kind != App
 		})
 		p.Services[i].After = s.After
 	}
@@ -379,6 +384,7 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 	if in.DependsOn.Kind == yaml.MappingNode {
 		var on map[string]struct {
 			Condition string `yaml:"condition"`
+			Required  *bool  `yaml:"required"`
 		}
 		if err := in.DependsOn.Decode(&on); err != nil {
 			return s, nil, fmt.Errorf("depends_on: %w", err)
@@ -386,6 +392,9 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 		for _, other := range slices.Sorted(maps.Keys(on)) {
 			if on[other].Condition == "service_completed_successfully" {
 				s.After = append(s.After, other)
+				if r := on[other].Required; r != nil && !*r {
+					s.optional = append(s.optional, other)
+				}
 			} else if on[other].Condition == "service_healthy" {
 				s.healthy = append(s.healthy, other)
 			}

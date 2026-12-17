@@ -124,12 +124,50 @@ func TestImagesThatMakeNoApp(t *testing.T) {
 			{Name: "a", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", File: []byte("1")}}},
 			{Name: "b", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", File: []byte("2")}}},
 		},
+		"another folder in it": {
+			{Name: "a", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", Files: map[string][]byte{"one": nil}}}},
+			{Name: "b", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", Files: map[string][]byte{"two": nil}}}},
+		},
+		"another volume in it": {
+			{Name: "a", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", Volume: "w"}}},
+			{Name: "b", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", Volume: "u"}}},
+		},
+		"a file over a volume in it": {
+			{Name: "a", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", Volume: "w"}}},
+			{Name: "b", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", File: []byte("1")}}},
+		},
 		"no image":        {{Name: "a", Archive: []byte("no")}},
 		"it does not run": {{Name: "a", Archive: img, Front: 80}},
 		"too many":        make([]Container, 40),
 	} {
 		if _, err := Compose(context.Background(), list, nil, nil, sqldb.Engine{}, io.Discard); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// A service and its worker often have the very same mounts, one in another.
+func TestTwoContainersWithTheSameMounts(t *testing.T) {
+	img := saved(t, about, archive(t, entry{name: "opt/run", data: string(elf)}, entry{name: "app/src/a", data: "1"}, entry{name: "app/b", data: "2"}))
+	mounts := []Mount{
+		{Target: "app", Volume: "code"}, {Target: "app/src", Volume: "src"}, {Target: "app/src/deep", Volume: "deep"},
+		{Target: "app/conf", Files: map[string][]byte{"c": []byte("3"), "d": []byte("4")}}, {Target: "app/conf/c", File: []byte("5")},
+	}
+	all, _, err := together(context.Background(), []Container{{Name: "web", Archive: img, Mounts: mounts}, {Name: "worker", Archive: img, Mounts: mounts}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		".volumes/src/a": "1", ".volumes/code/b": "2", ".volumes/code/conf/c": "5", ".volumes/code/conf/d": "4",
+		"web/app": "-> /.volumes/code", "worker/app": "-> /.volumes/code", ".volumes/code/src": "-> /.volumes/src", ".volumes/src/deep": "-> /.volumes/deep",
+	} {
+		n, there := all[name]
+		have := string(n.data)
+		if n.target != "" {
+			have = "-> " + n.target
+		}
+		if !there || have != want {
+			t.Errorf("%s: %q, want %q", name, have, want)
 		}
 	}
 }
