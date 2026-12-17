@@ -54,6 +54,11 @@ Usage:
         contract is put on the chain and its address is printed. An app that
         does not exist yet is created with this account as its owner.
 
+  serv host   -rpc url -contract 0x... -apps file [-rent 0x...] [-addr host:port]
+        Run one node for many apps that are on the chain already: the names
+        in the file, one on a line. App shop is served at shop.localhost and
+        the port. Change the file, and apps start and stop; the others go on.
+
   serv up     [-f serv.yaml | docker-compose.yml]
         Bring up everything one file describes: for each app, build it, start
         a node, put its code and its static site on the chain, and serve.

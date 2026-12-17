@@ -157,7 +157,8 @@ func (n *Node) Handler() http.Handler {
 // code and spend gas with the node's account.
 //
 //   - A node on a loopback address answers only to a loopback host name, so a
-//     foreign name pointed at 127.0.0.1 (DNS rebinding) is refused.
+//     foreign name pointed at 127.0.0.1 (DNS rebinding) is refused. A name that
+//     ends in .localhost is this computer too, and nobody can own one.
 //   - A request that changes something must come from the node's own pages:
 //     an Origin that is not this host, or a browser saying "cross-site", is refused.
 func Guard(next http.Handler) http.Handler {
@@ -167,7 +168,7 @@ func Guard(next http.Handler) http.Handler {
 			host = h
 		}
 		if local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok && local.IP.IsLoopback() {
-			if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			if ip := net.ParseIP(host); host != "localhost" && !strings.HasSuffix(host, ".localhost") && (ip == nil || !ip.IsLoopback()) {
 				http.Error(w, "this node listens on a local address and answers only to localhost", http.StatusForbidden)
 				return
 			}

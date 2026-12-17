@@ -211,9 +211,11 @@ func TestHTTP(t *testing.T) {
 	}
 	own := strings.TrimPrefix(srv.URL, "http://")
 	for name, got := range map[string]int{
-		"write with a foreign Origin":     hostile("PUT", "", "Origin", "https://evil.example"),
-		"write marked cross-site":         hostile("PUT", "", "Sec-Fetch-Site", "cross-site"),
-		"read through a rebound DNS name": hostile("GET", "evil.example:80"),
+		"write with a foreign Origin":        hostile("PUT", "", "Origin", "https://evil.example"),
+		"write marked cross-site":            hostile("PUT", "", "Sec-Fetch-Site", "cross-site"),
+		"read through a rebound DNS name":    hostile("GET", "evil.example:80"),
+		"read through localhost.evil":        hostile("GET", "localhost.evil.example"),
+		"write from the page of another app": hostile("PUT", "two.localhost:80", "Origin", "http://one.localhost:80"),
 	} {
 		if got != http.StatusForbidden {
 			t.Errorf("%s = %d, want 403", name, got)
@@ -223,7 +225,11 @@ func TestHTTP(t *testing.T) {
 		t.Errorf("write from the node's own page = %d, want 200", got)
 	}
 
-	if code, got := do("GET", "/_serv/status", ""); code != 200 || !strings.Contains(got, `"applied":8`) {
-		t.Fatalf("GET /status = %d %s; want 8 applied entries", code, got)
+	if got := hostile("PUT", "one.localhost:80", "Origin", "http://one.localhost:80"); got != http.StatusOK {
+		t.Errorf("write at the name of an app on this computer = %d, want 200", got)
+	}
+
+	if code, got := do("GET", "/_serv/status", ""); code != 200 || !strings.Contains(got, `"applied":9`) {
+		t.Fatalf("GET /status = %d %s; want 9 applied entries", code, got)
 	}
 }

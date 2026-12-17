@@ -91,6 +91,18 @@ SERV_KEY=<another key> go run ./cmd/serv node -rpc http://127.0.0.1:8545 -contra
 
 It replays the log and serves the same site and the same answers. It cannot write until the owner allows its account in the contract.
 
+### Many apps in one node
+
+Put the names of apps that are on the chain in a file, one on a line, and one node serves them all, each at its own name:
+
+```sh
+printf 'shop\nblog\n' > apps.txt
+serv host -rpc <url> -contract 0x... -apps apps.txt
+curl http://shop.localhost:7378/
+```
+
+Add a name and that app starts; take one out and it stops. The others do not notice. While the chain does not answer, reading goes on and writing waits. `go test -v -run TestTwentyApps ./internal/cgi` measures what twenty apps take on your computer.
+
 ### The services by hand
 
 Every path outside `/_serv/` belongs to the app. The services are under `/_serv/`:

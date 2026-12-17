@@ -20,7 +20,8 @@ import (
 // Twenty apps run in one node, each a server that keeps running. The test
 // writes down what they take: memory, the time to replay their logs, and
 // the time of a question while the others work. SERV_MANY_APP is a program
-// or package to measure in place of the small one, SERV_MANY the number.
+// or package to measure in place of the small one, SERV_MANY the
+// number of apps and SERV_MANY_WRITES that of the writes to each.
 func TestTwentyAppsInOneNode(t *testing.T) {
 	apps, writes := 20, 50
 	var code []byte
@@ -36,6 +37,9 @@ func TestTwentyAppsInOneNode(t *testing.T) {
 	}
 	if n, err := strconv.Atoi(os.Getenv("SERV_MANY")); err == nil {
 		apps = n
+	}
+	if n, err := strconv.Atoi(os.Getenv("SERV_MANY_WRITES")); err == nil {
+		writes = n
 	}
 	c := &chain.Mem{}
 	ctx := t.Context()
