@@ -120,6 +120,7 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 	if limit == 0 {
 		limit = DefaultLimit
 	}
+	m.Room = r.pages()
 	m.RunUntil(limit)
 	switch {
 	case m.FilesLost > 0:
@@ -128,6 +129,8 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 		return nil, fmt.Errorf("the program did not finish in %d steps", limit)
 	case m.Halt == rv.Waiting:
 		return nil, errors.New("the program listens on a port, but could not be kept as a server (see the limits of a server)")
+	case m.Halt == rv.FaultRoom:
+		return nil, fmt.Errorf("the program took more than %d KiB of memory", r.pages()*4)
 	case m.Halt != rv.Exited:
 		return nil, fmt.Errorf("the program stopped with fault %d at %#x", m.Halt, m.PC)
 	case m.Exit != 0:

@@ -184,8 +184,8 @@ curl http://127.0.0.1:7379/list
 
 In Go, `cgi.Serve(handler)` from the standard library is all it takes. The
 block time and the sender of a request are in `SERV_TIME` and `SERV_SENDER`.
-A request may take 250 million steps (about five seconds; bytes read and
-written count too). A program that fails or runs longer changes nothing.
+A request may take 250 million steps (about five to ten
+seconds; what system calls do counts too). A program that fails or runs longer changes nothing.
 
 A program that listens on a port instead is a server: serv starts it once
 and it stays running, with what it keeps in memory

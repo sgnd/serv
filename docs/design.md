@@ -144,8 +144,9 @@ copy runs until the program has closed the connection and sleeps again.
 For a request in the log the copy then takes the place of the machine and
 its hash is stored in the state, so nodes whose programs differ in memory
 differ in their state root. A server holds 128 MiB at most, and every page
-it holds is charged to the request as steps, because every request copies
-the machine and every request in the log hashes it. The answer is read by
+it holds is charged to the request as steps. A request works on a copy of the
+machine: memory is shared until one of the two writes to it, and the hash of
+a page that did not change is not made again. The answer is read by
 rules of serv's own, not by a library: whether an answer is accepted
 decides whether a request counts, so every node must decide the same. For a question, and for a request
 that fails or takes too long, the copy is thrown away. The wall clock of

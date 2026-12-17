@@ -50,6 +50,7 @@ func (r *Runner) start(hash [32]byte, code []byte, store state.Store) {
 		m.Service = s
 	}
 	r.sum = nil
+	m.Room = r.pages()
 	m.RunUntil(StartLimit)
 	if m.Halt == rv.Waiting && m.FilesLost == 0 && m.Pages() <= r.pages() {
 		m.Files, m.Service = nil, nil
@@ -80,7 +81,7 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 	if limit == 0 {
 		limit = DefaultLimit
 	}
-	work := uint64(r.server.Pages()) * pageSteps
+	work := uint64(r.server.Pages())*pageSteps + r.server.OpenSize()/16
 	if work >= limit {
 		return nil, fmt.Errorf("the program holds too much memory to answer in %d steps", limit)
 	}
@@ -116,6 +117,8 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 		return nil, fmt.Errorf("the program did not answer in %d steps", limit)
 	case m.Halt == rv.Exited:
 		return nil, fmt.Errorf("the program ended with code %d instead of answering: %s", m.Exit, tail(m.LinuxErrors()))
+	case m.Halt == rv.FaultRoom:
+		return nil, fmt.Errorf("the program took more than %d KiB of memory", r.pages()*4)
 	case m.Halt != rv.Waiting:
 		return nil, fmt.Errorf("the program stopped with fault %d at %#x", m.Halt, m.PC)
 	}

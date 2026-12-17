@@ -343,7 +343,7 @@ func TestMemoryRoot(t *testing.T) {
 	x.Load(0x9000, []byte("b"))
 	y.Load(0x9000, []byte("b"))
 	y.Load(0x1000, []byte("a"))
-	if x.MemoryRoot() != y.MemoryRoot() || !bytes.Equal(x.pages[1][:1], []byte("a")) {
+	if x.MemoryRoot() != y.MemoryRoot() || !bytes.Equal(x.pages[1].data[:1], []byte("a")) {
 		t.Error("the root depends on the order pages were written in")
 	}
 }

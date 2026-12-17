@@ -297,3 +297,176 @@ func TestAProgramIsStartedThroughItsLoader(t *testing.T) {
 		}
 	}
 }
+
+// A read into pieces that waits is made again as it was: on the same file.
+func TestAReadIntoPiecesWaits(t *testing.T) {
+	m := linuxMachine(ecallWord)
+	event := uint64(sys(m, 19, 0, 0))
+	m.write(scratch, 8, scratch+64)
+	m.write(scratch+8, 8, 8)
+	m.threads = append(m.threads, thread{pc: 0x1000})
+	m.PC, m.X[17], m.X[10], m.X[11], m.X[12] = 0x1000, 65, event, scratch, 1
+	m.Step()
+	m.sock(event).pos = 7
+	m.happened(m.sock(event))
+	m.threads[1].dead = true
+	m.schedule()
+	m.Step()
+	if got, _ := m.read(scratch+64, 8); m.X[10] != 8 || got != 7 {
+		t.Errorf("it answered %d, value %d", int64(m.X[10]), got)
+	}
+}
+
+// A pipe cannot become something else, and a writer whose reader is not
+// there has none, whatever took its number.
+func TestAPipeStaysAPipe(t *testing.T) {
+	m, poller, r, w := waiter(t)
+	if got := sys(m, 201, r); got != -eINVAL {
+		t.Errorf("listen on a pipe: %d", got)
+	}
+	m.watchFor(poller, 1, w, pollOut)
+	m.net.socks[r-socketBase] = nil
+	if got := sys(m, callPut, w, scratch, 1); got != -ePIPE {
+		t.Errorf("no reader: %d", got)
+	}
+	m.net.socks[r-socketBase] = &socket{kind: sockConnection, in: make([]byte, 2*pipeSize)}
+	if got := sys(m, callPut, w, scratch, 1<<30); got != -ePIPE {
+		t.Errorf("another socket has its number: %d", got)
+	}
+	if got := sys(m, 22, poller, scratch+512, 8, 0); got != 1 {
+		t.Errorf("the poller: %d", got)
+	}
+}
+
+func TestAPollerTellsOnceWhenAsked(t *testing.T) {
+	m, poller, r, w := waiter(t)
+	m.watchFor(poller, 1, r, pollIn|pollOnce)
+	sys(m, 57, w)
+	for i, want := range []int64{1, 0} {
+		if got := sys(m, 22, poller, scratch+512, 8, 0); got != want {
+			t.Errorf("look %d: %d", i, got)
+		}
+	}
+	m.watchFor(poller, 3, r, pollIn|pollOnce)
+	if got := sys(m, 22, poller, scratch+512, 8, 0); got != 1 {
+		t.Errorf("asked again: %d", got)
+	}
+}
+
+// Programs write a file beside the old one and put it in its place while it
+// is open, and remove files they go on using.
+func TestOpenFilesAreRenamedAndRemoved(t *testing.T) {
+	s := shelf{}
+	m := fileMachine(s)
+	m.Load(nameAt, []byte("new\x00"))
+	m.Load(nameAt+64, []byte("old\x00"))
+	m.Load(scratch, []byte("text"))
+	const create = 0x42
+	fd := uint64(sys(m, 56, atHere, nameAt, create))
+	sys(m, callPut, fd, scratch, 4)
+	if got := sys(m, 82, fd); got != 0 || string(s["new"]) != "text" {
+		t.Errorf("fsync: %d, %q", got, s)
+	}
+	sys(m, callPut, fd, scratch, 4)
+	if got := sys(m, 276, atHere, nameAt, atHere, nameAt+64, 0); got != 0 || string(s["old"]) != "texttext" || s["new"] != nil {
+		t.Errorf("rename: %d, %q", got, s)
+	}
+	sys(m, 57, fd)
+	fd = uint64(sys(m, 56, atHere, nameAt, create))
+	sys(m, callPut, fd, scratch, 4)
+	if got := sys(m, 35, atHere, nameAt, 0); got != 0 {
+		t.Errorf("remove what is only open: %d", got)
+	}
+	if sys(m, 57, fd); s["new"] != nil {
+		t.Error("a file that was removed is back")
+	}
+	m.write(nameAt, 1, 0)
+	if got := sys(m, 79, atHere, nameAt, scratch, 0); got != -eNOENT {
+		t.Errorf("an empty name: %d", got)
+	}
+}
+
+// New memory never lies over memory that was asked for at an address.
+func TestMemoryAtAnAddressIsNotHandedOutAgain(t *testing.T) {
+	m := linuxMachine(ecallWord)
+	const at = mmapBase + 4*PageSize
+	if got := sys(m, 222, at, PageSize, 3, 0x32, 0, 0); got != at {
+		t.Fatalf("fixed: %#x", got)
+	}
+	if got := sys(m, 222, 0, 8*PageSize, 3, 0x22, 0, 0); got < at+PageSize {
+		t.Errorf("new memory at %#x", got)
+	}
+}
+
+// Work a program asks for has its price, and memory a limit.
+func TestWorkIsCharged(t *testing.T) {
+	steps := func(m *Machine, number uint64, args ...uint64) uint64 {
+		before := m.Cycles
+		sys(m, number, args...)
+		return m.Cycles - before
+	}
+	m, _, r, _ := waiter(t)
+	if got := steps(m, 65, r, 0x40000, 1024); got < 1024 {
+		t.Errorf("1024 empty pieces cost %d steps", got)
+	}
+	if got := steps(m, 73, 0x40000, 1024, scratch); got < 1024 {
+		t.Errorf("poll of 1024 cost %d steps", got)
+	}
+	for i := range uint64(1000) {
+		m.write(mmapBase+i*PageSize, 1, 1)
+	}
+	if got := steps(m, 222, 0xc0000000, 0x20000000, 3, 0x32, 0, 0); got < 1000 {
+		t.Errorf("looking at 1000 pages cost %d steps", got)
+	}
+	m.Room = m.Pages() + 1
+	m.write(0x3000_0000, 1, 1)
+	if m.Halt != Running {
+		t.Error("halted within its room")
+	}
+	if m.write(0x3100_0000, 1, 1); m.Halt != FaultRoom {
+		t.Errorf("halt %d after taking too much", m.Halt)
+	}
+	// A file that is only read is hashed once, however often it is open.
+	m = fileMachine(shelf{"lib": make([]byte, 1000)})
+	m.Load(nameAt, []byte("lib\x00"))
+	for range 3 {
+		sys(m, 56, atHere, nameAt, 0)
+	}
+	m.Hash()
+	if len(m.digests) != 1 || !m.files[2].known || m.OpenSize() != 0 {
+		t.Errorf("%d digests", len(m.digests))
+	}
+}
+
+// Copies of a machine share memory until one writes, and never see each
+// other's writes; the hash is that of a machine that was never copied.
+func TestCopiesShareMemory(t *testing.T) {
+	a, plain := linuxMachine(ecallWord), linuxMachine(ecallWord)
+	set := func(m *Machine, addr, v uint64) { m.write(addr, 8, v) }
+	for i := range uint64(600) { // more pages than places in near
+		set(a, scratch+i*PageSize, i)
+		set(plain, scratch+i*PageSize, i)
+	}
+	a.Hash()
+	b := a.Clone()
+	set(b, scratch, 99)
+	set(a, scratch+8, 1)
+	c := b.Clone()
+	set(b, scratch, 100)
+	set(plain, scratch+8, 1)
+	for name, got := range map[string][2]uint64{"a": {first(a), 0}, "b": {first(b), 100}, "c": {first(c), 99}} {
+		if got[0] != got[1] {
+			t.Errorf("%s holds %d, want %d", name, got[0], got[1])
+		}
+	}
+	if a.Hash() != plain.Hash() {
+		t.Error("the hash of a machine that was copied differs")
+	}
+	set(a, scratch, 5) // after a hash, the root of the page is made anew
+	set(plain, scratch, 5)
+	if a.Hash() != plain.Hash() {
+		t.Error("a write after a hash is not in the next one")
+	}
+}
+
+func first(m *Machine) uint64 { v, _ := m.read(scratch, 8); return v }

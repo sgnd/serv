@@ -23,7 +23,8 @@ import (
 // is stored for the app and lies over them.
 //
 // The archive is read here, byte by byte, so that every node accepts and
-// refuses the same packages whatever it was built with.
+// refuses the same packages. What is packed with gzip is unpacked by the
+// library of Go: the nodes of one chain are built with the same Go.
 
 // ProgramName is the name of the program in a package.
 const ProgramName = "app"
@@ -256,7 +257,11 @@ func unpack(code []byte) (*pack, error) {
 				if !strings.HasPrefix(target, "/") {
 					target = path.Dir("/"+clean) + "/" + target
 				}
-				p.links[clean] = strings.TrimPrefix(path.Clean(target), "/")
+				target = strings.TrimPrefix(path.Clean(target), "/")
+				if len(target) > rv.MaxFileName {
+					return nil, fmt.Errorf("the link %q leads to a name longer than %d bytes", clean, rv.MaxFileName)
+				}
+				p.links[clean] = target
 			default:
 				p.files[clean] = data
 			}
@@ -299,9 +304,14 @@ func unpack(code []byte) (*pack, error) {
 		dir := strings.TrimPrefix(path.Dir(name), ".")
 		p.folders[dir] = append(p.folders[dir], path.Base(name))
 	}
+	looked := 0
 	for name := range p.links {
 		dir, entry := strings.TrimPrefix(path.Dir(name), "."), path.Base(name)
-		if _, folder := p.folders[p.follow(name)]; folder {
+		end, work := p.follow(name)
+		if looked += work; looked > 1<<20 { // a chain of chains: an image needs a few thousand
+			return nil, errors.New("the links of the package lead on too far")
+		}
+		if _, folder := p.folders[end]; folder {
 			entry += "/"
 		}
 		p.folders[dir] = append(p.folders[dir], entry)
@@ -320,16 +330,32 @@ func unpack(code []byte) (*pack, error) {
 // most one argument, and its own name after that.
 func (p *pack) start() {
 	p.args = []string{ProgramName}
-	first := p.files[p.follow(ProgramName)]
+	file := func(name string) []byte {
+		name, _ = p.follow(strings.TrimPrefix(path.Clean("/"+name), "/"))
+		return p.files[name]
+	}
+	first := file(ProgramName)
 	if line, ok := bytes.CutPrefix(first, []byte("#!")); ok {
 		line, _, _ = bytes.Cut(line[:min(len(line), 256)], []byte("\n"))
-		name, arg, _ := strings.Cut(strings.Trim(string(line), " \t\r"), " ")
+		text := strings.Trim(string(line), " \t\r")
+		name, arg := text, ""
+		if i := strings.IndexAny(text, " \t"); i >= 0 {
+			name, arg = text[:i], strings.Trim(text[i:], " \t")
+		}
+		if path.Base(name) == "env" && arg != "" { // it looks for the program; one program cannot start another here
+			for _, dir := range []string{"/usr/local/bin/", "/usr/bin/", "/bin/"} {
+				if !strings.ContainsAny(arg, " \t/") && len(file(dir+arg)) > 0 {
+					name, arg = dir+arg, ""
+					break
+				}
+			}
+		}
 		p.args = []string{name}
-		if arg = strings.Trim(arg, " \t"); arg != "" {
+		if arg != "" {
 			p.args = append(p.args, arg)
 		}
 		p.args = append(p.args, "/"+ProgramName)
-		first = p.files[p.follow(strings.TrimPrefix(path.Clean("/"+name), "/"))]
+		first = file(name)
 	}
 	if bytes.HasPrefix(first, []byte("\x7fELF")) {
 		p.program = first
@@ -337,27 +363,29 @@ func (p *pack) start() {
 }
 
 // follow is the name of what name stands for, when it or a folder on the
-// way to it is a link.
-func (p *pack) follow(name string) string {
+// way to it is a link, and how many names were looked up for it.
+func (p *pack) follow(name string) (string, int) {
 	if len(p.links) == 0 {
-		return name
+		return name, 0
 	}
+	looked := 0
 	for range 40 { // as many as Linux follows
 		changed := false
 		for end := 0; end <= len(name) && !changed; end++ {
 			if end < len(name) && name[end] != '/' {
 				continue
 			}
+			looked++
 			if target, ok := p.links[name[:end]]; ok {
 				name = strings.TrimPrefix(path.Clean("/"+target+name[end:]), "/")
 				changed = true
 			}
 		}
-		if !changed {
+		if !changed || len(name) > rv.MaxFileName {
 			break
 		}
 	}
-	return name
+	return name, looked
 }
 
 // field is a text field of an archive: it ends at the first NUL.
@@ -395,12 +423,27 @@ type tree struct {
 	pack   *pack
 	frozen bool // nothing is kept: a program that starts
 
+	work   uint64   // what following links cost since Work was asked
 	listed bool     // names holds them all
 	names  []string // the stored files, in order
 }
 
+// Follow implements rv.Follower.
+func (t *tree) Follow(name string) string {
+	name, looked := t.pack.follow(name)
+	t.work += 4 * uint64(looked)
+	return name
+}
+
+// Work implements rv.Worker.
+func (t *tree) Work() uint64 {
+	work := t.work
+	t.work = 0
+	return work
+}
+
 func (t *tree) Read(name string) ([]byte, bool) {
-	name = t.pack.follow(name)
+	name = t.Follow(name)
 	if data, ok := t.store.Get(filePrefix + name); ok {
 		return data, true
 	}
@@ -409,7 +452,7 @@ func (t *tree) Read(name string) ([]byte, bool) {
 }
 
 func (t *tree) Write(name string, data []byte) error {
-	name = t.pack.follow(name)
+	name = t.Follow(name)
 	if t.frozen {
 		return errors.New("a program that starts keeps no files")
 	}
@@ -429,7 +472,7 @@ func (t *tree) Write(name string, data []byte) error {
 // written over, not taken away, and is as it was again when what lies over
 // it is removed.
 func (t *tree) Remove(name string) bool {
-	name = t.pack.follow(name)
+	name = t.Follow(name)
 	if t.frozen {
 		return false
 	}
@@ -459,7 +502,7 @@ func (t *tree) List(folder string) (entries []string, ok bool, work uint64) {
 		}
 		t.listed = true
 	}
-	folder = t.pack.follow(folder)
+	folder = t.Follow(folder)
 	entries, ok = t.pack.folders[folder]
 	entries = slices.Clone(entries)
 	prefix := ""

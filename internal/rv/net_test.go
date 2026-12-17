@@ -4,7 +4,7 @@ import "testing"
 
 // A copy of a machine goes its own way: what one does, the other does not see.
 func TestACopyOfAMachineIsItsOwn(t *testing.T) {
-	m := &Machine{Linux: true, pages: map[uint64]*[PageSize]byte{}, threads: make([]thread, 1)}
+	m := &Machine{Linux: true, pages: map[uint64]*page{}, threads: make([]thread, 1)}
 	m.write(0x1000, 8, 7)
 	m.files = []*openFile{{name: "a", data: []byte("one"), write: true}}
 	m.net = &network{socks: []*socket{{kind: sockListening}}, response: []byte("r")}
@@ -34,7 +34,7 @@ func TestACopyOfAMachineIsItsOwn(t *testing.T) {
 // Every part of a socket is in the hash.
 func TestSocketsAreInTheHash(t *testing.T) {
 	fresh := func() *Machine {
-		m := &Machine{Linux: true, pages: map[uint64]*[PageSize]byte{}, threads: make([]thread, 1)}
+		m := &Machine{Linux: true, pages: map[uint64]*page{}, threads: make([]thread, 1)}
 		m.net = &network{socks: []*socket{{kind: sockConnection, in: []byte("in"), out: []byte("out")}}}
 		return m
 	}
@@ -64,7 +64,7 @@ func TestSocketsAreInTheHash(t *testing.T) {
 
 // Only a server that waits takes a request.
 func TestDeliverNeedsAWaitingServer(t *testing.T) {
-	m := &Machine{Linux: true, pages: map[uint64]*[PageSize]byte{}, threads: make([]thread, 1)}
+	m := &Machine{Linux: true, pages: map[uint64]*page{}, threads: make([]thread, 1)}
 	if m.Deliver([]byte("x"), 1) {
 		t.Error("a machine without sockets took a request")
 	}

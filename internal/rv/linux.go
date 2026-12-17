@@ -172,6 +172,7 @@ func (m *Machine) loadImage(program []byte, base uint64) (image, error) {
 		return image{}, errors.New("the program's list of segments is broken")
 	}
 	img := image{entry: base + le.Uint64(program[24:]), count: count}
+	var loaded uint64
 	for i := range count {
 		seg := program[offset+i*segmentSize:]
 		from, vaddr, filesz, memsz := le.Uint64(seg[8:]), le.Uint64(seg[16:]), le.Uint64(seg[32:]), le.Uint64(seg[40:])
@@ -185,6 +186,10 @@ func (m *Machine) loadImage(program []byte, base uint64) (image, error) {
 			if filesz > memsz || from > size || filesz > size-from {
 				return image{}, errors.New("the program names more bytes than it has")
 			}
+			if loaded += filesz; loaded > size { // the same bytes many times: no linker does that
+				return image{}, errors.New("the program loads more bytes than it has")
+			}
+			m.charge(filesz)
 			if vaddr >= OutputBase-base || memsz > OutputBase-base-vaddr {
 				return image{}, errors.New("the program does not fit below the output area")
 			}
@@ -231,7 +236,9 @@ func (m *Machine) syscall() bool {
 	a0, a1, a2 := m.X[10], m.X[11], m.X[12]
 	fail := func(errno uint64) uint64 { return -errno }
 	if n := m.X[17]; n == 65 || n == 66 || n == 67 { // readv, writev, pread64
-		m.X[10] = m.vector()
+		if ret := m.vector(); !m.again { // else it is made once more, with what it was given
+			m.X[10] = ret
+		}
 		return true
 	}
 	if ret, handled := m.netCall(); handled {
@@ -240,11 +247,14 @@ func (m *Machine) syscall() bool {
 		}
 		return true
 	}
-	if ret, handled := m.fileCall(); handled {
+	ret, handled := m.fileCall()
+	if w, ok := m.Files.(Worker); ok {
+		m.Cycles += w.Work()
+	}
+	if handled {
 		m.X[10] = ret
 		return true
 	}
-	var ret uint64
 	switch m.X[17] {
 	case 278: // getrandom(buffer, length, flags)
 		ret = m.random(a0, a1)
@@ -346,6 +356,9 @@ func (m *Machine) syscall() bool {
 			} else {
 				m.drop(a0, length) // new memory reads as zero
 				ret = a0
+				if a0 >= mmapBase && a0+length > next && a0+length <= mmapEnd { // what is handed out next is above it
+					m.write(kMmapNext, 8, a0+length)
+				}
 			}
 		case length == 0 || length > mmapEnd-next:
 			ret = fail(eNOMEM)
@@ -724,6 +737,7 @@ func (m *Machine) retry(deadline uint64) {
 // wake wakes up to count threads that wait on the address.
 func (m *Machine) wake(addr, count uint64) uint64 {
 	var woken uint64
+	m.Cycles += uint64(len(m.threads)) / 8
 	for i := range m.threads {
 		t := &m.threads[i]
 		if woken < count && t.blocked && !t.dead && t.futex == addr && addr != 0 {
@@ -746,6 +760,7 @@ func (m *Machine) schedule() {
 	}
 	for {
 		earliest, sleeper := uint64(0), -1
+		m.Cycles += uint64(len(m.threads)) / 4
 		for k := 1; k <= len(m.threads); k++ {
 			i := (m.current + k) % len(m.threads)
 			t := &m.threads[i]
@@ -789,15 +804,18 @@ func (m *Machine) schedule() {
 func (m *Machine) drop(addr, length uint64) {
 	first, count := addr/PageSize, length/PageSize
 	clear(m.near[:])
+	m.Cycles += 2 * min(count, uint64(len(m.pages))) // the pages it looks at
 	if count < uint64(len(m.pages)) {
 		for n := first; n < first+count; n++ {
 			delete(m.pages, n)
+			delete(m.mine, n)
 		}
 		return
 	}
 	for n := range m.pages {
 		if n >= first && n-first < count {
 			delete(m.pages, n)
+			delete(m.mine, n)
 		}
 	}
 }
@@ -843,6 +861,7 @@ func (m *Machine) vector() uint64 {
 	if call == 66 {
 		number = write
 	}
+	m.Cycles += 5 * a2
 	var total uint64
 	for i := range a2 {
 		base, _ := m.read(a1+16*i, 8)

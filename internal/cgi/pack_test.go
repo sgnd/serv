@@ -117,7 +117,7 @@ func TestPackagesOfOtherTools(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v: links: %v", format, err)
 		}
-		if got := p.follow("bin/up/y"); got != "etc/x/y" || !bytes.Equal(p.files["bin/same"], elf) {
+		if got, _ := p.follow("bin/up/y"); got != "etc/x/y" || !bytes.Equal(p.files["bin/same"], elf) {
 			t.Errorf("%v: a link leads to %q", format, got)
 		}
 	}
@@ -253,6 +253,12 @@ func TestAPackageStartedByAnother(t *testing.T) {
 		t.Errorf("the top: %s", got)
 	}
 	p.follow("a/x")
+	for line, want := range map[string]string{"#!/usr/bin/env python3\n": "/usr/bin/python3 /app", "#!/usr/bin/python3\t-u": "/usr/bin/python3 -u /app"} {
+		p, err := pack(map[string]string{"app": line, "usr/bin/python3": string(elf), "usr/bin/env": string(elf)}, nil)
+		if err != nil || strings.Join(p.args, " ") != want {
+			t.Errorf("%q: %v", line, err)
+		}
+	}
 	for _, app := range []string{"#!/bin/none\n", "print(1)", "#!", ""} {
 		if _, err := pack(map[string]string{"app": app}, nil); err == nil {
 			t.Errorf("a package that starts with %q was read", app)
@@ -331,5 +337,37 @@ func TestTheFilesOfAProgram(t *testing.T) {
 	}
 	if data, _ := f.Read("now/a"); string(data) != "old" || list("deep") != " false" {
 		t.Errorf("after removal: %q, %q", data, list("deep"))
+	}
+}
+
+// Links that lead on and on, or to very long names, are refused soon.
+func TestLinksAreBounded(t *testing.T) {
+	build := func(links [][2]string) []byte {
+		var buf bytes.Buffer
+		w := tar.NewWriter(&buf)
+		_ = w.WriteHeader(&tar.Header{Name: "app", Typeflag: tar.TypeReg, Size: int64(len(elf))})
+		_, _ = w.Write(elf)
+		for _, l := range links {
+			_ = w.WriteHeader(&tar.Header{Name: l[0], Typeflag: tar.TypeSymlink, Linkname: l[1]})
+		}
+		_ = w.Close()
+		return buf.Bytes()
+	}
+	if err := Check(build([][2]string{{"l", strings.Repeat("a/", 1<<17)}})); err == nil {
+		t.Error("a link to a very long name was read")
+	}
+	loops := [][2]string{}
+	for i := range 10000 {
+		loops = append(loops, [2]string{fmt.Sprint("l", i), fmt.Sprintf("l%d/%s", i, strings.Repeat("a/", 40))})
+	}
+	if err := Check(build(loops)); err != nil && !strings.Contains(err.Error(), "too far") {
+		t.Error(err)
+	}
+	p, err := unpack(build([][2]string{{"x", "x/" + strings.Repeat("a/", 90)}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, looked := p.follow("x"); looked > 1000 {
+		t.Errorf("a link to itself was followed for %d names", looked)
 	}
 }

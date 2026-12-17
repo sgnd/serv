@@ -18,6 +18,7 @@ import (
 	"maps"
 	"math/bits"
 	"slices"
+	"sync/atomic"
 )
 
 const (
@@ -51,6 +52,9 @@ const (
 
 	// FaultDeadlock is for Linux mode: every thread waits for another.
 	FaultDeadlock = 6
+
+	// FaultRoom is for Linux mode: the program took more memory than it may.
+	FaultRoom = 8
 )
 
 // CallExit is the only environment call: a7 = 0, a0 = exit code, and the
@@ -78,6 +82,8 @@ type Machine struct {
 	skipped  uint64   // nanoseconds the clock jumped while every thread slept
 	resched  bool     // the running thread gives up its turn after this step
 	reserved uint64   // address of the last load-reserved plus one, or 0
+	// Room is the most pages of memory the program may take; 0 is no limit.
+	Room int
 	// Files is where a program in Linux mode keeps its files; nil is no files.
 	Files Files
 	// Service answers what the program sends to a port of its own computer
@@ -85,28 +91,48 @@ type Machine struct {
 	Service Service
 	// FilesLost counts files whose content could not be kept.
 	FilesLost uint64
-	files     []*openFile // the files the program has open
-	errors    []byte      // what the program wrote to standard error
-	net       *network    // the sockets of a program that is a server; see net.go
-	epoch     uint64      // nanoseconds the wall clock is ahead of the clock that counts
+	files     []*openFile          // the files the program has open
+	digests   map[content][32]byte // of what is open and cannot change; only to save work
+	errors    []byte               // what the program wrote to standard error
+	net       *network             // the sockets of a program that is a server; see net.go
+	epoch     uint64               // nanoseconds the wall clock is ahead of the clock that counts
 
 	// OnUnknownCall, when set, is told of system calls the machine does not
 	// know. It is for finding out what a program needs; it must not change
 	// the machine.
 	OnUnknownCall func(number uint64)
 
-	pages map[uint64]*[PageSize]byte
+	pages map[uint64]*page
+	mine  map[uint64]bool // the pages no copy of this machine shares: they can be written to as they are
 	// near remembers where pages are: looking one up in the map for every
 	// instruction would take most of the time. It holds nothing that pages
 	// does not, and is emptied when a page goes away.
 	near [256]struct {
 		number uint64 // of the page, plus one; 0 is an empty place
-		page   *[PageSize]byte
+		page   *page
+		writes bool // it is mine, and its root was forgotten
 	}
 }
 
+// page is a piece of memory. Copies of a machine share their pages until
+// one of them writes.
+type page struct {
+	data [PageSize]byte
+	root atomic.Pointer[[32]byte] // of data, or nil when it is not known
+}
+
+// hash is the root over the leaves of the page.
+func (p *page) hash() [32]byte {
+	if known := p.root.Load(); known != nil {
+		return *known
+	}
+	root := hashRange(p.data[:])
+	p.root.Store(&root)
+	return root
+}
+
 // at is the page that holds addr, or nil when there is none.
-func (m *Machine) at(addr uint64) *[PageSize]byte {
+func (m *Machine) at(addr uint64) *page {
 	n := addr >> pageBits
 	e := &m.near[n%uint64(len(m.near))]
 	if e.number == n+1 {
@@ -114,7 +140,7 @@ func (m *Machine) at(addr uint64) *[PageSize]byte {
 	}
 	p := m.pages[n]
 	if p != nil {
-		e.number, e.page = n+1, p
+		e.number, e.page, e.writes = n+1, p, false
 	}
 	return p
 }
@@ -142,7 +168,7 @@ func (m *Machine) Load(addr uint64, data []byte) bool {
 		return false
 	}
 	for len(data) > 0 {
-		n := copy(m.page(addr)[addr%PageSize:], data)
+		n := copy(m.page(addr).data[addr%PageSize:], data)
 		data, addr = data[n:], addr+uint64(n)
 	}
 	return true
@@ -175,18 +201,44 @@ func (m *Machine) Output() ([]byte, bool) {
 	return out, true
 }
 
-// page returns the page that holds addr, making it when it does not exist.
-func (m *Machine) page(addr uint64) *[PageSize]byte {
-	p := m.at(addr)
-	if p == nil {
-		n := addr >> pageBits
-		if m.pages == nil {
-			m.pages = make(map[uint64]*[PageSize]byte)
-		}
-		p = new([PageSize]byte)
-		m.pages[n] = p
+// page returns the page that holds addr to write to it, making it when it
+// does not exist, and a copy of it when another machine has it too.
+func (m *Machine) page(addr uint64) *page {
+	n := addr >> pageBits
+	e := &m.near[n%uint64(len(m.near))]
+	if e.number == n+1 && e.writes {
+		return e.page
 	}
+	p := m.pages[n]
+	if p == nil || !m.mine[n] {
+		fresh := new(page)
+		if p != nil {
+			fresh.data = p.data
+		}
+		if m.pages == nil {
+			m.pages = make(map[uint64]*page)
+		}
+		if m.mine == nil {
+			m.mine = make(map[uint64]bool)
+		}
+		p = fresh
+		m.pages[n], m.mine[n] = p, true
+		if m.Room > 0 && len(m.pages) > m.Room && m.Halt == Running {
+			m.Halt = FaultRoom
+		}
+	}
+	p.root.Store(nil)
+	e.number, e.page, e.writes = n+1, p, true
 	return p
+}
+
+// share gives m the memory of from. Both go on with it: whoever writes to a
+// page first takes a copy of it.
+func (m *Machine) share(from *Machine) {
+	m.pages, m.mine = maps.Clone(from.pages), nil
+	from.mine = nil
+	clear(m.near[:])
+	clear(from.near[:])
 }
 
 func (m *Machine) pageNumbers() []uint64 {
@@ -196,6 +248,7 @@ func (m *Machine) pageNumbers() []uint64 {
 // MemoryRoot is the root of the Merkle tree over the whole address space.
 // Memory of zeros and memory that was never touched hash the same.
 func (m *Machine) MemoryRoot() [32]byte {
+	clear(m.near[:]) // a write after this forgets the root of its page again
 	return m.node(m.pageNumbers(), TreeDepth, 0)
 }
 
@@ -213,7 +266,7 @@ func (m *Machine) node(numbers []uint64, height int, index uint64) [32]byte {
 		return zeroHashes[height]
 	}
 	start := index & (1<<(pageHeight-height) - 1) << height * LeafSize
-	return hashRange(p[start : start+LeafSize<<height])
+	return hashRange(p.data[start : start+LeafSize<<height])
 }
 
 // subtree hashes the subtree of pages of this height whose first page is
@@ -223,7 +276,7 @@ func (m *Machine) subtree(numbers []uint64, height int, first uint64) [32]byte {
 		return zeroHashes[height+pageHeight]
 	}
 	if height == 0 {
-		return hashRange(m.pages[numbers[0]][:])
+		return m.pages[numbers[0]].hash()
 	}
 	middle := first + 1<<(height-1)
 	split, _ := slices.BinarySearch(numbers, middle)
@@ -340,11 +393,8 @@ func (m *Machine) Witness() (state, proof []byte) {
 	}
 	after := m
 	if store { // the second leaf is proven after the first was written
-		after = &Machine{pages: make(map[uint64]*[PageSize]byte, len(m.pages))}
-		for n, p := range m.pages {
-			c := *p
-			after.pages[n] = &c
-		}
+		after = &Machine{}
+		after.share(m)
 		after.write(addr, LeafSize-addr%LeafSize, rs2)
 	}
 	return state, append(proof, after.Proof(last)...)
@@ -388,7 +438,7 @@ func (m *Machine) read(addr uint64, size uint64) (uint64, bool) {
 		if p == nil {
 			return 0, true
 		}
-		switch b := p[at:]; size {
+		switch b := p.data[at:]; size {
 		case 1:
 			return uint64(b[0]), true
 		case 2:
@@ -403,7 +453,7 @@ func (m *Machine) read(addr uint64, size uint64) (uint64, bool) {
 	for i := range size {
 		a := addr + i
 		if p := m.at(a); p != nil {
-			v |= uint64(p[a%PageSize]) << (8 * i)
+			v |= uint64(p.data[a%PageSize]) << (8 * i)
 		}
 	}
 	return v, true
@@ -414,7 +464,7 @@ func (m *Machine) write(addr, size, v uint64) bool {
 		return false
 	}
 	if at := addr % PageSize; at+size <= PageSize {
-		switch b := m.page(addr)[at:]; size {
+		switch b := m.page(addr).data[at:]; size {
 		case 1:
 			b[0] = byte(v)
 			return true
@@ -431,7 +481,7 @@ func (m *Machine) write(addr, size, v uint64) bool {
 	}
 	for i := range size {
 		a := addr + i
-		m.page(a)[a%PageSize] = byte(v >> (8 * i))
+		m.page(a).data[a%PageSize] = byte(v >> (8 * i))
 	}
 	return true
 }
