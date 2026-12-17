@@ -125,6 +125,9 @@ func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer [
 		return nil, errors.New("a query is one statement")
 	}
 	if !stmt.ReadOnly() {
+		if n := stmt.BindCount(); n != len(values) { // told here, before it is sent as a write that fails
+			return nil, fmt.Errorf("statement has %d parameters, %d arguments given", n, len(values))
+		}
 		return nil, ErrWrites
 	}
 	if err := bind(stmt, values); err != nil {
@@ -165,6 +168,32 @@ func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer [
 		return nil, err
 	}
 	return json.Marshal(map[string]any{"columns": columns, "rows": rows})
+}
+
+// Columns prepares one statement and tells the columns it answers with. It
+// runs nothing. reads is false for a statement that would write.
+func (Engine) Columns(image []byte, now uint64, sql string) (columns []string, reads bool, err error) {
+	db, _, err := open(image, now)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	stmt, tail, err := db.Prepare(sql)
+	if err != nil {
+		return nil, false, err
+	}
+	if stmt == nil {
+		return nil, false, errors.New("no statement")
+	}
+	defer func() { err = errors.Join(err, stmt.Close()) }()
+	if strings.TrimSpace(tail) != "" {
+		return nil, false, errors.New("a query is one statement")
+	}
+	columns = make([]string, stmt.ColumnCount())
+	for i := range columns {
+		columns[i] = stmt.ColumnName(i)
+	}
+	return columns, stmt.ReadOnly(), nil
 }
 
 // open returns a connection to a copy of image with the rules of this

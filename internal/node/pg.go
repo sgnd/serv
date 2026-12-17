@@ -11,7 +11,6 @@ import (
 	"io"
 	"math"
 	"net"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +33,7 @@ const (
 	pgTimeout    = 2 * time.Minute // one message, with its writes to the chain
 	pgMaxMessage = state.MaxValue  // bytes of one message from a client
 	pgMaxNamed   = 256             // prepared statements, and portals, of one connection
+	pgMaxHeld    = 8               // portals of one connection that hold rows not fetched yet
 	pgMaxParams  = 1000            // parameters of one statement
 	pgVersion    = "17.0 (serv)"   // clients read the number in front
 	pgSSLRequest = 80877103        // "may we speak TLS?": no
@@ -141,11 +141,14 @@ func (n *Node) postgres(ctx context.Context, c net.Conn) {
 		case kind == 'Q':
 			skip = false
 			p.simple(msgCtx, body)
+			if !p.inTx {
+				clear(p.portals) // a portal lives as long as its transaction
+			}
 			p.ready()
 		case kind == 'S':
 			skip = false
 			if !p.inTx {
-				clear(p.portals) // a portal lives as long as its transaction
+				clear(p.portals)
 			}
 			p.ready()
 		case kind == 'H':
@@ -188,7 +191,10 @@ func (p *pgConn) startup(in *bufio.Reader, c net.Conn) bool {
 			}
 		case code == pgCancel:
 			return false
-		case code == pgProtocol3:
+		case code>>16 == 3:
+			if code != pgProtocol3 { // a newer 3.x: told that 3.0 is spoken, and the client goes on with it
+				p.send('v', append(binary.BigEndian.AppendUint32(nil, pgProtocol3), 0, 0, 0, 0))
+			}
 			p.send('R', binary.BigEndian.AppendUint32(nil, 0)) // no password is asked: the address is a local one
 			for _, kv := range [][2]string{
 				{"server_version", pgVersion}, {"server_encoding", "UTF8"}, {"client_encoding", "UTF8"},
@@ -366,6 +372,9 @@ func (p *pgConn) run(ctx context.Context, sql string, args []any) (pgResult, err
 		p.inTx, p.wrote, p.failed = false, 0, false
 		return res, nil
 	case "ROLLBACK", "ABORT":
+		if second == "TO" {
+			return pgResult{}, pgErr("0A000", "%s", pgNoTx)
+		}
 		res := pgResult{tag: "ROLLBACK", notice: p.kept()}
 		p.inTx, p.wrote, p.failed = false, 0, false
 		return res, nil
@@ -438,7 +447,8 @@ func (p *pgConn) kept() string {
 
 // pgShow answers SHOW for what a client asks at the start.
 func pgShow(sql string) (pgResult, error) {
-	name := strings.ToLower(strings.Join(strings.Fields(strings.TrimRight(strings.TrimSpace(sql), ";"))[1:], " "))
+	fields := strings.Fields(strings.TrimRight(lead(sql), "; \t\r\n"))
+	name := strings.ToLower(strings.Join(fields[min(1, len(fields)):], " "))
 	value, ok := map[string]string{
 		"server_version": pgVersion, "server_encoding": "UTF8", "client_encoding": "UTF8",
 		"standard_conforming_strings": "on", "datestyle": "ISO, MDY", "integer_datetimes": "on",
@@ -476,7 +486,8 @@ func pgRows(answer []byte) (pgResult, error) {
 			switch {
 			case !isNumber:
 				kind = oidText
-			case strings.ContainsAny(n.String(), ".eE") && kind != oidText:
+			case kind == oidText:
+			case !wholeNumber(n):
 				kind = oidFloat8
 			case kind == 0:
 				kind = oidInt8
@@ -492,6 +503,27 @@ func pgRows(answer []byte) (pgResult, error) {
 	}
 	res.tag = "SELECT " + strconv.Itoa(len(a.Rows))
 	return res, nil
+}
+
+// wholeNumber reports whether n is a number an int8 holds.
+func wholeNumber(n json.Number) bool {
+	_, err := strconv.ParseInt(n.String(), 10, 64)
+	return err == nil
+}
+
+// lead is sql without the space and the comments in front of it.
+func lead(sql string) string {
+	for {
+		sql = strings.TrimLeft(sql, " \t\r\n\f\v")
+		switch {
+		case strings.HasPrefix(sql, "--"):
+			_, sql, _ = strings.Cut(sql, "\n")
+		case strings.HasPrefix(sql, "/*"):
+			_, sql, _ = strings.Cut(sql[2:], "*/")
+		default:
+			return sql
+		}
+	}
 }
 
 // extended answers one message of the extended protocol: a statement is
@@ -525,7 +557,7 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 		if _, taken := p.stmts[name]; taken && name != "" {
 			return pgErr("42P05", "prepared statement %q already exists", name)
 		}
-		if len(p.stmts) >= pgMaxNamed {
+		if _, taken := p.stmts[name]; !taken && len(p.stmts) >= pgMaxNamed {
 			return pgErr("53000", "at most %d prepared statements on one connection", pgMaxNamed)
 		}
 		p.stmts[name] = st
@@ -605,25 +637,15 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 				b = binary.BigEndian.AppendUint32(b, kind)
 			}
 			p.send('t', b)
-			// The columns are known once the statement ran. It is run with
-			// every parameter NULL, when it only reads; its columns are
-			// described as text, for their kinds depend on the rows.
-			nulls := make([]any, st.params)
-			res, err := p.peek(st, nulls)
-			if err != nil { // NULL does not fit everywhere (LIMIT): try a number
-				for i := range nulls {
-					nulls[i] = json.Number("1")
-				}
-				if res, err = p.peek(st, nulls); err != nil {
-					return err
-				}
+			// The statement is not run for this. Its columns are described
+			// as text: their kinds depend on the rows.
+			res, err := p.columns(st)
+			if err != nil {
+				return err
 			}
 			if !res.isRows {
 				p.send('n', nil)
 				return nil
-			}
-			for i := range res.types {
-				res.types[i] = oidText
 			}
 			p.describe(res)
 			return nil
@@ -640,6 +662,9 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 			if !res.isRows {
 				p.send('n', nil) // a statement that writes is not run to describe it
 				return nil
+			}
+			if err := p.room(po); err != nil {
+				return err
 			}
 			// It only reads: it is run now, and Execute sends these rows.
 			if word, _ := firstWords(po.stmt.sql); word != "SHOW" && p.failed {
@@ -678,7 +703,7 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 			po.sent++
 		}
 		p.done(po.res)
-		po.res.notice = ""
+		po.res.notice, po.res.rows, po.sent = "", nil, 0 // sent: not held any longer
 	case 'C': // Close
 		what, name := r.byte(), r.text()
 		if r.bad {
@@ -703,12 +728,57 @@ func (p *pgConn) execute(ctx context.Context, po *pgPortal) error {
 	if po.ran || po.stmt.sql == "" {
 		return nil
 	}
+	if err := p.room(po); err != nil {
+		return err
+	}
 	res, err := p.run(ctx, po.stmt.sql, po.args)
 	if err != nil {
 		return err
 	}
 	po.ran, po.res = true, res
 	return nil
+}
+
+// room refuses one more portal that holds rows when the connection already
+// has pgMaxHeld of them: an answer can be 4 MiB.
+func (p *pgConn) room(po *pgPortal) error {
+	held := 0
+	for _, other := range p.portals {
+		if other != po && len(other.res.rows) > 0 {
+			held++
+		}
+	}
+	if held >= pgMaxHeld {
+		return pgErr("53000", "at most %d portals of one connection hold rows that were not fetched; fetch or close them first", pgMaxHeld)
+	}
+	return nil
+}
+
+// columns tells whether a statement answers with rows and names its
+// columns, all as text, without running it.
+func (p *pgConn) columns(st *pgStatement) (pgResult, error) {
+	switch word, _ := firstWords(st.sql); word {
+	case "SHOW":
+		return pgShow(st.sql)
+	case "", "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE", "SET", "RESET", "DISCARD", "DEALLOCATE":
+		return pgResult{}, nil
+	}
+	if until, paid := p.n.Paid(); !paid {
+		return pgResult{}, pgErr("53400", "%s", unpaid(until))
+	}
+	var names []string
+	var reads bool
+	var err error
+	now := p.n.Now()
+	p.n.View(func(m *state.Machine) { names, reads, err = m.SQLColumns(st.sql, now) })
+	if err != nil || !reads || len(names) > math.MaxUint16 {
+		return pgResult{}, err
+	}
+	res := pgResult{columns: names, types: make([]uint32, len(names)), isRows: true}
+	for i := range res.types {
+		res.types[i] = oidText
+	}
+	return res, nil
 }
 
 // peek tells whether a statement answers with rows, and gives them,
@@ -756,10 +826,11 @@ func pgArgument(text string, kind uint32, index int) (any, error) {
 		}
 		return nil, pgErr("22P02", "parameter $%d is not true or false", index)
 	case oidInt2, oidInt4, oidInt8, oidOID:
-		if _, err := strconv.ParseInt(text, 10, 64); err != nil {
+		n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+		if err != nil {
 			return nil, pgErr("22P02", "parameter $%d is not a whole number", index)
 		}
-		return json.Number(text), nil
+		return json.Number(strconv.FormatInt(n, 10)), nil
 	case oidFloat4, oidFloat8, oidNumeric:
 		f, err := strconv.ParseFloat(text, 64)
 		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
@@ -770,13 +841,8 @@ func pgArgument(text string, kind uint32, index int) (any, error) {
 	if !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
 		return nil, pgErr("22021", "parameter $%d is not UTF-8 text", index)
 	}
-	// A client that does not say what a parameter is leaves it to the
-	// server. Text that is a whole number as one writes it is taken as
-	// that number: a column of text still stores it as the same text, and
-	// a place that needs a number (LIMIT) gets one.
-	if n, err := strconv.ParseInt(text, 10, 64); kind == 0 && err == nil && strconv.FormatInt(n, 10) == text {
-		return json.Number(text), nil
-	}
+	// A parameter the client did not name the kind of stays text: a column
+	// of numbers takes it as a number, as SQLite does with text.
 	return text, nil
 }
 
@@ -836,34 +902,52 @@ type sqlStatement struct {
 	params int    // the highest parameter it names
 }
 
-var createTrigger = regexp.MustCompile(`(?is)^\s*CREATE\s+(TEMP\s+|TEMPORARY\s+)?TRIGGER\b`)
-
 // splitSQL divides text into its statements at every ";" that is not
 // inside a quote or a comment, and turns the parameters of Postgres ("$1")
 // into those of the SQL service ("?1"). What holds nothing but space and
-// comments is no statement.
+// comments is no statement. A trigger holds statements of its own: as in
+// SQLite it ends at "; END ;".
 func splitSQL(text string) ([]sqlStatement, error) {
 	if !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
 		return nil, pgErr("22021", "the SQL is not UTF-8 text")
 	}
 	var (
-		out     []sqlStatement
-		cur     strings.Builder
-		params  int
-		content bool // something else than space and comments
-		trigger int  // of the statement being read: 0 not looked at yet, 1 a trigger, 2 not one
+		out          []sqlStatement
+		cur          strings.Builder
+		params       int
+		content      bool     // something else than space and comments
+		head         []string // the first three tokens of the statement
+		last, before string   // its two newest tokens: a word in capitals, ";", or "." for anything else
+		word         = -1     // where the word being read began
 	)
+	token := func(t string) {
+		if len(head) < 3 {
+			head = append(head, t)
+		}
+		before, last = last, t
+	}
+	flush := func(end int) { // the word being read is over
+		if word >= 0 {
+			token(strings.ToUpper(text[word:end]))
+			word = -1
+		}
+	}
+	trigger := func() bool {
+		return len(head) >= 2 && head[0] == "CREATE" && (head[1] == "TRIGGER" ||
+			len(head) == 3 && (head[1] == "TEMP" || head[1] == "TEMPORARY") && head[2] == "TRIGGER")
+	}
 	end := func() {
 		if sql := strings.TrimSpace(cur.String()); content && sql != "" { // some space is more than one byte
 			out = append(out, sqlStatement{sql: sql, params: params})
 		}
 		cur.Reset()
-		params, content, trigger = 0, false, 0
+		params, content, head, last, before = 0, false, nil, "", ""
 	}
 	for i := 0; i < len(text); {
 		c := text[i]
 		switch {
 		case c == '\'' || c == '"' || c == '`' || c == '[':
+			flush(i)
 			closer := c
 			if c == '[' {
 				closer = ']'
@@ -884,8 +968,10 @@ func splitSQL(text string) ([]sqlStatement, error) {
 			}
 			cur.WriteString(text[i : j+1])
 			content = true
+			token(".")
 			i = j + 1
 		case c == '-' && strings.HasPrefix(text[i:], "--"):
+			flush(i)
 			j := strings.IndexByte(text[i:], '\n')
 			if j < 0 {
 				j = len(text) - i
@@ -893,6 +979,7 @@ func splitSQL(text string) ([]sqlStatement, error) {
 			cur.WriteString(text[i : i+j])
 			i += j
 		case c == '/' && strings.HasPrefix(text[i:], "/*"):
+			flush(i)
 			j := strings.Index(text[i+2:], "*/")
 			if j < 0 {
 				return nil, pgErr("42601", "a comment that is not closed")
@@ -900,23 +987,15 @@ func splitSQL(text string) ([]sqlStatement, error) {
 			cur.WriteString(text[i : i+2+j+2])
 			i += 2 + j + 2
 		case c == ';':
-			// The statements inside a trigger end with ";" too; the trigger ends with END.
-			// Looked at once for a statement, and the end by its last bytes: a
-			// text of nothing but ";" must not be read again at every one.
-			so := cur.String()
-			if trigger == 0 {
-				trigger = 2
-				if createTrigger.MatchString(so) {
-					trigger = 1
-				}
-			}
-			if tail := strings.TrimRight(so, " \t\r\n\f"); trigger == 1 && !(len(tail) >= 3 && strings.EqualFold(tail[len(tail)-3:], "END")) {
+			flush(i)
+			if trigger() && !(last == "END" && before == ";") {
 				cur.WriteByte(c)
+				token(";")
 			} else {
 				end()
 			}
 			i++
-		case c == '$' && i+1 < len(text) && text[i+1] >= '0' && text[i+1] <= '9' && (i == 0 || !identifier(text[i-1])):
+		case c == '$' && word < 0 && i+1 < len(text) && text[i+1] >= '0' && text[i+1] <= '9' && (i == 0 || !identifier(text[i-1])):
 			j := i + 1
 			for j < len(text) && text[j] >= '0' && text[j] <= '9' {
 				j++
@@ -928,15 +1007,27 @@ func splitSQL(text string) ([]sqlStatement, error) {
 			params = max(params, n)
 			cur.WriteString("?" + text[i+1:j])
 			content = true
+			token(".")
 			i = j
 		default:
-			if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f' {
+			switch {
+			case identifier(c):
+				if word < 0 {
+					word = i
+				}
+				content = true
+			case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
+				flush(i)
+			default:
+				flush(i)
+				token(".")
 				content = true
 			}
 			cur.WriteByte(c)
 			i++
 		}
 	}
+	flush(len(text))
 	end()
 	return out, nil
 }
@@ -948,25 +1039,15 @@ func identifier(c byte) bool {
 // firstWords are the first two words of a statement in capitals, past the
 // comments in front of it: what kind of statement it is.
 func firstWords(sql string) (first, second string) {
-	for {
-		sql = strings.TrimLeft(sql, " \t\r\n\f")
-		switch {
-		case strings.HasPrefix(sql, "--"):
-			_, sql, _ = strings.Cut(sql, "\n")
-		case strings.HasPrefix(sql, "/*"):
-			_, sql, _ = strings.Cut(sql[2:], "*/")
-		default:
-			words := strings.FieldsFunc(sql, func(r rune) bool { return !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') })
-			for i := 1; i < len(words); i++ { // CREATE UNIQUE INDEX is told as CREATE INDEX
-				if w := strings.ToUpper(words[i]); w != "UNIQUE" && w != "TEMP" && w != "TEMPORARY" && w != "VIRTUAL" {
-					second = w
-					break
-				}
-			}
-			if len(words) > 0 {
-				first = strings.ToUpper(words[0])
-			}
-			return first, second
+	words := strings.FieldsFunc(lead(sql), func(r rune) bool { return !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') })
+	for i := 1; i < len(words); i++ { // CREATE UNIQUE INDEX is told as CREATE INDEX
+		if w := strings.ToUpper(words[i]); w != "UNIQUE" && w != "TEMP" && w != "TEMPORARY" && w != "VIRTUAL" {
+			second = w
+			break
 		}
 	}
+	if len(words) > 0 {
+		first = strings.ToUpper(words[0])
+	}
+	return first, second
 }

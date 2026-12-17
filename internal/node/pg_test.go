@@ -188,7 +188,7 @@ func TestPostgresSimpleQueries(t *testing.T) {
 }
 
 func TestPostgresExtendedProtocol(t *testing.T) {
-	_, addr := pgServer(t)
+	n, addr := pgServer(t)
 	p := pgDial(t, addr)
 	p.query("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, n INTEGER)")
 
@@ -222,13 +222,9 @@ func TestPostgresExtendedProtocol(t *testing.T) {
 	p.send('E', z("rows"), u32(2))
 	p.send('E', z("rows"), u32(2))
 	p.send('S')
-	want := "1 t(25,25,25) T(name:25,n:25) 2 T(name:25,n:20) D(ana,7) D(007,12) s C(SELECT 2) Z(I)"
-	if got := p.until('Z'); got != want {
-		// Two rows match; the first Execute sends both and is suspended only when more wait.
-		want = "1 t(25,25,25) T(name:25,n:25) 2 T(name:25,n:20) D(ana,7) D(007,12) C(SELECT 2) C(SELECT 2) Z(I)"
-		if got != want {
-			t.Errorf("a query:\n got %s\nwant %s", got, want)
-		}
+	// Two rows match and two are asked for: all are sent, nothing waits.
+	if got, want := p.until('Z'), "1 t(25,25,25) T(name:25,n:25) 2 T(name:25,n:20) D(ana,7) D(007,12) C(SELECT 2) C(SELECT 2) Z(I)"; got != want {
+		t.Errorf("a query:\n got %s\nwant %s", got, want)
 	}
 	p.send('B', z("one"), z("sel"), u16(0), u16(3), val("0"), val(""), val("10"), u16(0))
 	p.send('E', z("one"), u32(1))
@@ -266,6 +262,53 @@ func TestPostgresExtendedProtocol(t *testing.T) {
 			t.Errorf("%s:\n got %s\nwant %s", name, got, c.want)
 		}
 	}
+	// Describing a statement runs nothing and writes nothing, also one that writes.
+	before := n.Status().Applied
+	p.send('P', z("w"), z("INSERT INTO t (name) VALUES ($1)"), u16(0))
+	p.send('D', []byte{'S'}, z("w"))
+	p.send('B', z("pw"), z("w"), u16(0), u16(1), val("never"), u16(0))
+	p.send('D', []byte{'P'}, z("pw"))
+	p.send('S')
+	if got, want := p.until('Z'), "1 t(25) n 2 n Z(I)"; got != want || n.Status().Applied != before {
+		t.Errorf("describing a write:\n got %s\nwant %s (entries %d, then %d)", got, want, before, n.Status().Applied)
+	}
+	// Text that looks like a number stays text where the client did not say otherwise.
+	p.query("INSERT INTO t (name, n) VALUES ('42', 1)")
+	p.send('P', z(""), z("SELECT count(*) AS c FROM t WHERE lower(name) = $1"), u16(0))
+	p.send('B', z(""), z(""), u16(0), u16(1), val("42"), u16(0))
+	p.send('E', z(""), u32(0))
+	p.send('S')
+	if got, want := p.until('Z'), "1 2 D(1) C(SELECT 1) Z(I)"; got != want {
+		t.Errorf("text that looks like a number:\n got %s\nwant %s", got, want)
+	}
+	p.query("DELETE FROM t WHERE name = '42'")
+	// A whole number the client names as one may be written as +7 or 007.
+	p.send('P', z(""), z("SELECT $1 + 1 AS x"), u16(1), u32(oidInt8))
+	p.send('B', z(""), z(""), u16(0), u16(1), val("+007"), u16(0))
+	p.send('E', z(""), u32(0))
+	p.send('S')
+	if got, want := p.until('Z'), "1 2 D(8) C(SELECT 1) Z(I)"; got != want {
+		t.Errorf("a number written +007:\n got %s\nwant %s", got, want)
+	}
+	// A statement that writes and has a parameter without a value is refused before it is sent.
+	if got := p.query("INSERT INTO t (name) VALUES (?)"); !strings.Contains(got, "statement has 1 parameters, 0 arguments given") || n.Status().Applied != before+2 {
+		t.Errorf("a write with a parameter left open: %s (entries %d)", got, n.Status().Applied-before)
+	}
+	// Few portals hold rows that were not fetched.
+	p.query("BEGIN") // portals stay over Sync
+	for i := range pgMaxHeld + 1 {
+		p.send('B', z(fmt.Sprint("held", i)), z("sel"), u16(0), u16(3), val("0"), val(""), val("10"), u16(0))
+		p.send('E', z(fmt.Sprint("held", i)), u32(1))
+		p.send('S')
+		got := p.until('Z')
+		if want := "2 D(ana,7) s Z(T)"; i < pgMaxHeld && got != want {
+			t.Fatalf("portal %d: %s", i, got)
+		}
+		if i == pgMaxHeld && !strings.Contains(got, "E(ERROR 53000 at most 8 portals") {
+			t.Errorf("one portal too many: %s", got)
+		}
+	}
+	p.query("ROLLBACK")
 	// Close frees the name.
 	p.send('C', []byte{'S'}, z("ins"))
 	p.send('P', z("ins"), z("SELECT count(*) AS n FROM t"), u16(0))
@@ -299,6 +342,11 @@ func TestPostgresTransactionsAreTold(t *testing.T) {
 		{"SELECT 1", "E(ERROR 25P02 a statement failed after BEGIN; send ROLLBACK first) Z(E)"},
 		{"COMMIT", "C(ROLLBACK) Z(I)"},
 		{"SAVEPOINT a", "E(ERROR 0A000 " + no + ") Z(I)"},
+		{"BEGIN", "N(WARNING 0A000 " + no + ") C(BEGIN) Z(T)"},
+		{"ROLLBACK TO SAVEPOINT a", "E(ERROR 0A000 " + no + ") Z(E)"},
+		{"ROLLBACK", "C(ROLLBACK) Z(I)"},
+		{"/* why */ SHOW server_version;", "T(server_version:25) D(17.0 (serv)) C(SHOW) Z(I)"},
+		{"SELECT 12345678901234567000.0 AS big, 2 AS small", "T(big:701,small:20) D(12345678901234567000,2) C(SELECT 1) Z(I)"},
 		{"ROLLBACK", "C(ROLLBACK) Z(I)"},
 	} {
 		if got := p.query(c.sql); got != c.want {
@@ -323,6 +371,18 @@ func TestPostgresStartAndLimits(t *testing.T) {
 	var answer [1]byte
 	if _, err := io.ReadFull(c, answer[:]); err != nil || answer[0] != 'N' {
 		t.Fatalf("the answer to a request for TLS: %q, %v", answer, err)
+	}
+
+	// A newer 3.x is told that 3.0 is spoken, and greeted.
+	newer, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer newer.Close() //nolint:errcheck // a test
+	_ = newer.SetDeadline(time.Now().Add(10 * time.Second))
+	_, _ = newer.Write(append(u32(9), append(u32(pgProtocol3+2), 0)...))
+	if got := (&pgClient{t, newer, bufio.NewReader(newer)}).until('Z'); !strings.HasPrefix(got, "v R S(server_version") {
+		t.Errorf("a client of protocol 3.2: %s", got)
 	}
 
 	// Another version of the protocol, a message that is too large, a kind that is not known: the connection ends.
@@ -396,6 +456,11 @@ func TestSplitSQL(t *testing.T) {
 		{"SELECT $1, $12, '$3', \"$4\", a$5, $2", []string{"SELECT ?1, ?12, '$3', \"$4\", a$5, ?2"}, 12},
 		{"SELECT $1::text", []string{"SELECT ?1::text"}, 1},
 		{"SELECT 'é', $1", []string{"SELECT 'é', ?1"}, 1},
+		// A trigger ends at "; END ;" as SQLite reads it, whatever else ends in "end".
+		{"/* c */ CREATE /* c */ TRIGGER t AFTER INSERT ON x BEGIN SELECT a FROM legend; SELECT CASE WHEN 1 THEN 2 ELSE 3 END; SELECT 'END;'; end ; y",
+			[]string{"/* c */ CREATE /* c */ TRIGGER t AFTER INSERT ON x BEGIN SELECT a FROM legend; SELECT CASE WHEN 1 THEN 2 ELSE 3 END; SELECT 'END;'; end", "y"}, 0},
+		{"create temp trigger t after insert on x begin select 1; END -- c\n; y", []string{"create temp trigger t after insert on x begin select 1; END -- c", "y"}, 0},
+		{"CREATE TABLE trigger_log (a); y", []string{"CREATE TABLE trigger_log (a)", "y"}, 0},
 	} {
 		got, err := splitSQL(c.in)
 		if err != nil {
@@ -436,7 +501,7 @@ func TestSplitSQL(t *testing.T) {
 }
 
 // FuzzSplitSQL: whatever the text, no crash, and no statement is empty or
-// still holds a parameter of Postgres outside a quote it was found in.
+// has more parameters than the limit.
 func FuzzSplitSQL(f *testing.F) {
 	for _, s := range []string{"SELECT 1; SELECT $1", "a 'b;' \"c\" -- d\n /* e */ [f] `g`", "CREATE TRIGGER t AFTER INSERT ON x BEGIN SELECT 1; END; y", "$", "$1$2", "'"} {
 		f.Add(s)

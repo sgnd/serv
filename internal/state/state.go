@@ -53,6 +53,9 @@ var (
 type SQLEngine interface {
 	Exec(image []byte, now uint64, sql string, args []byte) (newImage, answer []byte, err error)
 	Query(image []byte, now uint64, sql string, args []byte) (answer []byte, err error)
+	// Columns tells the columns one statement answers with, without
+	// running it. reads is false for a statement that would write.
+	Columns(image []byte, now uint64, sql string) (columns []string, reads bool, err error)
 }
 
 // Runner runs the code of an app for one request. It must be deterministic:
@@ -429,6 +432,18 @@ func (m *Machine) Query(payload, headers []byte, now uint64) ([]byte, error) {
 		return nil, fmt.Errorf("%w: headers are not lines of a name and a value, or name what a request cannot set", ErrBadEntry)
 	}
 	return m.call(Request{Time: now, Payload: payload, Headers: headers}, false)
+}
+
+// SQLColumns tells the columns a statement answers with and whether it only
+// reads, without running it.
+func (m *Machine) SQLColumns(sql string, now uint64) (columns []string, reads bool, err error) {
+	if m.SQL == nil {
+		return nil, false, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
+	}
+	if columns, reads, err = m.SQL.Columns(m.data[pSQL+"main"], now, sql); err != nil {
+		return nil, false, fmt.Errorf("%w: %w", ErrSQL, err)
+	}
+	return columns, reads, nil
 }
 
 // SQLQuery answers a SQL question as JSON. It cannot change the database.
