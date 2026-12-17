@@ -98,6 +98,8 @@ func (s *sqlStub) SQLExec(sql string, _ []byte) ([]byte, error) {
 
 func (s *sqlStub) SQLSize() int { return s.size }
 
+func (s *sqlStub) SQLWork() uint64 { return 0 }
+
 func TestTheServiceInsideReadsRequests(t *testing.T) {
 	post := func(path, body string) string {
 		return "POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1:7378\r\nContent-Length: " + itoa(len(body)) + "\r\n\r\n" + body

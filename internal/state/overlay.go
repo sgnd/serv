@@ -14,6 +14,20 @@ type overlay struct {
 	m      *Machine
 	writes map[string][]byte
 	now    uint64 // the time of the call, for the SQL service
+	size   uint64 // bytes written so far, without the database
+	work   uint64 // see SQLWork
+}
+
+// MaxWritten is the most bytes one call may write, the database aside: every
+// write counts, also one over another.
+const MaxWritten = 64 << 20
+
+// grows counts n bytes that a call is about to write.
+func (o *overlay) grows(n int) error {
+	if o.size += uint64(n) + 64; o.size > MaxWritten {
+		return fmt.Errorf("one call writes at most %d bytes", MaxWritten)
+	}
+	return nil
 }
 
 // commit makes the writes those of the machine.
@@ -39,6 +53,13 @@ func (o *overlay) SQLImage() []byte {
 func (o *overlay) SetSQLImage(image []byte) { o.writes[pSQL+"main"] = image }
 
 func (o *overlay) SQLSize() int { return len(o.SQLImage()) }
+
+// SQLWork implements SQLStore.
+func (o *overlay) SQLWork() uint64 {
+	work := o.work
+	o.work = 0
+	return work
+}
 
 var errNoSQL = fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
 
@@ -72,7 +93,8 @@ func (o *overlay) SQLQueryOn(image []byte, sql string, args []byte) ([]byte, err
 	if o.m.SQL == nil {
 		return nil, errNoSQL
 	}
-	answer, err := o.m.SQL.Query(image, o.now, sql, args)
+	answer, work, err := o.m.SQL.Query(image, o.now, sql, args)
+	o.work += work
 	return answer, told(err)
 }
 
@@ -80,7 +102,8 @@ func (o *overlay) SQLColumnsOn(image []byte, sql string) ([]string, bool, error)
 	if o.m.SQL == nil {
 		return nil, false, errNoSQL
 	}
-	columns, reads, err := o.m.SQL.Columns(image, o.now, sql)
+	columns, reads, work, err := o.m.SQL.Columns(image, o.now, sql)
+	o.work += work
 	return columns, reads, told(err)
 }
 
@@ -88,7 +111,8 @@ func (o *overlay) SQLExecOn(image []byte, sql string, args []byte) (newImage, an
 	if o.m.SQL == nil {
 		return nil, nil, errNoSQL
 	}
-	newImage, answer, err = o.m.SQL.Exec(image, o.now, sql, args)
+	newImage, answer, work, err := o.m.SQL.Exec(image, o.now, sql, args)
+	o.work += work
 	return newImage, answer, told(err)
 }
 
@@ -108,6 +132,9 @@ func (o *overlay) Write(_ context.Context, entry []byte) (Result, error) {
 	if len(entry) > 0 {
 		switch entry[0] {
 		case OpCacheSet, OpQueuePush, OpQueuePop:
+			if err := o.grows(len(entry)); err != nil {
+				return Result{}, err
+			}
 			return serve(o, o.now, entry)
 		case OpSQL:
 			r := reader{b: entry[1:]}
@@ -162,6 +189,9 @@ func (o *overlay) Set(key string, value []byte) error {
 	}
 	if len(value) > MaxAppValue {
 		return fmt.Errorf("value of %d bytes is above the limit of %d", len(value), MaxAppValue)
+	}
+	if err := o.grows(len(key) + len(value)); err != nil {
+		return err
 	}
 	o.writes[pKV+key] = append([]byte{}, value...) // never nil: nil means deleted
 	return nil

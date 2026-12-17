@@ -109,8 +109,9 @@ type pgResult struct {
 // Postgres is one connection of a Postgres client: what it remembers from
 // one message to the next. Make one with NewPostgres.
 type Postgres struct {
-	s       Store         // set for every message
-	out     *bytes.Buffer // the answers to it
+	s       Store  // set for every message
+	out     Writer // where the answers to it go
+	work    uint64 // what it took, see Answer
 	greeted bool
 	skip    bool // after an error, until the client sends Sync
 	stmts   map[string]*pgStatement
@@ -119,6 +120,7 @@ type Postgres struct {
 	wrote   int  // statements that wrote since BEGIN
 	failed  bool // a statement failed since BEGIN
 	tx      *transaction
+	alone   bool   // tx was begun by serv: a message, or those up to Sync, are one
 	size    uint64 // see Size
 
 	waiting   *pgPortal // a portal whose Describe is answered by the next message
@@ -130,41 +132,57 @@ func NewPostgres() *Postgres {
 	return &Postgres{stmts: map[string]*pgStatement{}, portals: map[string]*pgPortal{}}
 }
 
+// Greeted reports whether the client has said what it is.
+func (p *Postgres) Greeted() bool { return p.greeted }
+
 // Answer answers the first whole message of sent. It returns how many bytes
-// that took (0: it is not all there yet) and whether the connection ends
-// after the answer.
-func (p *Postgres) Answer(ctx context.Context, s Store, sent []byte) (answer []byte, used int, last bool) {
-	var out bytes.Buffer
-	p.s, p.out = s, &out
-	defer func() { p.s, p.out, p.size = nil, nil, p.measure() }()
+// that took (0: it is not all there yet, and nothing was done), the work
+// beside that of the Store in steps of a simple machine, and whether the
+// connection ends after the answer.
+func (p *Postgres) Answer(ctx context.Context, s Store, out Writer, sent []byte) (used int, work uint64, last bool) {
+	p.s, p.out, p.work = s, out, 0
+	used, last = p.answer(ctx, sent)
+	if used > 0 {
+		if p.alone && p.tx.changes == 0 { // it only read: there is nothing to keep together yet
+			p.tx, p.alone = nil, false
+		}
+		p.size = p.measure()
+		p.work += uint64(used)/2 + 100*uint64(len(p.stmts)+len(p.portals))
+	}
+	work = p.work
+	p.s, p.out, p.work = nil, nil, 0
+	return used, work, last
+}
+
+func (p *Postgres) answer(ctx context.Context, sent []byte) (used int, last bool) {
 	if !p.greeted {
 		if len(sent) < 8 {
-			return nil, 0, false
+			return 0, false
 		}
 		size, code := binary.BigEndian.Uint32(sent), binary.BigEndian.Uint32(sent[4:])
 		if size < 8 || size > 10_000 {
-			return nil, len(sent), true
+			return len(sent), true
 		}
 		if uint64(len(sent)) < uint64(size) {
-			return nil, 0, false
+			return 0, false
 		}
 		last = !p.hello(code)
-		return out.Bytes(), int(size), last
+		return int(size), last
 	}
 	if len(sent) < 5 {
-		return nil, 0, false
+		return 0, false
 	}
 	size := binary.BigEndian.Uint32(sent[1:])
 	if size < 4 || size-4 > pgMaxMessage {
 		p.fail(&pgError{"08P01", fmt.Sprintf("%v: a message of %d bytes; the most is %d", ErrPostgres, size, pgMaxMessage)}, "FATAL")
-		return out.Bytes(), len(sent), true
+		return len(sent), true
 	}
 	used = int(size) + 1
 	if len(sent) < used {
-		return nil, 0, false
+		return 0, false
 	}
 	last = p.message(ctx, sent[0], sent[5:used])
-	return out.Bytes(), used, last
+	return used, last
 }
 
 // message answers one message. It reports whether the connection ends.
@@ -177,12 +195,15 @@ func (p *Postgres) message(ctx context.Context, kind byte, body []byte) (last bo
 		return true
 	case kind == 'Q':
 		p.skip = false
-		p.simple(ctx, body)
+		if p.together(true) { // what came before without a Sync
+			p.simple(ctx, body)
+		}
 		if !p.inTx {
 			clear(p.portals) // a portal lives as long as its transaction
 		}
 		p.ready()
 	case kind == 'S':
+		p.together(!p.skip)
 		p.skip = false
 		if !p.inTx {
 			clear(p.portals)
@@ -193,6 +214,7 @@ func (p *Postgres) message(ctx context.Context, kind byte, body []byte) (last bo
 		if err := p.extended(ctx, kind, body); err != nil {
 			p.fail(err, "ERROR")
 			p.skip = true
+			p.together(false)
 			return errors.Is(err, ErrPostgres)
 		}
 	}
@@ -317,6 +339,8 @@ func (p *Postgres) simple(ctx context.Context, body []byte) {
 		p.fail(err, "ERROR")
 		return
 	}
+	well := false
+	defer func() { p.together(well) }()
 	if len(statements) == 0 {
 		p.send('I', nil)
 		return
@@ -339,6 +363,7 @@ func (p *Postgres) simple(ctx context.Context, body []byte) {
 		}
 		p.done(res)
 	}
+	well = true
 }
 
 func (p *Postgres) done(res pgResult) {
@@ -403,6 +428,7 @@ func (p *Postgres) row(row []any, types []uint32, po *pgPortal) {
 
 // run runs one statement with its arguments.
 func (p *Postgres) run(ctx context.Context, sql string, args []any) (pgResult, error) {
+	p.work += 500 + uint64(len(sql))
 	word, second := firstWords(sql)
 	if p.failed && word != "ROLLBACK" && word != "ABORT" && word != "COMMIT" && word != "END" {
 		return pgResult{}, pgErr("25P02", "a statement failed after BEGIN; send ROLLBACK first")
@@ -410,42 +436,8 @@ func (p *Postgres) run(ctx context.Context, sql string, args []any) (pgResult, e
 	switch word {
 	case "":
 		return pgResult{}, pgErr("42601", "no statement")
-	case "BEGIN", "START":
-		_, whole := p.s.(Database)
-		if !p.inTx {
-			p.inTx, p.wrote = true, 0
-			if whole {
-				p.tx = &transaction{}
-			}
-		}
-		if whole {
-			return pgResult{tag: "BEGIN"}, nil
-		}
-		return pgResult{tag: "BEGIN", notice: pgNoTx}, nil
-	case "COMMIT", "END":
-		res := pgResult{tag: "COMMIT"}
-		if p.tx != nil {
-			err := p.commit()
-			if p.failed {
-				res.tag = "ROLLBACK"
-			}
-			p.inTx, p.wrote, p.failed, p.tx = false, 0, false, nil
-			return res, err
-		}
-		if p.failed {
-			res = pgResult{tag: "ROLLBACK", notice: p.kept()}
-		}
-		p.inTx, p.wrote, p.failed = false, 0, false
-		return res, nil
-	case "ROLLBACK", "ABORT":
-		if second == "TO" {
-			return p.savepoint(word, sql)
-		}
-		res := pgResult{tag: "ROLLBACK", notice: p.kept()}
-		p.inTx, p.wrote, p.failed, p.tx = false, 0, false, nil
-		return res, nil
-	case "SAVEPOINT", "RELEASE":
-		return p.savepoint(word, sql)
+	case "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE":
+		return p.transact(sql)
 	case "DISCARD", "DEALLOCATE":
 		return p.forget(word, sql)
 	case "SET", "RESET":
@@ -549,7 +541,7 @@ func pgRows(answer []byte) (pgResult, error) {
 	if len(a.Columns) > math.MaxUint16 {
 		return pgResult{}, pgErr("54011", "more columns than the protocol can carry")
 	}
-	res := pgResult{columns: a.Columns, rows: a.Rows, size: 2 * uint64(len(answer)), types: make([]uint32, len(a.Columns)), isRows: true}
+	res := pgResult{columns: a.Columns, rows: a.Rows, types: make([]uint32, len(a.Columns)), isRows: true}
 	for i := range res.types {
 		kind := uint32(0)
 		for _, row := range a.Rows {
@@ -575,6 +567,10 @@ func pgRows(answer []byte) (pgResult, error) {
 		}
 		res.types[i] = kind
 	}
+	for _, row := range a.Rows {
+		res.size += 24 + 32*uint64(len(row)) // as it is held here: a list, and in it each value
+	}
+	res.size += uint64(len(answer))
 	res.tag = "SELECT " + strconv.Itoa(len(a.Rows))
 	return res, nil
 }
@@ -1194,9 +1190,13 @@ func identifier(c byte) bool {
 // firstWords are the first two words of a statement in capitals, past the
 // comments in front of it: what kind of statement it is.
 func firstWords(sql string) (first, second string) {
-	words := strings.FieldsFunc(lead(sql), func(r rune) bool { return !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') })
-	for i := 1; i < len(words); i++ { // CREATE UNIQUE INDEX is told as CREATE INDEX, ROLLBACK WORK TO as ROLLBACK TO
-		if w := strings.ToUpper(words[i]); w != "UNIQUE" && w != "TEMP" && w != "TEMPORARY" && w != "VIRTUAL" && w != "WORK" && w != "TRANSACTION" {
+	sql = strings.TrimLeft(lead(sql), "( \t\r\n")
+	if sql == "" || !(sql[0] == '_' || sql[0] >= 'a' && sql[0] <= 'z' || sql[0] >= 'A' && sql[0] <= 'Z') {
+		return "", "" // no statement begins like that
+	}
+	words := strings.FieldsFunc(sql[:min(len(sql), 256)], func(r rune) bool { return !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') })
+	for i := 1; i < len(words); i++ { // CREATE UNIQUE INDEX is told as CREATE INDEX
+		if w := strings.ToUpper(words[i]); w != "UNIQUE" && w != "TEMP" && w != "TEMPORARY" && w != "VIRTUAL" {
 			second = w
 			break
 		}

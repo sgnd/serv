@@ -9,7 +9,7 @@ import (
 
 func exec(t *testing.T, image []byte, now uint64, sql, args string) ([]byte, string) {
 	t.Helper()
-	out, answer, err := Engine{}.Exec(image, now, sql, []byte(args))
+	out, answer, _, err := Engine{}.Exec(image, now, sql, []byte(args))
 	if err != nil {
 		t.Fatalf("Exec %q: %v", sql, err)
 	}
@@ -38,7 +38,7 @@ func TestSameWritesGiveTheSameFile(t *testing.T) {
 	if !bytes.Equal(a, b) {
 		t.Fatalf("two runs of the same writes gave different files (%d and %d bytes)", len(a), len(b))
 	}
-	got, err := Engine{}.Query(a, 999, `SELECT id, body, at FROM notes ORDER BY id`, nil)
+	got, _, err := Engine{}.Query(a, 999, `SELECT id, body, at FROM notes ORDER BY id`, nil)
 	want := `{"columns":["id","body","at"],"rows":[[2,"TWO",201],[3,"three",202]]}`
 	if err != nil || string(got) != want {
 		t.Fatalf("Query = %s, %v\nwant %s", got, err, want)
@@ -59,7 +59,7 @@ func TestWhatDiffersBetweenNodesIsRefused(t *testing.T) {
 		`COMMIT; INSERT INTO t VALUES (1)`,
 		`SAVEPOINT s`,
 	} {
-		if _, _, err := (Engine{}).Exec(img, 1, sql, nil); err == nil {
+		if _, _, _, err := (Engine{}).Exec(img, 1, sql, nil); err == nil {
 			t.Errorf("%s was accepted", sql)
 		}
 	}
@@ -67,10 +67,10 @@ func TestWhatDiffersBetweenNodesIsRefused(t *testing.T) {
 
 func TestAFailedWriteChangesNothing(t *testing.T) {
 	img, _ := exec(t, nil, 1, `CREATE TABLE t (x INTEGER NOT NULL)`, "")
-	if _, _, err := (Engine{}).Exec(img, 1, `INSERT INTO t VALUES (1); INSERT INTO t VALUES (NULL)`, nil); err == nil {
+	if _, _, _, err := (Engine{}).Exec(img, 1, `INSERT INTO t VALUES (1); INSERT INTO t VALUES (NULL)`, nil); err == nil {
 		t.Fatal("a statement that breaks NOT NULL was accepted")
 	}
-	got, err := Engine{}.Query(img, 1, `SELECT count(*) FROM t`, nil)
+	got, _, err := Engine{}.Query(img, 1, `SELECT count(*) FROM t`, nil)
 	if err != nil || string(got) != `{"columns":["count(*)"],"rows":[[0]]}` {
 		t.Fatalf("count after the failed write = %s, %v", got, err)
 	}
@@ -87,11 +87,11 @@ func TestQueryRules(t *testing.T) {
 		"argument a list":   {`SELECT ?`, `[[1]]`},
 	}
 	for name, c := range cases {
-		if _, err := (Engine{}).Query(img, 1, c.sql, []byte(c.args)); err == nil {
+		if _, _, err := (Engine{}).Query(img, 1, c.sql, []byte(c.args)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	got, err := Engine{}.Query(img, 7, `SELECT ?, ?, ?, ?, now()`, []byte(`["a", 9007199254740993, 1.5, null]`))
+	got, _, err := Engine{}.Query(img, 7, `SELECT ?, ?, ?, ?, now()`, []byte(`["a", 9007199254740993, 1.5, null]`))
 	if err != nil || !strings.Contains(string(got), `"rows":[["a",9007199254740993,1.5,null,7]]`) {
 		t.Fatalf("Query = %s, %v", got, err)
 	}
@@ -101,31 +101,31 @@ func TestQueryRules(t *testing.T) {
 // on every node, as a read and as a write, and changes nothing.
 func TestAStatementHasALimitOfWork(t *testing.T) {
 	const endless = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c"
-	if _, err := (Engine{}).Query(nil, 0, endless, nil); !errors.Is(err, ErrWork) {
+	if _, _, err := (Engine{}).Query(nil, 0, endless, nil); !errors.Is(err, ErrWork) {
 		t.Errorf("a query without an end: %v", err)
 	}
-	image, _, err := (Engine{}).Exec(nil, 0, "CREATE TABLE t (x)", nil)
+	image, _, _, err := (Engine{}).Exec(nil, 0, "CREATE TABLE t (x)", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := (Engine{}).Exec(image, 0, "INSERT INTO t "+strings.TrimSuffix(endless, " SELECT count(*) FROM c")+" SELECT x FROM c", nil); !errors.Is(err, ErrWork) {
+	if _, _, _, err := (Engine{}).Exec(image, 0, "INSERT INTO t "+strings.TrimSuffix(endless, " SELECT count(*) FROM c")+" SELECT x FROM c", nil); !errors.Is(err, ErrWork) {
 		t.Errorf("a write without an end: %v", err)
 	}
 	// Rows of an answer and statements of a script are not work by themselves.
-	if out, err := (Engine{}).Query(image, 0, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 20000) SELECT x FROM c", nil); err != nil || !strings.HasSuffix(string(out), "[20000]]}") {
+	if out, _, err := (Engine{}).Query(image, 0, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 20000) SELECT x FROM c", nil); err != nil || !strings.HasSuffix(string(out), "[20000]]}") {
 		t.Errorf("an answer of 20,000 rows: %.40s, %v", out, err)
 	}
-	if _, _, err := (Engine{}).Exec(image, 0, strings.Repeat("SELECT 1;", 4000), nil); err != nil {
+	if _, _, _, err := (Engine{}).Exec(image, 0, strings.Repeat("SELECT 1;", 4000), nil); err != nil {
 		t.Errorf("a script of 4,000 statements: %v", err)
 	}
-	if _, err := (Engine{}).Query(nil, 0, "SELECT 1e999", nil); err == nil || strings.Contains(err.Error(), "json:") {
+	if _, _, err := (Engine{}).Query(nil, 0, "SELECT 1e999", nil); err == nil || strings.Contains(err.Error(), "json:") {
 		t.Errorf("a number that is not finite: %v", err)
 	}
-	if _, err := (Engine{}).Query(nil, 0, "SELECT ?", []byte("[1] junk")); err == nil {
+	if _, _, err := (Engine{}).Query(nil, 0, "SELECT ?", []byte("[1] junk")); err == nil {
 		t.Error("arguments with something after them were taken")
 	}
 	// Work below the limit is done.
-	if out, err := (Engine{}).Query(image, 0, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 100000) SELECT count(*) FROM c", nil); err != nil || !strings.Contains(string(out), "[[100000]]") {
+	if out, _, err := (Engine{}).Query(image, 0, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 100000) SELECT count(*) FROM c", nil); err != nil || !strings.Contains(string(out), "[[100000]]") {
 		t.Errorf("a query with an end: %s, %v", out, err)
 	}
 }
@@ -133,7 +133,7 @@ func TestAStatementHasALimitOfWork(t *testing.T) {
 // RETURNING answers with rows from a write; a statement that only reads in
 // a script does not.
 func TestReturningAnswersWithRows(t *testing.T) {
-	image, _, err := (Engine{}).Exec(nil, 0, "CREATE TABLE t (id INTEGER PRIMARY KEY, x)", nil)
+	image, _, _, err := (Engine{}).Exec(nil, 0, "CREATE TABLE t (id INTEGER PRIMARY KEY, x)", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestReturningAnswersWithRows(t *testing.T) {
 		"UPDATE t SET x = 1 RETURNING x":                                          `{"changes":0,"columns":["x"],"last_insert_rowid":0,"rows":[]}`,
 		"INSERT INTO t (x) VALUES (1) RETURNING id; INSERT INTO t (x) VALUES (2)": `{"changes":1,"columns":["id"],"last_insert_rowid":2,"rows":[[1]]}`,
 	} {
-		if _, answer, err := (Engine{}).Exec(image, 0, sql, nil); err != nil || string(answer) != want {
+		if _, answer, _, err := (Engine{}).Exec(image, 0, sql, nil); err != nil || string(answer) != want {
 			t.Errorf("%s:\n got %s, %v\nwant %s", sql, answer, err, want)
 		}
 	}
@@ -151,11 +151,11 @@ func TestReturningAnswersWithRows(t *testing.T) {
 
 // A write that would answer with too much is not done.
 func TestALargeReturningWritesNothing(t *testing.T) {
-	image, _, err := (Engine{}).Exec(nil, 0, "CREATE TABLE t (x)", nil)
+	image, _, _, err := (Engine{}).Exec(nil, 0, "CREATE TABLE t (x)", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := (Engine{}).Exec(image, 0, "INSERT INTO t SELECT printf('%.*c', 600000, 'x') RETURNING x", nil); err == nil || !strings.Contains(err.Error(), "nothing was written") {
+	if _, _, _, err := (Engine{}).Exec(image, 0, "INSERT INTO t SELECT printf('%.*c', 600000, 'x') RETURNING x", nil); err == nil || !strings.Contains(err.Error(), "nothing was written") {
 		t.Errorf("600,000 bytes from a write: %v", err)
 	}
 }

@@ -51,11 +51,13 @@ var (
 // SQLEngine is the SQL service: a database that is one image of bytes. Like
 // a Runner it must be deterministic. On an error Exec changes nothing.
 type SQLEngine interface {
-	Exec(image []byte, now uint64, sql string, args []byte) (newImage, answer []byte, err error)
-	Query(image []byte, now uint64, sql string, args []byte) (answer []byte, err error)
+	// work is how much the statements took, in thousands of steps of the
+	// database: the same on every node.
+	Exec(image []byte, now uint64, sql string, args []byte) (newImage, answer []byte, work uint64, err error)
+	Query(image []byte, now uint64, sql string, args []byte) (answer []byte, work uint64, err error)
 	// Columns tells the columns one statement answers with, without
 	// running it. reads is false for a statement that would write.
-	Columns(image []byte, now uint64, sql string) (columns []string, reads bool, err error)
+	Columns(image []byte, now uint64, sql string) (columns []string, reads bool, work uint64, err error)
 }
 
 // Runner runs the code of an app for one request. It must be deterministic:
@@ -120,6 +122,8 @@ type SQLStore interface {
 	SQLExec(sql string, args []byte) (answer []byte, err error)
 	// SQLSize is the size of the database in bytes, as the call sees it.
 	SQLSize() int
+	// SQLWork is the work of the statements since it was asked last.
+	SQLWork() uint64
 }
 
 // Prefixes of the flat map. A NUL separates the prefix from the key, and a
@@ -294,7 +298,7 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		if m.SQL == nil {
 			return Result{}, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
 		}
-		image, answer, err := m.SQL.Exec(m.data[pSQL+"main"], e.Time, string(sql), args)
+		image, answer, _, err := m.SQL.Exec(m.data[pSQL+"main"], e.Time, string(sql), args)
 		if err != nil {
 			return Result{}, fmt.Errorf("%w: %v", ErrSQL, err)
 		}
@@ -486,7 +490,7 @@ func (m *Machine) SQLColumns(sql string, now uint64) (columns []string, reads bo
 	if m.SQL == nil {
 		return nil, false, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
 	}
-	if columns, reads, err = m.SQL.Columns(m.data[pSQL+"main"], now, sql); err != nil {
+	if columns, reads, _, err = m.SQL.Columns(m.data[pSQL+"main"], now, sql); err != nil {
 		return nil, false, fmt.Errorf("%w: %w", ErrSQL, err)
 	}
 	return columns, reads, nil
@@ -497,7 +501,7 @@ func (m *Machine) SQLQuery(sql string, args []byte, now uint64) ([]byte, error) 
 	if m.SQL == nil {
 		return nil, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
 	}
-	out, err := m.SQL.Query(m.data[pSQL+"main"], now, sql, args)
+	out, _, err := m.SQL.Query(m.data[pSQL+"main"], now, sql, args)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSQL, err) // the engine's own error stays to be asked for
 	}
