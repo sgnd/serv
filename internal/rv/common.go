@@ -36,6 +36,9 @@ type piece struct {
 	has          uint64 // how many times a process has it
 }
 
+// holding is how many times a process has a piece.
+type holding struct{ id, times uint64 }
+
 func isCommon(page uint64) bool { return page >= commonBase>>pageBits && page < commonEnd>>pageBits }
 
 // where is the set of pages that page n belongs to, and which of those this
@@ -60,6 +63,7 @@ func (m *Machine) newPiece(size uint64) (*piece, uint64) {
 		return nil, eINVAL
 	}
 	if m.common == nil {
+		m.drop(commonBase, commonEnd-commonBase) // what the program wrote there before was its own
 		m.common = &common{pages: map[uint64]*page{}, mine: map[uint64]bool{}}
 	}
 	c := m.common
@@ -84,20 +88,34 @@ func (m *Machine) newPiece(size uint64) (*piece, uint64) {
 func (m *Machine) has(p *piece) {
 	p.has++
 	memory := m.self().memory
-	memory.common = append(memory.common, p.id)
+	m.Cycles += uint64(len(memory.common)) / 4
+	if i := memory.holds(p.id); i >= 0 {
+		memory.common[i].times++
+		return
+	}
+	memory.common = append(memory.common, holding{p.id, 1})
 }
 
-// gives takes a piece away from a process once. A piece nobody has and
-// nobody can find is gone.
-func (m *Machine) gives(from *memory, id uint64) {
-	at := slices.Index(from.common, id)
+// holds is the place of a piece among those of a process, or -1.
+func (m *memory) holds(id uint64) int {
+	return slices.IndexFunc(m.common, func(h holding) bool { return h.id == id })
+}
+
+// gives takes a piece away from a process, as many times as times says at
+// most. A piece nobody has and nobody can find is gone.
+func (m *Machine) gives(from *memory, id, times uint64) {
+	at := from.holds(id)
 	if at < 0 {
 		return
 	}
-	from.common = slices.Delete(from.common, at, at+1)
+	m.Cycles += uint64(len(from.common)+len(m.common.pieces)) / 4
+	times = min(times, from.common[at].times)
+	if from.common[at].times -= times; from.common[at].times == 0 {
+		from.common = slices.Delete(from.common, at, at+1)
+	}
 	for i := range m.common.pieces {
 		if p := &m.common.pieces[i]; p.id == id {
-			p.has--
+			p.has -= times
 			m.gone(i)
 			return
 		}
@@ -109,10 +127,17 @@ func (m *Machine) gone(i int) {
 	if p.has > 0 || p.named {
 		return
 	}
-	m.Cycles += 2 * min(p.length/PageSize, uint64(len(m.common.pages)))
 	first, count := p.from/PageSize, p.length/PageSize
-	maps.DeleteFunc(m.common.pages, func(n uint64, _ *page) bool { return n-first < count })
-	maps.DeleteFunc(m.common.mine, func(n uint64, _ bool) bool { return n-first < count })
+	m.Cycles += 4 * min(count, uint64(len(m.common.pages)))
+	if count < uint64(len(m.common.pages)) {
+		for n := first; n < first+count; n++ {
+			delete(m.common.pages, n)
+			delete(m.common.mine, n)
+		}
+	} else {
+		maps.DeleteFunc(m.common.pages, func(n uint64, _ *page) bool { return n-first < count })
+		maps.DeleteFunc(m.common.mine, func(n uint64, _ bool) bool { return n-first < count })
+	}
 	clear(m.near[:])
 	m.common.pieces = slices.Delete(m.common.pieces, i, i+1)
 }
@@ -121,14 +146,14 @@ func (m *Machine) gone(i int) {
 // that started it.
 func (m *Machine) takeCommon(from, to *memory) {
 	to.common = slices.Clone(from.common)
-	for _, id := range to.common {
+	for _, h := range to.common {
 		for i := range m.common.pieces {
-			if p := &m.common.pieces[i]; p.id == id {
-				p.has++
+			if p := &m.common.pieces[i]; p.id == h.id {
+				p.has += h.times
 			}
 		}
+		m.Cycles += uint64(len(m.common.pieces)) / 4
 	}
-	m.Cycles += uint64(len(to.common))
 }
 
 // pieceAt is the piece that begins at addr.
@@ -218,10 +243,10 @@ func (m *Machine) commonCall() (ret uint64, handled bool) {
 		return m.common.pieces[i].from, true
 	case 197: // shmdt(address)
 		p := m.pieceAt(a0)
-		if p == nil || !slices.Contains(m.self().memory.common, p.id) {
+		if p == nil || m.self().memory.holds(p.id) < 0 {
 			return failed(eINVAL), true
 		}
-		m.gives(m.self().memory, p.id)
+		m.gives(m.self().memory, p.id, 1)
 		return 0, true
 	}
 	return 0, false

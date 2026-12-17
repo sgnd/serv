@@ -50,7 +50,7 @@ func (m *Machine) bindLocal(s *socket, addr, length uint64) uint64 {
 		return failed(wrong)
 	case s.kind != sockPlain || s.path != "":
 		return failed(eINVAL)
-	case m.named(name) != nil || name[0] != 0 && m.exists(name):
+	case name == "" || m.named(name) != nil || name[0] != 0 && m.exists(name):
 		return failed(eADDRINUSE)
 	}
 	s.path = name
@@ -65,7 +65,7 @@ func (m *Machine) connectLocal(s *socket, addr, length uint64) uint64 {
 	}
 	to := m.named(name)
 	switch {
-	case to == nil && (name[0] == 0 || m.exists(name)):
+	case to == nil && (name == "" || name[0] == 0 || m.exists(name)):
 		return failed(eCONNREFUSED)
 	case to == nil:
 		return failed(eNOENT)

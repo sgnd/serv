@@ -197,7 +197,6 @@ func (m *Machine) sum(f *openFile) [32]byte {
 func (m *Machine) OpenSize() uint64 {
 	const perNumber, perObject = 64, 512 // the work of copying and hashing them, as bytes
 	const perName = 16
-	const perSlot = 64
 	files, socks := m.objects()
 	n := uint64(len(m.response) + len(m.output) + perObject*(len(files)+len(socks)))
 	for _, p := range m.processes {
@@ -215,7 +214,7 @@ func (m *Machine) OpenSize() uint64 {
 		counted[f.stored] = true
 		switch {
 		case f.parts != nil: // what was kept is in Files too, unless it was removed there
-			n += f.parts.held(f.gone) + perSlot*uint64(len(f.parts.slots))
+			n += f.parts.held(f.gone) + slotSize*uint64(len(f.parts.slots))
 		case len(f.data) <= MaxIO:
 			n += uint64(len(f.data))
 		}
@@ -281,29 +280,28 @@ func (m *Machine) list(name string) ([]string, bool) {
 	if name == "" {
 		below = ""
 	}
-	added := false
+	var added []string
 	for _, f := range m.made {
-		if rest, is := strings.CutPrefix(f, below); is && rest != "" && !strings.Contains(rest, "/") && !slices.Contains(entries, rest+"/") {
-			if !added {
-				entries, added = slices.Clone(entries), true
+		if rest, is := strings.CutPrefix(f, below); is && rest != "" && !strings.Contains(rest, "/") {
+			m.Cycles += 10
+			if _, there := slices.BinarySearch(entries, rest+"/"); !there { // they are in order
+				added = append(added, rest+"/")
 			}
-			entries = append(entries, rest+"/")
-			m.Cycles += uint64(len(entries))
 		}
 	}
-	if added {
+	if len(added) > 0 {
+		entries = append(added, entries...)
 		slices.Sort(entries)
+		m.Cycles += 20 * uint64(len(entries))
 	}
-	return entries, ok || made || added
+	return entries, ok || made || len(added) > 0
 }
 
 // belowFile reports whether a part on the way to name is a file.
 func (m *Machine) belowFile(name string) bool {
 	for i, c := range []byte(name) {
 		if c == '/' {
-			data, isFile := m.Files.Read(name[:i])
-			m.charge(uint64(len(data)))
-			if isFile {
+			if _, isFile := m.fetch(name[:i]); isFile {
 				return true
 			}
 		}
@@ -635,8 +633,8 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if end := f.pos + a2; end > f.size() {
 			m.resize(f.stored, end)
 		}
-		m.grew(a2)
 		m.Cycles += blockSteps * f.parts.write(m.bytes(a1, a2), f.pos) // in range: checked above
+		m.grewFile(f.parts)
 		f.pos += a2
 		f.dirty = f.dirty || a2 > 0
 		m.charge(a2)
@@ -926,13 +924,8 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 				}
 			}
 		}
-		data, isFile := m.Files.Read(from)
-		m.charge(2 * uint64(len(data)))
-		moved := inBlocks(data)
-		for i := range moved.slots {
-			moved.slots[i].changed = true
-		}
-		_, toFile := m.Files.Read(to)
+		file, isFile := m.fetch(from)
+		_, toFile := m.fetch(to)
 		const keep = 1 // RENAME_NOREPLACE
 		switch {
 		case m.X[17] == 276 && m.X[14]&^keep != 0:
@@ -949,7 +942,16 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eISDIR), true
 		case m.belowFile(to):
 			return failed(eNOTDIR), true
-		case !m.Files.Remove(from): // it came with the program
+		}
+		moved := file.parts
+		if moved == nil {
+			moved = inBlocks(file.data)
+		}
+		moved.apart = false // under its new name nothing is there yet
+		if m.kept+fileSize+moved.held(true) > m.keeps() {
+			return failed(eNOSPC), true
+		}
+		if !m.Files.Remove(from) { // it came with the program
 			return failed(eROFS), true
 		}
 		if !m.keep(to, moved) {
@@ -992,8 +994,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			}
 		}
 		if name != "" {
-			data, isFile := m.Files.Read(name)
-			m.charge(uint64(len(data)))
+			_, isFile := m.fetch(name)
 			switch {
 			case isFile && a2&folder != 0:
 				return failed(eNOTDIR), true

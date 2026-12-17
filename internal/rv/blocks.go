@@ -65,8 +65,12 @@ type slot struct {
 type parts struct {
 	size  uint64
 	slots []slot
-	apart bool // Files has it in blocks, so those that did not change are there
+	apart bool   // Files has it in blocks, so those that did not change are there
+	made  uint64 // bytes that were made for it, places of blocks too; see grew
 }
+
+// slotSize is what the place of a block counts for, also when it is empty.
+const slotSize = 64
 
 func inBlocks(data []byte) *parts {
 	p := &parts{size: uint64(len(data))}
@@ -83,7 +87,7 @@ func (p *parts) clone() *parts {
 	for i := range p.slots {
 		p.slots[i].mine = false
 	}
-	return &parts{p.size, slices.Clone(p.slots), p.apart}
+	return &parts{size: p.size, slots: slices.Clone(p.slots), apart: p.apart}
 }
 
 // read copies what is at pos to out; it must be within the file.
@@ -109,10 +113,14 @@ func (p *parts) change(i, end uint64) *block {
 	case !s.mine:
 		s.block = &block{data: slices.Clone(s.block.data)}
 	}
+	if !s.changed { // not "when it is copied": that depends on who else has the block
+		p.made += uint64(len(s.data))
+	}
 	s.mine, s.changed = true, true
 	s.sum.Store(nil)
 	if have := uint64(len(s.data)); have < end {
 		s.data = append(s.data, make([]byte, end-have)...)
+		p.made += end - have
 	}
 	return s.block
 }
@@ -158,6 +166,10 @@ func (p *parts) resize(size uint64) {
 	count := (size + BlockSize - 1) / BlockSize
 	if have := uint64(len(p.slots)); count > have {
 		p.slots = append(p.slots, make([]slot, count-have)...)
+		for i := have; i < count; i++ { // Files may have another block there, of before the file was cut off
+			p.slots[i].changed = true
+		}
+		p.made += slotSize * (count - have)
 	} else {
 		clear(p.slots[count:])
 		p.slots = p.slots[:count]
@@ -259,31 +271,44 @@ func (m *Machine) resize(s *stored, size uint64) {
 	}
 	s.parts.resize(size)
 	s.dirty = true
+	m.grewFile(s.parts)
+}
+
+// grewFile counts what was made for a file since it was counted last.
+func (m *Machine) grewFile(p *parts) {
+	n := p.made
+	p.made = 0
+	m.grew(n)
 }
 
 // look gives a file as whoever has it open left it, or as Files has it.
 func (m *Machine) look(name string) (*stored, bool) {
 	s := m.opened(name)
 	if s == nil {
-		if b, can := m.Files.(Blocks); can {
-			if size, blocks, ok := b.ReadBlocks(name); ok {
-				p := &parts{size: size, slots: make([]slot, len(blocks)), apart: true}
-				for i, data := range blocks {
-					if data != nil {
-						p.slots[i].block = &block{data: data}
-					}
-				}
-				s = &stored{name: name, parts: p}
-			}
-		}
-	}
-	if s == nil {
-		data, ok := m.Files.Read(name)
-		if !ok {
-			return nil, false
-		}
-		s = &stored{name: name, data: data}
+		return m.fetch(name)
 	}
 	m.charge(s.size())
 	return s, true
+}
+
+// fetch gives a file as Files has it.
+func (m *Machine) fetch(name string) (*stored, bool) {
+	if b, can := m.Files.(Blocks); can {
+		if size, blocks, ok := b.ReadBlocks(name); ok {
+			p := &parts{size: size, slots: make([]slot, len(blocks)), apart: true}
+			for i, data := range blocks {
+				if data != nil {
+					p.slots[i].block = &block{data: data}
+				}
+			}
+			m.charge(size)
+			return &stored{name: name, parts: p}, true
+		}
+	}
+	data, ok := m.Files.Read(name)
+	if !ok {
+		return nil, false
+	}
+	m.charge(uint64(len(data)))
+	return &stored{name: name, data: data}, true
 }

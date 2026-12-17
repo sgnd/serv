@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"maps"
+	"math"
 	"slices"
 )
 
@@ -63,7 +64,7 @@ type memory struct {
 	mine  map[uint64]bool
 	lent  map[uint64]bool
 
-	common []uint64 // the pieces of shared memory it has, by id; see common.go
+	common []holding // the pieces of shared memory it has; see common.go
 }
 
 // self is the process whose turn it is.
@@ -129,7 +130,7 @@ func (m *Machine) leave(p *process) {
 	}
 	if !shared {
 		for len(p.memory.common) > 0 {
-			m.gives(p.memory, p.memory.common[0])
+			m.gives(p.memory, p.memory.common[0].id, math.MaxUint64)
 		}
 	}
 	p.memory = &memory{}
@@ -573,7 +574,9 @@ func (m *Machine) hashProcesses(state []byte) []byte {
 		}
 		if !known || place == 0 {
 			add(uint64(len(p.memory.common)))
-			add(p.memory.common...)
+			for _, h := range p.memory.common {
+				add(h.id, h.times)
+			}
 		}
 		add(uint64(len(p.numbers)))
 		for _, n := range p.numbers {

@@ -62,13 +62,7 @@ func (m *Machine) send(p *process, t *thread, signal uint64) {
 		m.end(p, sigKILL)
 		return
 	}
-	a := p.actions[signal]
-	ignores := a.handler == ignored || a.handler == byDefault && harmless&bit(signal) != 0
-	to := t
-	if to == nil {
-		to = &m.threads[p.id-1]
-	}
-	if ignores && to.mask&bit(signal) == 0 {
+	if m.drops(p, t, signal) {
 		return
 	}
 	if t != nil {
@@ -76,8 +70,25 @@ func (m *Machine) send(p *process, t *thread, signal uint64) {
 	} else {
 		p.pending |= bit(signal)
 	}
+	if m.signalfds {
+		_, socks := m.walk()
+		for _, s := range socks {
+			if s.kind == sockSignals && s.signals&bit(signal) != 0 {
+				s.news++
+			}
+		}
+	}
 	m.resched = true // whoever takes it does so when it gets its turn
 	m.wakeAll()
+}
+
+// drops reports whether a signal is gone as soon as it is sent: it does
+// nothing, and nobody holds it back to read it.
+func (m *Machine) drops(p *process, t *thread, signal uint64) bool {
+	if t == nil {
+		t = &m.threads[p.id-1]
+	}
+	return p.ignores(signal) && t.mask&bit(signal) == 0
 }
 
 // ignores reports whether nothing happens when a signal comes.
@@ -213,7 +224,10 @@ func (m *Machine) back() {
 	m.resched = true // a signal that waited can come now
 }
 
-// ring sends the alarms whose time has come, and tells the next one, or 0.
+// ring sends the alarms whose time has come, and tells the next one that
+// changes something, or 0. One whose signal is dropped, or is there already,
+// wakes nobody: the clock does not stop for it, and one that comes again and
+// again does not keep a machine going in which everybody sleeps.
 func (m *Machine) ring() (next uint64) {
 	if !m.alarms {
 		return 0
@@ -229,7 +243,7 @@ func (m *Machine) ring() (next uint64) {
 		}
 		if p.alarm != 0 {
 			m.alarms = true
-			if next == 0 || p.alarm < next {
+			if (next == 0 || p.alarm < next) && p.pending&bit(sigALRM) == 0 && !m.drops(p, nil, sigALRM) {
 				next = p.alarm
 			}
 		}

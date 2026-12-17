@@ -316,6 +316,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 		which, _ := m.read(a1, 8)
 		which &^= bit(sigKILL) | bit(19)
 		if int32(a0) == -1 {
+			m.signalfds = true
 			return m.addSocket(&socket{kind: sockSignals, signals: which, waits: m.X[13]&nonBlocking == 0}, m.X[13]), true
 		}
 		if s == nil || s.kind != sockSignals {
@@ -767,6 +768,9 @@ func (m *Machine) pselect(count, reads, writes, errs, time, mask uint64) uint64 
 func (m *Machine) closed(s *socket) {
 	if s.kind == sockConnection {
 		m.response = s.out
+	}
+	if s.kind == sockListening { // who waits for a place in its queue waits for nothing
+		m.wakeAll()
 	}
 	for _, c := range s.queue { // nobody will accept them
 		m.closed(c)

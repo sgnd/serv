@@ -147,7 +147,16 @@ func (o *overlay) get(key string) ([]byte, bool) {
 }
 
 func (o *overlay) put(key string, value []byte) { o.writes[key] = append([]byte{}, value...) } // never nil: nil means deleted
-func (o *overlay) del(key string)               { o.writes[key] = nil }
+
+// del removes a value. Only of one that the machine has is it noted that it
+// is gone: there are no more such notes than values.
+func (o *overlay) del(key string) {
+	if _, there := o.m.data.get(key); there {
+		o.writes[key] = nil
+	} else {
+		delete(o.writes, key)
+	}
+}
 
 func (o *overlay) Keys(prefix string) ([]string, int) {
 	var keys []string
@@ -199,7 +208,7 @@ func (o *overlay) Del(key string) error {
 	if err := checkAppKey(key); err != nil {
 		return err
 	}
-	o.writes[pKV+key] = nil
+	o.del(pKV + key)
 	return nil
 }
 

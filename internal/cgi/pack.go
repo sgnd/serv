@@ -668,14 +668,14 @@ func (t *tree) Work() uint64 {
 
 func (t *tree) Read(name string) ([]byte, bool) {
 	name = t.Follow(name)
-	if data, ok := t.store.Get(filePrefix + name); ok {
-		return data, true
-	}
-	if size, blocks, ok := t.ReadBlocks(name); ok {
+	if size, blocks, ok := t.ReadBlocks(name); ok { // first, as a program that opens it finds it
 		data := make([]byte, size)
 		for i, b := range blocks {
 			copy(data[i*rv.BlockSize:], b)
 		}
+		return data, true
+	}
+	if data, ok := t.store.Get(filePrefix + name); ok {
 		return data, true
 	}
 	if t.filled(name) {
@@ -695,14 +695,9 @@ func (t *tree) ReadBlocks(name string) (size uint64, blocks [][]byte, ok bool) {
 	if !ok {
 		return 0, nil, false
 	}
-	get := t.store.Get
-	if s, can := t.store.(interface {
-		Shared(key string) ([]byte, bool)
-	}); can {
-		get = s.Shared
-	}
+	get := t.shared()
 	blocks = make([][]byte, countBlocks(size))
-	t.work += 10 * uint64(len(blocks))
+	t.work += blockWork * uint64(len(blocks))
 	for i := range blocks {
 		b, _ := get(blockKey(name, i))
 		room := min(rv.BlockSize, size-uint64(i)*rv.BlockSize)
@@ -713,7 +708,35 @@ func (t *tree) ReadBlocks(name string) (size uint64, blocks [][]byte, ok bool) {
 
 func countBlocks(size uint64) int { return int((size + rv.BlockSize - 1) / rv.BlockSize) }
 
-func blockKey(name string, i int) string { return fmt.Sprintf("%s%s\x00%04x", blockPrefix, name, i) }
+// blockWork is the price of finding a block, or that there is none, in steps.
+const blockWork = 25
+
+// blockKey is the name of a block: that of the file, and four digits.
+func blockKey(name string, i int) string {
+	const digits = "0123456789abcdef"
+	return blockPrefix + name + string([]byte{0, digits[i>>12&15], digits[i>>8&15], digits[i>>4&15], digits[i&15]})
+}
+
+// shared gives a value without a copy where the store can do that. It is
+// not to be changed.
+func (t *tree) shared() func(key string) ([]byte, bool) {
+	if s, can := t.store.(interface {
+		Shared(key string) ([]byte, bool)
+	}); can {
+		return s.Shared
+	}
+	return t.store.Get
+}
+
+// dropBlock removes a block when there is one: most of a file of zeros is
+// none.
+func (t *tree) dropBlock(name string, i int) {
+	t.work += blockWork
+	key := blockKey(name, i)
+	if _, there := t.shared()(key); there {
+		_ = t.store.Del(key) // fails for a wrong name only, and this one is there
+	}
+}
 
 // blockSize is the size of a file that is kept in blocks.
 func (t *tree) blockSize(name string) (size uint64, ok bool) {
@@ -736,20 +759,20 @@ func (t *tree) WriteBlocks(name string, size uint64, blocks [][]byte, changed []
 		return err
 	}
 	for i, b := range blocks {
-		key := blockKey(name, i)
 		switch {
 		case had && !changed[i]:
-		case b == nil && !had:
+		case b == nil && i >= countBlocks(was): // there was none
 		case b == nil:
-			_ = t.store.Del(key) // fails for a wrong name only, and this one was right
+			t.dropBlock(name, i)
 		default:
-			if err := t.store.Set(key, b); err != nil {
+			t.work += blockWork
+			if err := t.store.Set(blockKey(name, i), b); err != nil {
 				return err
 			}
 		}
 	}
 	for i := len(blocks); i < countBlocks(was); i++ {
-		_ = t.store.Del(blockKey(name, i))
+		t.dropBlock(name, i)
 	}
 	_ = t.store.Del(filePrefix + name)
 	t.note(name)
@@ -762,9 +785,8 @@ func (t *tree) dropBlocks(name string) bool {
 	if !had {
 		return false
 	}
-	t.work += 10 * uint64(countBlocks(size))
 	for i := range countBlocks(size) {
-		_ = t.store.Del(blockKey(name, i))
+		t.dropBlock(name, i)
 	}
 	return t.store.Del(blockPrefix+name) == nil
 }

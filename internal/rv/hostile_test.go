@@ -1,0 +1,266 @@
+package rv
+
+import (
+	"bytes"
+	"fmt"
+	"runtime"
+	"testing"
+	"time"
+)
+
+func newCabinet() *cabinet {
+	return &cabinet{shelf: shelf{}, sizes: map[string]uint64{}, blocks: map[string][]byte{}}
+}
+
+func heap() uint64 {
+	runtime.GC()
+	var s runtime.MemStats
+	runtime.ReadMemStats(&s)
+	return s.HeapAlloc
+}
+
+// What a program makes the computer do and hold is bounded by its steps and
+// its room, whatever series of calls it makes.
+func TestHostileCalls(t *testing.T) {
+	const create = 0x42
+	file := func(m *Machine, name string, size uint64) uint64 {
+		fd := uint64(open(m, name, create))
+		sys(m, 46, fd, size)
+		return fd
+	}
+	for name, start := range map[string]func(m *Machine) func(i uint64){
+		"one byte at the end of each block": func(m *Machine) func(uint64) {
+			var fd uint64
+			return func(i uint64) {
+				if i%4096 == 0 {
+					fd = uint64(open(m, fmt.Sprint("f", i), create))
+				}
+				sys(m, 68, fd, 0x9000, 1, (i%4096+1)*BlockSize-1)
+			}
+		},
+		"long files of nothing": func(m *Machine) func(uint64) {
+			return func(i uint64) { file(m, fmt.Sprint("f", i), MaxFile) }
+		},
+		"long and short again": func(m *Machine) func(uint64) {
+			fd := file(m, "f", MaxFile)
+			return func(i uint64) { sys(m, 46, fd, i%2*MaxFile) }
+		},
+		"a file in memory, at a wrong address": func(m *Machine) func(uint64) {
+			fd := file(m, "f", MaxFile)
+			return func(uint64) { sys(m, 222, 1, MaxFile, 1, 0x12, fd, 0) }
+		},
+		"a file in memory": func(m *Machine) func(uint64) {
+			fd := file(m, "f", MaxFile)
+			return func(uint64) { sys(m, 222, 0, MaxFile, 1, 2, fd, 0) }
+		},
+		"a large file kept again and again": func(m *Machine) func(uint64) {
+			fd := file(m, "f", MaxFile)
+			return func(i uint64) { sys(m, 68, fd, 0x9000, 1, i%4096*BlockSize); sys(m, 82, fd) }
+		},
+		"a large file gets another name": func(m *Machine) func(uint64) {
+			sys(m, 57, file(m, "a", MaxFile))
+			m.Load(0x3100, []byte("a\x00b\x00"))
+			return func(i uint64) { sys(m, 38, atHere, 0x3100+i%2*2, atHere, 0x3102-i%2*2) }
+		},
+		"shared memory taken again and again": func(m *Machine) func(uint64) {
+			id := uint64(sys(m, 194, 0, PageSize, 0o1600))
+			return func(uint64) { sys(m, 196, id, 0, 0) }
+		},
+		"shared memory made and given back beside much of it": func(m *Machine) func(uint64) {
+			at := uint64(sys(m, 222, 0, 64<<20, 3, 0x21, 0, 0))
+			for i := range uint64(64 << 20 / PageSize) {
+				m.write(at+i*PageSize, 1, 1)
+			}
+			return func(uint64) { sys(m, 215, uint64(sys(m, 222, 0, PageSize, 3, 0x21, 0, 0)), PageSize) }
+		},
+		"an alarm every microsecond": func(m *Machine) func(uint64) {
+			alarm(m, 1, 1)
+			return func(uint64) { sys(m, 124) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := fileMachine(newCabinet())
+			m.Room = 128 << 20 / PageSize
+			m.write(0x9000, 1, 1)
+			turn := start(m)
+			before, steps, began, calls := heap(), m.Cycles, time.Now(), uint64(0)
+			for ; m.Cycles < steps+30_000_000 && m.Halt == Running; calls++ {
+				turn(calls)
+			}
+			took, steps := time.Since(began), m.Cycles-steps
+			if held := int64(heap()) - int64(before); held > 2*128<<20 {
+				t.Errorf("it holds %d MiB, with room for 128", held>>20)
+			}
+			runtime.KeepAlive(m)
+			// A step is 10 ns; this is also right on a slow and busy computer.
+			if ns := took.Nanoseconds() / int64(steps+100_000); ns > 100 {
+				t.Errorf("a step takes %d ns: %d calls, %d steps, %v", ns, calls, steps, took)
+			}
+		})
+	}
+}
+
+// alarm sets an alarm in microseconds, and every so many after that.
+func alarm(m *Machine, first, every uint64) int64 {
+	for i, v := range []uint64{0, every, 0, first} {
+		m.write(0x6100+8*uint64(i), 8, v)
+	}
+	return sys(m, 103, 0, 0x6100, 0)
+}
+
+// An alarm that wakes nobody does not keep the machine busy for ever.
+func TestAnAlarmThatWakesNobody(t *testing.T) {
+	sleep := map[string]func(m *Machine){
+		"rt_sigsuspend": func(m *Machine) { sys(m, 133, 0) },
+		"a futex":       func(m *Machine) { m.write(0x7000, 4, 5); sys(m, 98, 0x7000, 0, 5, 0) },
+	}
+	for how, wait := range sleep {
+		for _, masked := range []bool{false, true} {
+			m := fileMachine(nil)
+			if masked { // held back, and nobody reads it
+				m.write(0x6000, 8, bit(sigALRM))
+				sys(m, 135, 0, 0x6000, 0)
+				if how == "rt_sigsuspend" {
+					continue // it lets the signal through
+				}
+			} else {
+				m.write(0x6000, 8, ignored)
+				sys(m, 134, sigALRM, 0x6000, 0)
+			}
+			if alarm(m, 1, 1) != 0 {
+				t.Fatal("no alarm")
+			}
+			done := make(chan bool)
+			go func() { wait(m); close(done) }()
+			select {
+			case <-done:
+				if m.Halt != FaultDeadlock {
+					t.Errorf("%s: it ends with %d", how, m.Halt)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatalf("%s: one step does not end", how)
+			}
+		}
+	}
+	// It still comes to who waits for it, as often as it should.
+	m := fileMachine(nil)
+	m.write(0x6000, 8, bit(sigALRM))
+	sys(m, 135, 0, 0x6000, 0)
+	fd := uint64(sys(m, 74, ^uint64(0), 0x6000, 8, 0))
+	alarm(m, 500, 500)
+	for range 3 {
+		if n := sys(m, 63, fd, 0x7000, 128); n != 128 {
+			m.Step() // the call is made again when it wakes
+			if n = int64(m.X[10]); n != 128 {
+				t.Fatalf("the alarm reads as %d, halt %d", n, m.Halt)
+			}
+		}
+	}
+}
+
+// What was cut off a file does not come back, however it grows again.
+func TestWhatIsCutOffStaysAway(t *testing.T) {
+	for name, grow := range map[string]func(m *Machine, fd uint64){
+		"ftruncate": func(m *Machine, fd uint64) { sys(m, 46, fd, 3*BlockSize) },
+		"fallocate": func(m *Machine, fd uint64) { sys(m, 47, fd, 0, 0, 3*BlockSize) },
+		"a write":   func(m *Machine, fd uint64) { sys(m, 68, fd, 0x8000, 1, 3*BlockSize-1) },
+	} {
+		m := fileMachine(newCabinet())
+		fd := uint64(open(m, "f", 0x42))
+		m.Load(0x100000, bytes.Repeat([]byte{7}, 3*BlockSize))
+		sys(m, 64, fd, 0x100000, 3*BlockSize)
+		sys(m, 82, fd)
+		sys(m, 46, fd, 10)
+		grow(m, fd)
+		sys(m, 57, fd)
+		fd = uint64(open(m, "f", 0))
+		for at := range uint64(3) {
+			sys(m, 67, fd, 0x9000, 1, at*BlockSize+20)
+			if v, _ := m.read(0x9000, 1); v != 0 {
+				t.Errorf("%s: block %d is back", name, at)
+			}
+		}
+	}
+}
+
+func TestTheRootIsNoNameOfASocket(t *testing.T) {
+	for call, want := range map[uint64]int64{200: -eADDRINUSE, 203: -eCONNREFUSED} {
+		m := fileMachine(shelf{})
+		s := uint64(sys(m, 198, familyLocal, 1, 0))
+		addr, n := local(m, "/")
+		if got := sys(m, call, s, addr, n); got != want {
+			t.Errorf("call %d answers %d, want %d", call, got, want)
+		}
+	}
+}
+
+// What a program reads does not depend on what the machine remembers.
+func TestSharedMemoryBeginsEmpty(t *testing.T) {
+	for _, hashed := range []bool{false, true} {
+		m := fileMachine(nil)
+		m.write(commonBase, 8, 42)
+		if hashed {
+			m.Hash()
+		}
+		at := uint64(sys(m, 196, uint64(sys(m, 194, 0, PageSize, 0o1600)), 0, 0))
+		if v, _ := m.read(at, 8); v != 0 {
+			t.Errorf("hashed before %v: it reads %d", hashed, v)
+		}
+	}
+}
+
+// A poller that tells changes only tells every signal.
+func TestAPollerTellsEverySignal(t *testing.T) {
+	m := fileMachine(nil)
+	m.write(0x6000, 8, bit(10))
+	sys(m, 135, 0, 0x6000, 0)
+	fd := uint64(sys(m, 74, ^uint64(0), 0x6000, 8, nonBlocking))
+	p := uint64(sys(m, 20, 0))
+	m.write(0x6100, 4, 1|1<<31)
+	sys(m, 21, p, 1, fd, 0x6100)
+	for i := range 3 {
+		sys(m, 129, 1, 10)
+		if n := sys(m, 22, p, 0x6200, 4, 0, 0); n != 1 {
+			t.Errorf("signal %d: it tells %d", i, n)
+		}
+		sys(m, 63, fd, 0x7000, 128)
+	}
+}
+
+// drawers is a cabinet from which files can be taken.
+type drawers struct{ *cabinet }
+
+func (d drawers) Remove(name string) bool {
+	_, large := d.sizes[name]
+	delete(d.sizes, name)
+	return large || d.shelf.Remove(name)
+}
+
+// A large file gets another name with all that is in it, and one that is
+// too large to be kept again stays as it is.
+func TestALargeFileGetsAnotherName(t *testing.T) {
+	d := drawers{newCabinet()}
+	m := fileMachine(d)
+	m.write(0x9000, 1, 9)
+	m.Load(0x3100, []byte("a\x00b\x00"))
+	fd := uint64(open(m, "a", 0x42))
+	sys(m, 46, fd, MaxFile) // zeros, and one byte
+	sys(m, 68, fd, 0x9000, 1, 5*BlockSize)
+	sys(m, 57, fd)
+	if n := sys(m, 38, atHere, 0x3100, atHere, 0x3102); n != 0 || m.FilesLost != 0 {
+		t.Fatalf("it answers %d, %d files lost", n, m.FilesLost)
+	}
+	if size, blocks, ok := d.ReadBlocks("b"); !ok || size != MaxFile || blocks[4] != nil || len(blocks[5]) != 1 || blocks[5][0] != 9 {
+		t.Errorf("%v: %d bytes", ok, size)
+	}
+	if _, _, ok := d.ReadBlocks("a"); ok {
+		t.Error("the old name is there still")
+	}
+	m.Keeps = m.kept + fileSize // no room for one byte more
+	if n := sys(m, 38, atHere, 0x3102, atHere, 0x3100); n != -eNOSPC || m.FilesLost != 0 {
+		t.Errorf("without room: %d, %d files lost", n, m.FilesLost)
+	}
+	if _, _, ok := d.ReadBlocks("b"); !ok {
+		t.Error("it is gone")
+	}
+}

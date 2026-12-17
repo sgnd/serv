@@ -102,6 +102,7 @@ type Machine struct {
 	input     []byte               // what standard input gives
 	inputRead uint64               // how much of it was read
 	alarms    bool                 // some process may have an alarm
+	signalfds bool                 // some socket may read signals
 	Keeps     uint64               // the most bytes of files it may have kept; 0: MaxKept
 	locals    uint64               // how many local sockets had a name so far
 	made      []string             // folders the program made, in order: they are there when they are empty too
@@ -379,7 +380,7 @@ func (m *Machine) Hash() [32]byte {
 			state = binary.BigEndian.AppendUint64(state, f)
 		}
 		state = binary.BigEndian.AppendUint64(state, m.FCSR)
-		for _, v := range []uint64{uint64(m.current), m.ran, m.skipped, m.reserved, uint64(len(m.threads))} {
+		for _, v := range []uint64{uint64(m.current), m.ran, m.skipped, m.reserved, b2u(m.alarms), b2u(m.signalfds), m.locals, uint64(len(m.threads))} {
 			state = binary.BigEndian.AppendUint64(state, v)
 		}
 		for i := range m.threads {
