@@ -77,3 +77,20 @@ func (d *draw) Uint64() uint64 {
 }
 
 func (d *draw) IntN(n int) int { return int(d.Uint64() % uint64(n)) }
+
+// Of two zeros the one with the minus is the smaller.
+func TestTheSmallerZero(t *testing.T) {
+	for _, width := range []struct{ code, minus, high uint64 }{{0x15, 1 << 63, 0}, {0x14, 1 << 31, 0xffffffff << 32}} {
+		plus, minus := width.high, width.high|width.minus
+		for _, c := range []struct{ a, b uint64 }{{plus, minus}, {minus, plus}} {
+			for largest, want := range []uint64{minus, plus} {
+				m := linuxMachine(uint32(width.code)<<25 | 2<<20 | 1<<15 | uint32(largest)<<12 | 3<<7 | 0x53)
+				m.F[1], m.F[2] = c.a, c.b
+				m.Step()
+				if m.F[3] != want {
+					t.Errorf("%x of %x and %x: %x, want %x", width.code, c.a, c.b, m.F[3], want)
+				}
+			}
+		}
+	}
+}
