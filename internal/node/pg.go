@@ -28,28 +28,32 @@ import (
 // copy; any other is written to the log, like a write over HTTP.
 
 const (
-	pgConns      = 64              // at one time
-	pgIdle       = 5 * time.Minute // a connection without a message
-	pgTimeout    = 2 * time.Minute // one message, with its writes to the chain
-	pgMaxMessage = state.MaxValue  // bytes of one message from a client
-	pgMaxNamed   = 256             // prepared statements, and portals, of one connection
-	pgMaxHeld    = 8               // portals of one connection that hold rows not fetched yet
-	pgMaxParams  = 1000            // parameters of one statement
-	pgVersion    = "17.0 (serv)"   // clients read the number in front
-	pgSSLRequest = 80877103        // "may we speak TLS?": no
-	pgGSSRequest = 80877104        // "may we speak GSS?": no
-	pgCancel     = 80877102        // "stop that other connection": not here
-	pgProtocol3  = 3 << 16         // version 3.0
-	oidBool      = 16
-	oidInt8      = 20
-	oidInt2      = 21
-	oidInt4      = 23
-	oidText      = 25
-	oidOID       = 26
-	oidFloat4    = 700
-	oidFloat8    = 701
-	oidNumeric   = 1700
-	pgNoTx       = "serv has no transactions over more than one statement: every statement is committed as it runs"
+	pgConns        = 64              // at one time
+	pgIdle         = 5 * time.Minute // a connection without a message
+	pgTimeout      = 2 * time.Minute // one message, with its writes to the chain
+	pgMaxMessage   = state.MaxValue  // bytes of one message from a client
+	pgMaxNamed     = 256             // prepared statements, and portals, of one connection
+	pgMaxHeld      = 8               // portals of one connection that hold rows not fetched yet
+	pgMaxParams    = 1000            // parameters of one statement
+	pgVersion      = "17.0 (serv)"   // clients read the number in front
+	pgSSLRequest   = 80877103        // "may we speak TLS?": no
+	pgGSSRequest   = 80877104        // "may we speak GSS?": no
+	pgCancel       = 80877102        // "stop that other connection": not here
+	pgProtocol3    = 3 << 16         // version 3.0
+	oidBool        = 16
+	oidInt8        = 20
+	oidInt2        = 21
+	oidInt4        = 23
+	oidText        = 25
+	oidOID         = 26
+	oidFloat4      = 700
+	oidFloat8      = 701
+	oidVarchar     = 1043
+	oidDate        = 1082
+	oidTimestamp   = 1114
+	oidTimestamptz = 1184
+	oidNumeric     = 1700
+	pgNoTx         = "serv has no transactions over more than one statement: every statement is committed as it runs"
 )
 
 // pgError is an error a client is told, with its SQLSTATE code.
@@ -86,6 +90,18 @@ type pgPortal struct {
 	ran  bool
 	res  pgResult
 	sent int // rows of res sent so far
+
+	formats []uint16 // how the client wants the columns: 0 text, 1 binary; one for all, or one each
+	typed   bool     // the client was told the kinds of the columns; else it takes all as text
+}
+
+// binary reports whether column i goes out in binary form. A client that
+// was told "text" for every column is sent text, which is the same in both.
+func (po *pgPortal) binary(i int) bool {
+	if !po.typed || len(po.formats) == 0 {
+		return false
+	}
+	return po.formats[min(i, len(po.formats)-1)] == 1
 }
 
 // pgResult is the answer to one statement: rows, or only a tag.
@@ -106,6 +122,9 @@ type pgConn struct {
 	inTx    bool // after BEGIN
 	wrote   int  // statements that wrote since BEGIN
 	failed  bool // a statement failed since BEGIN
+
+	waiting   *pgPortal // a portal whose Describe is answered by the next message
+	columnsOf pgResult  // what is told of it when that is not its Execute
 }
 
 // postgres answers the messages of one connection.
@@ -133,6 +152,9 @@ func (n *Node) postgres(ctx context.Context, c net.Conn) {
 		}
 		_ = c.SetWriteDeadline(time.Now().Add(2 * pgTimeout))
 		msgCtx, cancel := context.WithTimeout(ctx, pgTimeout)
+		if kind != 'E' {
+			p.settle()
+		}
 		switch {
 		case kind == 'X':
 			cancel()
@@ -299,9 +321,9 @@ func (p *pgConn) simple(ctx context.Context, body []byte) {
 			return
 		}
 		if res.isRows {
-			p.describe(res)
+			p.describe(res, &pgPortal{})
 			for _, row := range res.rows {
-				p.row(row)
+				p.row(row, res.types, &pgPortal{})
 			}
 		}
 		p.done(res)
@@ -315,8 +337,9 @@ func (p *pgConn) done(res pgResult) {
 	p.send('C', append([]byte(res.tag), 0))
 }
 
-// describe sends the names and kinds of the columns.
-func (p *pgConn) describe(res pgResult) {
+// describe sends the names and kinds of the columns of res, in the form
+// the portal sends them.
+func (p *pgConn) describe(res pgResult, po *pgPortal) {
 	b := binary.BigEndian.AppendUint16(nil, uint16(len(res.columns)))
 	for i, name := range res.columns {
 		b = append(append(b, strings.ReplaceAll(name, "\x00", " ")...), 0)
@@ -325,14 +348,21 @@ func (p *pgConn) describe(res pgResult) {
 		b = binary.BigEndian.AppendUint32(b, res.types[i])
 		b = binary.BigEndian.AppendUint16(b, 0xffff) // size: varies
 		b = binary.BigEndian.AppendUint32(b, 0xffffffff)
-		b = binary.BigEndian.AppendUint16(b, 0) // as text
+		b = binary.BigEndian.AppendUint16(b, uint16(b2u(po.binary(i))))
 	}
 	p.send('T', b)
 }
 
-func (p *pgConn) row(row []any) {
+func b2u(b bool) uint32 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (p *pgConn) row(row []any, types []uint32, po *pgPortal) {
 	b := binary.BigEndian.AppendUint16(nil, uint16(len(row)))
-	for _, v := range row {
+	for i, v := range row {
 		var text string
 		switch v := v.(type) {
 		case nil:
@@ -340,6 +370,16 @@ func (p *pgConn) row(row []any) {
 			continue
 		case json.Number:
 			text = v.String()
+			if po.binary(i) && types[i] == oidInt8 {
+				n, _ := v.Int64() // it is one: the kind says so
+				b = binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint32(b, 8), uint64(n))
+				continue
+			}
+			if po.binary(i) && types[i] == oidFloat8 {
+				f, _ := v.Float64()
+				b = binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint32(b, 8), math.Float64bits(f))
+				continue
+			}
 		case string:
 			text = v
 		default:
@@ -420,20 +460,29 @@ func (p *pgConn) run(ctx context.Context, sql string, args []any) (pgResult, err
 		p.wrote++
 	}
 	var done struct {
-		Changes int64 `json:"changes"`
+		Changes int64    `json:"changes"`
+		Columns []string `json:"columns"`
 	}
 	if err := json.Unmarshal(out.Value, &done); err != nil {
 		return pgResult{}, pgErr("XX000", "the answer of the SQL service is not understood: %v", err)
 	}
+	res := pgResult{}
+	if len(done.Columns) > 0 {
+		if res, err = pgRows(out.Value); err != nil {
+			return pgResult{}, err
+		}
+	}
 	switch word {
 	case "INSERT", "REPLACE":
-		return pgResult{tag: "INSERT 0 " + strconv.FormatInt(done.Changes, 10)}, nil
+		res.tag = "INSERT 0 " + strconv.FormatInt(done.Changes, 10)
 	case "UPDATE", "DELETE":
-		return pgResult{tag: word + " " + strconv.FormatInt(done.Changes, 10)}, nil
+		res.tag = word + " " + strconv.FormatInt(done.Changes, 10)
 	case "CREATE", "DROP", "ALTER":
-		return pgResult{tag: word + " " + second}, nil
+		res.tag = word + " " + second
+	default:
+		res.tag = word
 	}
-	return pgResult{tag: word}, nil
+	return res, nil
 }
 
 // kept is the warning for a client that ends a transaction it thinks is
@@ -586,8 +635,8 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 			case len(formats) > 1:
 				format = formats[i]
 			}
-			if format != 0 {
-				return pgErr("0A000", "parameter $%d is in binary form; serv takes parameters as text", i+1)
+			if format > 1 {
+				return pgErr("08P01", "parameter $%d is in a form that is not known", i+1)
 			}
 			if size == 0xffffffff {
 				continue // NULL
@@ -601,13 +650,20 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 				return pgErr("08P01", "a Bind message that is cut short")
 			}
 			var err error
-			if args[i], err = pgArgument(string(value), kind, i+1); err != nil {
+			text := string(value)
+			if format == 1 {
+				if text, err = pgBinary(value, kind, i+1); err != nil {
+					return err
+				}
+			}
+			if args[i], err = pgArgument(text, kind, i+1); err != nil {
 				return err
 			}
 		}
-		for range min(int(r.u16()), math.MaxUint16) {
-			if r.u16() != 0 {
-				return pgErr("0A000", "an answer in binary form was asked for; serv answers as text")
+		columns := make([]uint16, r.u16())
+		for i := range columns {
+			if columns[i] = r.u16(); columns[i] > 1 {
+				return pgErr("08P01", "an answer was asked for in a form that is not known")
 			}
 		}
 		if r.bad {
@@ -616,7 +672,7 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 		if _, taken := p.portals[portal]; !taken && len(p.portals) >= pgMaxNamed {
 			return pgErr("53000", "at most %d portals on one connection", pgMaxNamed)
 		}
-		p.portals[portal] = &pgPortal{stmt: st, args: args}
+		p.portals[portal] = &pgPortal{stmt: st, args: args, formats: columns}
 		p.send('2', nil)
 	case 'D': // Describe
 		what, name := r.byte(), r.text()
@@ -630,8 +686,8 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 			}
 			b := binary.BigEndian.AppendUint16(nil, uint16(st.params))
 			for i := range st.params {
-				kind := uint32(oidText)
-				if i < len(st.types) && st.types[i] != 0 {
+				kind := uint32(0) // not known: a driver then sends the kind its own value has
+				if i < len(st.types) {
 					kind = st.types[i]
 				}
 				b = binary.BigEndian.AppendUint32(b, kind)
@@ -647,7 +703,7 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 				p.send('n', nil)
 				return nil
 			}
-			p.describe(res)
+			p.describe(res, &pgPortal{})
 			return nil
 		}
 		po := p.portals[name]
@@ -659,8 +715,19 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 			if err != nil {
 				return err
 			}
-			if !res.isRows {
-				p.send('n', nil) // a statement that writes is not run to describe it
+			if !res.isRows { // a statement that writes is not run to describe it
+				named, err := p.columns(po.stmt)
+				if err != nil {
+					return err
+				}
+				if !named.isRows {
+					p.send('n', nil)
+					return nil
+				}
+				// It has a RETURNING. The kinds of its columns are known when
+				// it has run; a client mostly asks for that in the next
+				// message, so the answer waits for it.
+				p.waiting, p.columnsOf = po, named
 				return nil
 			}
 			if err := p.room(po); err != nil {
@@ -676,7 +743,8 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 			p.send('n', nil)
 			return nil
 		}
-		p.describe(po.res)
+		po.typed = true
+		p.describe(po.res, po)
 	case 'E': // Execute
 		name := r.text()
 		most := int(r.u32())
@@ -687,8 +755,16 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 		if po == nil {
 			return pgErr("34000", "portal %q does not exist", name)
 		}
+		if po != p.waiting {
+			p.settle()
+		}
 		if err := p.execute(ctx, po); err != nil {
+			p.waiting = nil // the error is the answer to both
 			return err
+		}
+		if po == p.waiting {
+			p.waiting, po.typed = nil, true
+			p.describe(po.res, po)
 		}
 		if po.stmt.sql == "" {
 			p.send('I', nil)
@@ -699,7 +775,7 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 				p.send('s', nil) // more rows wait in the portal
 				return nil
 			}
-			p.row(po.res.rows[po.sent])
+			p.row(po.res.rows[po.sent], po.res.types, po)
 			po.sent++
 		}
 		p.done(po.res)
@@ -721,6 +797,15 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 		return fmt.Errorf("%w: a message of kind %q", errPgFatal, kind)
 	}
 	return nil
+}
+
+// settle answers a Describe that waits, when no Execute follows it: the
+// columns are told as text.
+func (p *pgConn) settle() {
+	if p.waiting != nil {
+		p.waiting = nil
+		p.describe(p.columnsOf, &pgPortal{})
+	}
 }
 
 // execute runs the statement of a portal, once.
@@ -771,7 +856,7 @@ func (p *pgConn) columns(st *pgStatement) (pgResult, error) {
 	var err error
 	now := p.n.Now()
 	p.n.View(func(m *state.Machine) { names, reads, err = m.SQLColumns(st.sql, now) })
-	if err != nil || !reads || len(names) > math.MaxUint16 {
+	if err != nil || !reads && len(names) == 0 || len(names) > math.MaxUint16 {
 		return pgResult{}, err
 	}
 	res := pgResult{columns: names, types: make([]uint32, len(names)), isRows: true}
@@ -811,6 +896,48 @@ func (p *pgConn) peek(st *pgStatement, args []any) (pgResult, error) {
 		return pgResult{}, err
 	}
 	return pgRows(answer)
+}
+
+// pgBinary is a parameter in binary form as the text of the same value.
+func pgBinary(value []byte, kind uint32, index int) (string, error) {
+	var n uint64
+	for _, b := range value {
+		n = n<<8 | uint64(b)
+	}
+	switch {
+	case kind == oidText || kind == oidVarchar || kind == 0:
+		return string(value), nil
+	case kind == oidBool && len(value) == 1:
+		return strconv.FormatBool(n != 0), nil
+	case kind == oidInt2 && len(value) == 2:
+		return strconv.Itoa(int(int16(n))), nil
+	case kind == oidInt4 && len(value) == 4:
+		return strconv.Itoa(int(int32(n))), nil
+	case kind == oidInt8 && len(value) == 8, kind == oidOID && len(value) == 4:
+		return strconv.FormatInt(int64(n), 10), nil
+	case kind == oidFloat4 && len(value) == 4:
+		return strconv.FormatFloat(float64(math.Float32frombits(uint32(n))), 'g', -1, 64), nil
+	case kind == oidFloat8 && len(value) == 8:
+		return strconv.FormatFloat(math.Float64frombits(n), 'g', -1, 64), nil
+	}
+	// Days, or microseconds, since the year 2000: as text, the way SQLite
+	// and Postgres write them.
+	epoch := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	switch {
+	case kind == oidDate && len(value) == 4:
+		return epoch.AddDate(0, 0, int(int32(n))).Format(time.DateOnly), nil
+	case (kind == oidTimestamp || kind == oidTimestamptz) && len(value) == 8:
+		us := int64(n)
+		at := time.Unix(epoch.Unix()+us/1e6, us%1e6*1000).UTC()
+		if y := at.Year(); y < 1 || y > 9999 {
+			return "", pgErr("22008", "parameter $%d is a time serv cannot hold", index)
+		}
+		if kind == oidTimestamp {
+			return at.Format("2006-01-02 15:04:05.999999"), nil
+		}
+		return at.Format("2006-01-02 15:04:05.999999+00"), nil
+	}
+	return "", pgErr("0A000", "parameter $%d is in the binary form of kind %d, which serv does not read; send it as text", index, kind)
 }
 
 // pgArgument is the value of a parameter sent as text: a number or a truth

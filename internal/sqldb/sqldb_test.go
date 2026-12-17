@@ -129,3 +129,22 @@ func TestAStatementHasALimitOfWork(t *testing.T) {
 		t.Errorf("a query with an end: %s, %v", out, err)
 	}
 }
+
+// RETURNING answers with rows from a write; a statement that only reads in
+// a script does not.
+func TestReturningAnswersWithRows(t *testing.T) {
+	image, _, err := (Engine{}).Exec(nil, 0, "CREATE TABLE t (id INTEGER PRIMARY KEY, x)", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sql, want := range map[string]string{
+		"INSERT INTO t (x) VALUES ('a'), ('b') RETURNING id, x":                   `{"changes":2,"columns":["id","x"],"last_insert_rowid":2,"rows":[[1,"a"],[2,"b"]]}`,
+		"INSERT INTO t (x) VALUES ('a'); SELECT 5":                                `{"changes":1,"last_insert_rowid":1}`,
+		"UPDATE t SET x = 1 RETURNING x":                                          `{"changes":0,"columns":["x"],"last_insert_rowid":0,"rows":[]}`,
+		"INSERT INTO t (x) VALUES (1) RETURNING id; INSERT INTO t (x) VALUES (2)": `{"changes":1,"columns":["id"],"last_insert_rowid":2,"rows":[[1]]}`,
+	} {
+		if _, answer, err := (Engine{}).Exec(image, 0, sql, nil); err != nil || string(answer) != want {
+			t.Errorf("%s:\n got %s, %v\nwant %s", sql, answer, err, want)
+		}
+	}
+}

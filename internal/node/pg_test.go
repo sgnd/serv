@@ -223,7 +223,7 @@ func TestPostgresExtendedProtocol(t *testing.T) {
 	p.send('E', z("rows"), u32(2))
 	p.send('S')
 	// Two rows match and two are asked for: all are sent, nothing waits.
-	if got, want := p.until('Z'), "1 t(25,25,25) T(name:25,n:25) 2 T(name:25,n:20) D(ana,7) D(007,12) C(SELECT 2) C(SELECT 2) Z(I)"; got != want {
+	if got, want := p.until('Z'), "1 t(0,0,0) T(name:25,n:25) 2 T(name:25,n:20) D(ana,7) D(007,12) C(SELECT 2) C(SELECT 2) Z(I)"; got != want {
 		t.Errorf("a query:\n got %s\nwant %s", got, want)
 	}
 	p.send('B', z("one"), z("sel"), u16(0), u16(3), val("0"), val(""), val("10"), u16(0))
@@ -249,8 +249,8 @@ func TestPostgresExtendedProtocol(t *testing.T) {
 		"a statement that is not there": {func() { p.send('B', z(""), z("nope"), u16(0), u16(0), u16(0)) }, `E(ERROR 26000 prepared statement "nope" does not exist) Z(I)`},
 		"a portal that is not there":    {func() { p.send('E', z("nope"), u32(0)) }, `E(ERROR 34000 portal "nope" does not exist) Z(I)`},
 		"too few parameters":            {func() { p.send('B', z(""), z("ins"), u16(0), u16(1), val("x"), u16(0)) }, "E(ERROR 08P01 the statement has 2 parameters, 1 were bound) Z(I)"},
-		"a parameter in binary":         {func() { p.send('B', z(""), z("ins"), u16(1), u16(1), u16(2), val("x"), val("y"), u16(0)) }, "E(ERROR 0A000 parameter $1 is in binary form; serv takes parameters as text) Z(I)"},
-		"an answer in binary":           {func() { p.send('B', z(""), z("ins"), u16(0), u16(2), val("x"), val("1"), u16(1), u16(1)) }, "E(ERROR 0A000 an answer in binary form was asked for; serv answers as text) Z(I)"},
+		"a parameter in binary":         {func() { p.send('B', z(""), z("ins"), u16(1), u16(1), u16(2), val("x"), val("y"), u16(0)) }, "E(ERROR 0A000 parameter $2 is in the binary form of kind 23, which serv does not read; send it as text) Z(I)"},
+		"an unknown form":               {func() { p.send('B', z(""), z("ins"), u16(0), u16(2), val("x"), val("1"), u16(1), u16(2)) }, "E(ERROR 08P01 an answer was asked for in a form that is not known) Z(I)"},
 		"not a number":                  {func() { p.send('B', z(""), z("ins"), u16(0), u16(2), val("x"), val("y"), u16(0)) }, "E(ERROR 22P02 parameter $2 is not a whole number) Z(I)"},
 		"a name twice":                  {func() { p.send('P', z("ins"), z("SELECT 1"), u16(0)) }, `E(ERROR 42P05 prepared statement "ins" already exists) Z(I)`},
 		"a message cut short":           {func() { p.send('B', z(""), z("ins"), u16(0), u16(2), u32(50), []byte("x")) }, "E(ERROR 08P01 a Bind message that is cut short) Z(I)"},
@@ -269,7 +269,7 @@ func TestPostgresExtendedProtocol(t *testing.T) {
 	p.send('B', z("pw"), z("w"), u16(0), u16(1), val("never"), u16(0))
 	p.send('D', []byte{'P'}, z("pw"))
 	p.send('S')
-	if got, want := p.until('Z'), "1 t(25) n 2 n Z(I)"; got != want || n.Status().Applied != before {
+	if got, want := p.until('Z'), "1 t(0) n 2 n Z(I)"; got != want || n.Status().Applied != before {
 		t.Errorf("describing a write:\n got %s\nwant %s (entries %d, then %d)", got, want, before, n.Status().Applied)
 	}
 	// Text that looks like a number stays text where the client did not say otherwise.
@@ -550,4 +550,77 @@ func FuzzPostgresMessages(f *testing.F) {
 			t.Fatal("the connection did not end")
 		}
 	})
+}
+
+// What an ORM does to learn the number of a new row: RETURNING, described
+// and executed in one go, in text and in binary.
+func TestPostgresReturningAndBinary(t *testing.T) {
+	n, addr := pgServer(t)
+	p := pgDial(t, addr)
+	p.query("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, f REAL)")
+	if got, want := p.query("INSERT INTO t (name) VALUES ('a'), ('b') RETURNING id, name"), "T(id:20,name:25) D(1,a) D(2,b) C(INSERT 0 2) Z(I)"; got != want {
+		t.Errorf("a simple query:\n got %s\nwant %s", got, want)
+	}
+	bind := func(form int) {
+		p.send('P', z(""), z("INSERT INTO t (name, f) VALUES ($1, $2) RETURNING id, f, name"), u16(2), u32(oidText), u32(oidFloat8))
+		p.send('B', z(""), z(""), u16(1), u16(1), u16(2), val("c"), val("\x3f\xf8\x00\x00\x00\x00\x00\x00"), u16(1), u16(form))
+		p.send('D', []byte{'P'}, z(""))
+	}
+	before := n.Status().Applied
+	bind(0)
+	p.send('E', z(""), u32(0))
+	p.send('S')
+	if got, want := p.until('Z'), "1 2 T(id:20,f:701,name:25) D(3,1.5,c) C(INSERT 0 1) Z(I)"; got != want {
+		t.Errorf("in text:\n got %s\nwant %s", got, want)
+	}
+	bind(1)
+	p.send('E', z(""), u32(0))
+	p.send('S')
+	if got, want := p.until('Z'), "1 2 T(id:20,f:701,name:25) D(\x00\x00\x00\x00\x00\x00\x00\x04,\x3f\xf8\x00\x00\x00\x00\x00\x00,c) C(INSERT 0 1) Z(I)"; got != want {
+		t.Errorf("in binary:\n got %q\nwant %q", got, want)
+	}
+	if got := n.Status().Applied - before; got != 2 {
+		t.Errorf("%d entries for two writes", got)
+	}
+	// Described and not executed: the columns are told, nothing is written.
+	bind(1)
+	p.send('S')
+	if got, want := p.until('Z'), "1 2 T(id:25,f:25,name:25) Z(I)"; got != want || n.Status().Applied-before != 2 {
+		t.Errorf("only described:\n got %s\nwant %s", got, want)
+	}
+	// A write that fails is one error, and no columns before it.
+	p.send('P', z(""), z("INSERT INTO t (id) VALUES (1) RETURNING id"), u16(0))
+	p.send('B', z(""), z(""), u16(0), u16(0), u16(0))
+	p.send('D', []byte{'P'}, z(""))
+	p.send('E', z(""), u32(0))
+	p.send('S')
+	if got := p.until('Z'); !strings.HasPrefix(got, "1 2 E(ERROR ") || strings.Count(got, "E(") != 1 {
+		t.Errorf("a write that fails: %s", got)
+	}
+}
+
+func TestPgBinary(t *testing.T) {
+	for _, c := range []struct {
+		kind        uint32
+		value, want string
+	}{
+		{oidInt2, "\xff\xfe", "-2"},
+		{oidInt4, "\xff\xff\xff\xfe", "-2"},
+		{oidInt8, "\xff\xff\xff\xff\xff\xff\xff\xfe", "-2"},
+		{oidBool, "\x01", "true"},
+		{oidText, "it's", "it's"},
+		{oidDate, "\x00\x00\x00\x00", "2000-01-01"},
+		{oidDate, "\xff\xff\xff\xff", "1999-12-31"},
+		{oidTimestamp, "\xff\xff\xff\xff\xff\xff\xff\xff", "1999-12-31 23:59:59.999999"},
+		{oidTimestamptz, "\x00\x00\x00\x00\x00\x0f\x42\x40", "2000-01-01 00:00:01+00"},
+	} {
+		if got, err := pgBinary([]byte(c.value), c.kind, 1); err != nil || got != c.want {
+			t.Errorf("kind %d, %q: %q, %v; want %q", c.kind, c.value, got, err, c.want)
+		}
+	}
+	for _, kind := range []uint32{oidInt4, oidBool, oidTimestamp, 17} {
+		if got, err := pgBinary([]byte("abc"), kind, 1); err == nil {
+			t.Errorf("kind %d of three bytes was read as %q", kind, got)
+		}
+	}
 }
