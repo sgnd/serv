@@ -540,6 +540,7 @@ func redisItemScan(c *redisCall, w [][]byte) {
 		case 'h':
 			out = append(out, item.value)
 		case 'z':
+			c.spend(floatSteps)
 			out = append(out, floatText(score(item.value)))
 		}
 	}
@@ -779,6 +780,7 @@ func redisZScore(c *redisCall, w [][]byte) {
 	}
 	for _, name := range w[1:] {
 		if at, there := c.find(items, name); there {
+			c.spend(floatSteps)
 			c.bulk(floatText(score(items[at].value)))
 		} else {
 			c.null()
@@ -907,6 +909,7 @@ func (c *redisCall) scores(items []redisItem, with bool) {
 	for _, item := range items {
 		c.bulk(item.name)
 		if with {
+			c.spend(floatSteps)
 			c.bulk(floatText(score(item.value)))
 		}
 	}

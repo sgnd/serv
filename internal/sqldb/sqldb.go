@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"maps"
 	"math"
 	"slices"
@@ -37,11 +38,17 @@ const (
 	heap = "PRAGMA hard_heap_limit=268435456; PRAGMA temp_store=MEMORY"
 )
 
+var errAnswer = fmt.Errorf("answer is above the limit of %d bytes; ask for less", MaxAnswer)
+
+// answerWork is what the rows that were read before that took, as work.
+const answerWork = MaxAnswer / 1500
+
 var errMemory = errors.New("the statement needs more memory than one request may take")
 
 // denied are the SQL functions whose result depends on the node, not the log.
 var denied = map[string]bool{
 	"random": true, "randomblob": true, "load_extension": true,
+	"uuid":           true,
 	"sqlite_version": true, "sqlite_source_id": true, // differ between builds of a node
 	"date": true, "time": true, "datetime": true, "julianday": true, "unixepoch": true,
 	"strftime": true, "timediff": true,
@@ -222,7 +229,7 @@ func collect(stmt *sqlite3.Stmt) ([][]any, error) {
 			}
 		}
 		if size > MaxAnswer {
-			return nil, fmt.Errorf("answer is above the limit of %d bytes; ask for less", MaxAnswer)
+			return nil, errAnswer
 		}
 		rows = append(rows, row)
 	}
@@ -261,6 +268,9 @@ const MaxWork = 100_000
 // ErrWork is what a request that needs more than MaxWork fails with.
 var ErrWork = errors.New("the statement needs more work than one request may ask of the database")
 
+// ErrDeep is what a statement that is nested too deeply fails with.
+var ErrDeep = errors.New("the statement is nested too deeply, with the views it reads")
+
 // allow sets what SQLite may do from now on; a negative number is no limit.
 func allow(db *sqlite3.Conn, thousands int) { db.Limit(sqlite3_wasm.OpWork, thousands) }
 
@@ -272,6 +282,11 @@ func done(db *sqlite3.Conn, stopped any, work uint64, err error) (uint64, error)
 			_ = db.Close() // it only frees the memory
 			return MaxWork, ErrWork
 		}
+		if stopped == sqlite3_wasm.ErrDeep {
+			work = used(db)
+			_ = db.Close()
+			return work, ErrDeep
+		}
 		if _, system := stopped.(syscall.Errno); system || fmt.Sprint(stopped) != "sqlite3: out of memory" {
 			panic(stopped) // of this computer or a mistake in here: not the same everywhere
 		}
@@ -279,6 +294,9 @@ func done(db *sqlite3.Conn, stopped any, work uint64, err error) (uint64, error)
 	}
 	if work == 0 {
 		work = used(db)
+	}
+	if errors.Is(err, errAnswer) {
+		work = min(MaxWork, work+answerWork)
 	}
 	allow(db, -1) // closing is no work of the statement
 	if err = errors.Join(err, db.Close()); err != nil && errors.Is(err, sqlite3.NOMEM) {
@@ -302,6 +320,15 @@ func open(image []byte, now uint64) (db *sqlite3.Conn, unlock func(bool), err er
 	if db, err = sqlite3.Open(":memory:"); err != nil {
 		return nil, nil, err
 	}
+	defer func() {
+		if p := recover(); p != nil {
+			_, err = done(db, p, 0, nil)
+			db, unlock = nil, nil
+		}
+	}()
+	// What SQLite takes from chance is the same on every node, and another
+	// after each change.
+	db.Limit(sqlite3_wasm.OpSeed, int(int32(crc32.ChecksumIEEE(image)^uint32(now))))
 	fail := func(err error) (*sqlite3.Conn, func(bool), error) {
 		return nil, nil, errors.Join(err, db.Close())
 	}
@@ -312,8 +339,14 @@ func open(image []byte, now uint64) (db *sqlite3.Conn, unlock func(bool), err er
 		refuse := func(ctx sqlite3.Context, _ ...sqlite3.Value) {
 			ctx.ResultError(errors.New("not authorized to use function: " + name))
 		}
-		if err := db.CreateFunction(name, -1, sqlite3.DETERMINISTIC|sqlite3.INNOCUOUS, refuse); err != nil {
-			return fail(err)
+		counts := []int{-1}
+		if name == "uuid" { // it is no part of SQLite's own: each way to call it has to be replaced
+			counts = []int{-1, 0, 1}
+		}
+		for _, n := range counts {
+			if err := db.CreateFunction(name, n, sqlite3.DETERMINISTIC|sqlite3.INNOCUOUS, refuse); err != nil {
+				return fail(err)
+			}
 		}
 	}
 	if len(image) > 0 {

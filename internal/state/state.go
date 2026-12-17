@@ -136,7 +136,7 @@ const (
 	pQueue = "q\x00" // key: name ‖ NUL ‖ index (8 bytes)
 	pMeta  = "m\x00" // value: head index (8 bytes) ‖ tail index (8 bytes) ‖ expiry (8 bytes, when it has one)
 	pBlob  = "b\x00" // key: sha256 of the data
-	pApp   = "a\x00" // keys: pending, code, hash
+	pApp   = "a\x00" // keys: parts, part and a number, code, hash
 	pSite  = "s\x00" // key: path; value: length of the content type (1 byte) ‖ content type ‖ blob hashes
 	pRedis = "r\x00" // hashes, sets and sorted sets: kind (1 byte) ‖ expiry (8 bytes) ‖ items as two fields each
 	pSQL   = "d\x00" // key: "main"; value: the image of the database
@@ -331,18 +331,27 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		if !r.done() {
 			return Result{}, r.fail()
 		}
-		pending := m.data.at(pApp + "pending")
-		if len(pending)+len(part) > MaxApp {
+		if len(part) == 0 {
+			return Result{}, fmt.Errorf("%w: a part of the app code is empty", ErrBadEntry)
+		}
+		many, size := m.parts()
+		if size += uint64(len(part)); size > MaxApp {
 			return Result{}, fmt.Errorf("%w: app code above %d bytes", ErrBadEntry, MaxApp)
 		}
-		m.set(pApp+"pending", append(bytes.Clone(pending), part...))
+		m.set(partKey(many), part)
+		m.set(pApp+"parts", binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, many+1), size))
 	case OpAppCommit:
 		want := r.value()
 		if !r.done() {
 			return Result{}, r.fail()
 		}
-		code := m.data.at(pApp + "pending")
-		m.data.del(pApp + "pending")
+		many, size := m.parts()
+		code := make([]byte, 0, size)
+		for i := range many {
+			code = append(code, m.data.at(partKey(i))...)
+			m.data.del(partKey(i))
+		}
+		m.data.del(pApp + "parts")
 		sum := sha256.Sum256(code)
 		if len(code) == 0 || !bytes.Equal(want, sum[:]) {
 			return Result{}, ErrBadApp
@@ -470,16 +479,30 @@ func (m *Machine) Site(path string) (SiteFile, bool) {
 	return f, true
 }
 
-// SiteData returns the content of the file of the site at path.
-func (m *Machine) SiteData(path string) (data []byte, contentType string, ok bool) {
+// SiteData returns the content of the file of the site at path, in its parts.
+// They are the memory of the machine, which no one changes: a file can name
+// one blob many times and be far larger than what is stored of it.
+func (m *Machine) SiteData(path string) (parts [][]byte, contentType string, ok bool) {
 	f, ok := m.Site(path)
 	if !ok {
 		return nil, "", false
 	}
 	for _, p := range f.Parts {
-		data = append(data, m.data.at(pBlob+string(p[:]))...)
+		parts = append(parts, m.data.at(pBlob+string(p[:])))
 	}
-	return data, f.ContentType, true
+	return parts, f.ContentType, true
+}
+
+// parts tells how many parts of the code of the next app came, and their size.
+func (m *Machine) parts() (many, size uint64) {
+	if v, ok := m.data.get(pApp + "parts"); ok {
+		return binary.BigEndian.Uint64(v), binary.BigEndian.Uint64(v[8:])
+	}
+	return 0, 0
+}
+
+func partKey(i uint64) string {
+	return pApp + "part" + string(binary.BigEndian.AppendUint64(nil, i))
 }
 
 // SitePaths lists the files of the site, sorted.

@@ -100,7 +100,7 @@ func TestNoMathOfTheProcessor(t *testing.T) {
 // either, however it came into the table.
 func TestNoWayToADeniedFunction(t *testing.T) {
 	for _, how := range []string{"AS (%s)", "AS (%s) CHECK (y > 0)", "DEFAULT (%s)"} {
-		for _, call := range []string{"sin(x)", "mod(x, 2)", "exp(1)", "strftime('%s', 'now')", "random()", "pow(x, 0.5)"} {
+		for _, call := range []string{"sin(x)", "mod(x, 2)", "exp(1)", "strftime('%s', 'now')", "random()", "pow(x, 0.5)", "uuid()", "uuid(x)"} {
 			image, _, _, err := Engine{}.Exec(nil, 1, "CREATE TABLE a (x)", nil)
 			if err != nil {
 				t.Fatal(err)

@@ -174,7 +174,7 @@ curl -d '{"sql":"INSERT INTO note (text) VALUES (?)","args":["hello"]}'    local
 curl -d '{"sql":"SELECT * FROM note"}'                                      localhost:7378/_serv/sql/query
 ```
 
-SQL whose result would differ between nodes is refused: `random()`, the date
+SQL whose result would differ between nodes is refused: `random()`, `uuid()`, the date
 and time functions (use `now()`, the time of the block), `PRAGMA`, `ATTACH`.
 The work of a statement is counted, also what a function does with a long
 text, and has a limit (about 800,000 rows written by one request); one that

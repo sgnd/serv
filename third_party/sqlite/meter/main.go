@@ -2,6 +2,8 @@
 // code, which counts its own work. Every turn of a loop is counted, and every
 // 32 bytes that a call copies, compares or searches. The count depends on the
 // statements and the database only, so it is the same on every computer.
+// It also stops where the stack of SQLite would run over, and takes what
+// SQLite asks of chance from a seed that the caller sets.
 //
 //	go run ./meter <folder of the original> .
 package main
@@ -73,7 +75,7 @@ func sqlite(text string) (string, error) {
 	}
 	var all []insert
 	add := func(at token.Pos, text string) { all = append(all, insert{files.Position(at).Offset, text}) }
-	loops, moves := 0, 0
+	loops, moves, frames := 0, 0, 0
 	// These look at the bits of one number: they end by themselves.
 	short := []string{"_sqlite3VarintLen", "_swizzle", "_roundup_allones"}
 	for _, d := range file.Decls {
@@ -104,6 +106,15 @@ func sqlite(text string) (string, error) {
 				counted[n.Label.Name] = true
 				add(labels[n.Label.Name].Colon+1, "\nm.tick()\n")
 				loops++
+			case *ast.AssignStmt:
+				to, ok := n.Lhs[0].(*ast.SelectorExpr)
+				if !ok || to.Sel.Name != "___stack_pointer" {
+					break
+				}
+				if v, plain := n.Rhs[0].(*ast.Ident); plain {
+					add(n.End(), "\nif "+v.Name+" < stackFloor {\nm.deep()\n}\n")
+					frames++
+				}
 			case *ast.CallExpr:
 				id, ok := n.Fun.(*ast.Ident)
 				if !ok || !slices.Contains([]string{"memory_copy", "memory_fill", "memory_zero", "memory_init"}, id.Name) {
@@ -119,8 +130,8 @@ func sqlite(text string) (string, error) {
 			return "", err
 		}
 	}
-	if loops < 1000 || moves < 100 {
-		return "", fmt.Errorf("only %d loops and %d moves found: the code is not what this program knows", loops, moves)
+	if loops < 1000 || moves < 100 || frames < 500 {
+		return "", fmt.Errorf("only %d loops, %d moves and %d frames found: the code is not what this program knows", loops, moves, frames)
 	}
 	slices.SortStableFunc(all, func(a, b insert) int { return a.at - b.at })
 	var out strings.Builder
@@ -135,7 +146,8 @@ func sqlite(text string) (string, error) {
 	for _, r := range [][2]string{
 		{"type Module struct {\n", "type Module struct {\n\twork\n"},
 		{"func (m *Module) Xsqlite3_db_status64(v0, v1, v2, v3, v4 int32) int32 {\n", "func (m *Module) Xsqlite3_db_status64(v0, v1, v2, v3, v4 int32) int32 {\n\tif v1 == OpWork {\n\t\treturn m.tell(v2)\n\t}\n"},
-		{"func (m *Module) Xsqlite3_limit(v0, v1, v2 int32) int32 {\n", "func (m *Module) Xsqlite3_limit(v0, v1, v2 int32) int32 {\n\tif v1 == OpWork {\n\t\treturn m.allow(v2)\n\t}\n"},
+		{"func (m *Module) Xsqlite3_limit(v0, v1, v2 int32) int32 {\n", "func (m *Module) Xsqlite3_limit(v0, v1, v2 int32) int32 {\n\tif v1 == OpWork {\n\t\treturn m.allow(v2)\n\t}\n\tif v1 == OpSeed {\n\t\tm.seed = uint64(uint32(v2))\n\t\treturn 0\n\t}\n"},
+		{"\treturn m._env.Xgo_randomness(v0, v1, v2)\n", "\treturn m.chance(v1, v2)\n"},
 		{"func (m *Module) Xsqlite3_close(v0 int32) int32 {\n", "func (m *Module) Xsqlite3_close(v0 int32) int32 {\n\tif m.spent {\n\t\treturn 0\n\t}\n"},
 		{"func (m *Module) Xsqlite3_finalize(v0 int32) int32 {\n", "func (m *Module) Xsqlite3_finalize(v0 int32) int32 {\n\tif m.spent {\n\t\treturn 0\n\t}\n"},
 	} {

@@ -520,7 +520,7 @@ func (m *Module) _go_sleep(v0, v1 int32) int32 {
 	return m._env.Xgo_sleep(v0, v1)
 }
 func (m *Module) _go_randomness(v0, v1, v2 int32) int32 {
-	return m._env.Xgo_randomness(v0, v1, v2)
+	return m.chance(v1, v2)
 }
 func (m *Module) _go_full_pathname(v0, v1, v2, v3 int32) int32 {
 	return m._env.Xgo_full_pathname(v0, v1, v2, v3)
@@ -750,6 +750,10 @@ func (m *Module) _sqlite3ReportError(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+8, uint32(572717))
 	store32(mem, uint64(uint32(v3))+4, uint32(v1))
@@ -763,6 +767,10 @@ func (m *Module) _sqlite3_status(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store64(mem, uint64(uint32(v3))+8, uint64(0))
 	store64(mem, uint64(uint32(v3)), uint64(0))
@@ -832,6 +840,10 @@ func (m *Module) Xsqlite3_db_status64(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._sqlite3SafetyCheckOk(v0)
 	mem := *m.memory
 	{
@@ -1554,6 +1566,10 @@ func (m *Module) _logBadConnection(v0 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v1)), uint32(v0))
 	m.Xsqlite3_log(int32(21), int32(535044), v1)
 	m.___stack_pointer = v1 + int32(16)
@@ -1801,6 +1817,10 @@ func (m *Module) Xsqlite3_db_status(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store64(mem, uint64(uint32(v5))+8, uint64(0))
 	store64(mem, uint64(uint32(v5)), uint64(0))
@@ -2122,6 +2142,10 @@ func (m *Module) Xsqlite3_str_vappendf(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v12 = t0 - int32(176)
 	m.___stack_pointer = v12
+	if v12 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(mem[uint64(uint32(v0))+21])
 	v23 = t1 & int32(2)
@@ -4656,6 +4680,10 @@ func (m *Module) _sqlite3VdbeRealValue(v0 int32) float64 {
 	t3 := m.___stack_pointer
 	v1 = t3 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	_ = m._sqlite3MemRealValueRC(v0, v1+int32(8))
 	mem = *m.memory
 	t5 := math.Float64frombits(load64(mem, uint64(uint32(v1))+8))
@@ -4923,6 +4951,10 @@ func (m *Module) Xsqlite3_str_appendf(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v3))+12, uint32(v2))
 	m.Xsqlite3_str_vappendf(v0, v1, v2)
 	m.___stack_pointer = v3 + int32(16)
@@ -5055,6 +5087,10 @@ func (m *Module) _sqlite3Fp10Convert2(v0, v1 int64) float64 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	{
 		if v1 < int64(-348) {
 			goto l0
@@ -5225,6 +5261,10 @@ func (m *Module) _sqlite3VdbeIntValue(v0 int32) int64 {
 		t4 := m.___stack_pointer
 		v1 = t4 - int32(16)
 		m.___stack_pointer = v1
+		if v1 < stackFloor {
+			m.deep()
+		}
+
 		store64(mem, uint64(uint32(v1))+8, uint64(0))
 		t5 := int32(load32(mem, uint64(uint32(v0))+8))
 		t6 := int32(load32(mem, uint64(uint32(v0))+12))
@@ -5500,6 +5540,10 @@ func (m *Module) Xsqlite3_vmprintf(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(112)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -5528,6 +5572,10 @@ func (m *Module) Xsqlite3_mprintf(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v2))+12, uint32(v1))
 	t1 := m.Xsqlite3_vmprintf(v0, v1)
 	m.___stack_pointer = v2 + int32(16)
@@ -5538,6 +5586,10 @@ func (m *Module) Xsqlite3_vsnprintf(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(32)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v0 <= int32(0) {
@@ -5579,6 +5631,10 @@ func (m *Module) Xsqlite3_snprintf(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(32)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v0 <= int32(0) {
@@ -5621,6 +5677,10 @@ func (m *Module) Xsqlite3_log(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(752)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(622380)))
 	if t1 != 0 {
@@ -5646,6 +5706,10 @@ func (m *Module) Xsqlite3_randomness(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 + int32(-64)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		var p2 int32
@@ -6041,6 +6105,10 @@ func (m *Module) _go_open_wrapper(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v5))+12, uint32(0))
 	t1 := int32(load32(mem, uint64(uint32(v0))+4))
@@ -6064,6 +6132,10 @@ func (m *Module) _tlsf_block_free(v0 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	t2 := v0
@@ -6320,6 +6392,10 @@ func (m *Module) _sqlite3ErrorWithMsg(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v0))+64, uint32(v1))
 	m._sqlite3SystemError(v0, v1)
 	{
@@ -6393,6 +6469,10 @@ func (m *Module) _findBtree(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(320)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	{
 		{
@@ -6479,6 +6559,10 @@ func (m *Module) _sqlite3VMPrintf(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(112)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store16(mem, uint64(uint32(v3))+28, uint16(i32(256)))
 	store32(mem, uint64(uint32(v3))+24, uint32(0))
@@ -6582,6 +6666,10 @@ func (m *Module) _sqlite3OpenTempDatabase(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -6676,6 +6764,10 @@ func (m *Module) Xsqlite3_backup_step(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v0 == 0 {
@@ -7196,6 +7288,10 @@ func (m *Module) _sqlite3BtreeBeginTrans(v0, v1, v2 int32) int32 {
 		t2 := m.___stack_pointer
 		v6 = t2 - int32(16)
 		m.___stack_pointer = v6
+		if v6 < stackFloor {
+			m.deep()
+		}
+
 		v9 = v0
 		t3 := int32(load32(mem, uint64(uint32(v9))+4))
 		v3 = t3
@@ -7864,6 +7960,10 @@ func (m *Module) _backupOnePage(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+28))
 	t2 := int32(load32(mem, uint64(uint32(t1))+4))
@@ -8182,6 +8282,10 @@ l0:
 			t10 := m.___stack_pointer
 			v7 = t10 - int32(16)
 			m.___stack_pointer = v7
+			if v7 < stackFloor {
+				m.deep()
+			}
+
 			t11 := int32(load32(mem, uint64(uint32(v0))+20))
 			v1 = t11
 			t12 := int32(mem[uint64(uint32(v1))+21])
@@ -8326,6 +8430,10 @@ func (m *Module) _sqlite3PagerCommitPhaseOne(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+44))
@@ -8466,6 +8574,10 @@ func (m *Module) _sqlite3PagerCommitPhaseOne(v0, v1, v2 int32) int32 {
 						t35 := m.___stack_pointer
 						v5 = t35 - int32(16)
 						m.___stack_pointer = v5
+						if v5 < stackFloor {
+							m.deep()
+						}
+
 						{
 							t36 := int32(mem[uint64(uint32(v0))+19])
 							if t36 != 0 {
@@ -9263,6 +9375,10 @@ func (m *Module) _sqlite3SchemaClear(v0 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(608)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	m.moves(int64(uint32(576)))
 	memory_zero(mem, uint32(v1), uint32(576))
@@ -9834,6 +9950,10 @@ func (m *Module) _sqlite3PcacheDirtyList(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(128)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v1 = t1
@@ -9919,6 +10039,10 @@ func (m *Module) _pagerWalFrames(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(80)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v7))+4, uint32(v1))
 	{
@@ -10543,6 +10667,10 @@ func (m *Module) _write32bits(v0 int32, v1 int64, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+12, uint32(int32(uint32((v2^i32_rotr(v2, int32(16)))&int32(-0xff0100))>>8)^i32_rotr(v2, int32(8))))
 	t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -10557,6 +10685,10 @@ func (m *Module) _syncJournal(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(32)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := m._sqlite3PagerExclusiveLock(v0)
@@ -10774,6 +10906,10 @@ func (m *Module) _pager_write_pagelist(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+64))
@@ -10900,6 +11036,10 @@ func (m *Module) _pager_truncate(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+64))
@@ -10990,6 +11130,10 @@ func (m *Module) _pager_end_transaction(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -11528,6 +11672,10 @@ func (m *Module) _incrVacuumStep(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(32)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	{
 		{
 			t1 := m._ptrmapPageno(v0, v2)
@@ -11817,6 +11965,10 @@ func (m *Module) _sqlite3BtreeRollback(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	t1 := int32(load32(*m.memory, uint64(uint32(v0))+4))
 	v3 = t1
 	if v1 == 0 {
@@ -12097,6 +12249,10 @@ func (m *Module) _btreeGetPage(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v5 = t1
@@ -12455,6 +12611,10 @@ func (m *Module) _invokeProfileCallback(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	_ = m._sqlite3OsCurrentTimeInt64(t1, v2+int32(8))
@@ -12554,6 +12714,10 @@ func (m *Module) _sqlite3OsCurrentTimeInt64(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		{
@@ -12604,6 +12768,10 @@ func (m *Module) _sqlite3VdbeHalt(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(80)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v2 = t1
@@ -15158,6 +15326,10 @@ func (m *Module) Xsqlite3_result_subtype(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(224)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v0 == 0 {
@@ -15504,6 +15676,10 @@ func (m *Module) _sqlite3ErrorMsg(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v3 = t1
@@ -15605,6 +15781,10 @@ func (m *Module) Xsqlite3_step(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(192)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := m._vdbeSafetyNotNull(v0)
@@ -16319,6 +16499,10 @@ func (m *Module) Xsqlite3_step(v0 int32) int32 {
 				t153 := m.___stack_pointer
 				v4 = t153 - int32(256)
 				m.___stack_pointer = v4
+				if v4 < stackFloor {
+					m.deep()
+				}
+
 				{
 					t154 := int32(load32(mem, uint64(uint32(v2))))
 					v7 = t154
@@ -16461,6 +16645,10 @@ func (m *Module) _sqlite3VdbeExec(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(528)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+104))
 	v16 = t1
@@ -19678,6 +19866,10 @@ func (m *Module) _sqlite3VdbeExec(v0 int32) int32 {
 																																		t1415 := m.___stack_pointer
 																																		v2 = t1415 - int32(48)
 																																		m.___stack_pointer = v2
+																																		if v2 < stackFloor {
+																																			m.deep()
+																																		}
+
 																																		t1416 := m._sqlite3BtreePayloadSize(v1)
 																																		mem = *m.memory
 																																		v9 = t1416
@@ -23653,6 +23845,10 @@ func (m *Module) _sqlite3VdbeExec(v0 int32) int32 {
 																																	t712 := m.___stack_pointer
 																																	v4 = t712 - int32(224)
 																																	m.___stack_pointer = v4
+																																	if v4 < stackFloor {
+																																		m.deep()
+																																	}
+
 																																	{
 																																		t713 := int32(mem[uint64(uint32(v6))+81])
 																																		if t713 == 0 {
@@ -26702,6 +26898,10 @@ func (m *Module) _sqlite3VdbeError(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	t2 := int32(load32(mem, uint64(uint32(v0))+124))
@@ -26858,6 +27058,10 @@ func (m *Module) _valueFromValueList(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(48)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v1)), uint32(0))
 	{
@@ -27186,6 +27390,10 @@ func (m *Module) _sqlite3GetVarint32(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(int8(mem[uint64(uint32(v0))+1]))
 	v4 = t1
@@ -27796,6 +28004,10 @@ func (m *Module) _vdbeUnbind(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -27896,6 +28108,10 @@ func (m *Module) Xsqlite3_bind_int64(v0, v1 int32, v2 int64) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -28278,6 +28494,10 @@ func (m *Module) Xsqlite3_stmt_status(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v0 != 0 {
@@ -28334,6 +28554,10 @@ func (m *Module) Xsqlite3_expanded_sql(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(160)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v0 == 0 {
@@ -29577,6 +29801,10 @@ func (m *Module) _preupdateColumnDefault(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v1))+100))
@@ -29750,6 +29978,10 @@ func (m *Module) _accessPayload(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load16(mem, uint64(uint32(v0))+70))
@@ -30109,6 +30341,10 @@ func (m *Module) _sqlite3VdbeRecordUnpack(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	mem[uint64(uint32(v2))+22] = byte(i32(0))
 	t1 := int32(load32(mem, uint64(uint32(v2))))
@@ -30207,6 +30443,10 @@ func (m *Module) _sqlite3ValueFromExpr(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v6))+12, uint32(0))
 	{
@@ -30307,6 +30547,10 @@ func (m *Module) Xsqlite3_preupdate_new(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -30534,6 +30778,10 @@ func (m *Module) _applyNumericAffinity(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := m._sqlite3MemRealValueRC(v0, v3+int32(8))
@@ -30748,6 +30996,10 @@ func (m *Module) _sqlite3RealSameAsInt(v0 float64, v1 int64) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store64(mem, uint64(uint32(v2))+8, math.Float64bits(v0))
 	store64(mem, uint64(uint32(v2)), math.Float64bits(float64(v1)))
@@ -31030,6 +31282,10 @@ func (m *Module) Xsqlite3_blob_open(v0, v1, v2, v3 int32, v4 int64, v5, v6 int32
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(400)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v8))+396, uint32(0))
 	var p1 int32
@@ -31397,6 +31653,10 @@ func (m *Module) _sqlite3LocateTable(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(48)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -31696,6 +31956,10 @@ func (m *Module) _sqlite3MPrintf(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v3))+12, uint32(v2))
 	t1 := m._sqlite3VMPrintf(v0, v1, v2)
 	m.___stack_pointer = v3 + int32(16)
@@ -31853,6 +32117,10 @@ func (m *Module) _sqlite3VdbeMakeReady(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v12 = t0 - int32(16)
 	m.___stack_pointer = v12
+	if v12 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v1))+248))
 	store32(mem, uint64(uint32(v0))+128, uint32(t1))
@@ -32127,6 +32395,10 @@ func (m *Module) _blobSeekToRow(v0 int32, v1 int64, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(48)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+16))
 	v3 = t1
@@ -32539,6 +32811,10 @@ func (m *Module) _addModuleArgument(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v1))+44))
 	v5 = t1
@@ -32579,6 +32855,10 @@ func (m *Module) _vtabCallConstructor(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(80)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v1))+44))
 	v8 = t1
@@ -32822,6 +33102,10 @@ func (m *Module) _sqlite3BtreeOpen(v0, v1, v2, v3, v4, v5 int32) int32 {
 	t0 := m.___stack_pointer
 	v9 = t0 - int32(112)
 	m.___stack_pointer = v9
+	if v9 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -33804,6 +34088,10 @@ func (m *Module) _blobReadWrite(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v10 = t0 - int32(16)
 	m.___stack_pointer = v10
+	if v10 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v0 == 0 {
@@ -33917,6 +34205,10 @@ func (m *Module) _blobReadWrite(v0, v1, v2, v3, v4 int32) int32 {
 		t22 := m.___stack_pointer
 		v9 = t22 - int32(16)
 		m.___stack_pointer = v9
+		if v9 < stackFloor {
+			m.deep()
+		}
+
 		t23 := int32(load32(mem, uint64(uint32(v6))+20))
 		v5 = t23
 		t24 := int32(load32(mem, uint64(uint32(v6))+12))
@@ -34062,6 +34354,10 @@ func (m *Module) _sqlite3VdbePreUpdateHook(v0, v1, v2, v3, v4 int32, v5 int64, v
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(144)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v9 = t1
@@ -34181,6 +34477,10 @@ func (m *Module) _btreeRestoreCursorPosition(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v2))+12, uint32(0))
 	{
@@ -34266,6 +34566,10 @@ func (m *Module) Xsqlite3_blob_reopen(v0 int32, v1 int64) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -34331,6 +34635,10 @@ func (m *Module) _patternCompare(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v4))+8, uint32(v1))
 	store32(mem, uint64(uint32(v4))+12, uint32(v0))
@@ -34809,6 +35117,10 @@ func (m *Module) Xsqlite3_exec(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v5))+8, uint32(0))
 	{
@@ -35093,6 +35405,10 @@ func (m *Module) _sqlite3Prepare(v0, v1, v2, v3, v4, v5, v6 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(320)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	v8 = v7 + int32(16)
 	mem := *m.memory
 	m.moves(int64(uint32(124)))
@@ -35529,6 +35845,10 @@ func (m *Module) Xsqlite3_declare_vtab(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(304)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._sqlite3SafetyCheckOk(v0)
 	var p2 int32
 	mem := *m.memory
@@ -35709,6 +36029,10 @@ func (m *Module) _sqlite3RunParser(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v12 = t0 - int32(672)
 	m.___stack_pointer = v12
+	if v12 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v20 = t1
@@ -35961,6 +36285,10 @@ l449:
 					t40 := m.___stack_pointer
 					v7 = t40 - int32(848)
 					m.___stack_pointer = v7
+					if v7 < stackFloor {
+						m.deep()
+					}
+
 					t41 := int32(load32(mem, uint64(uint32(v12))+28))
 					v2 = t41
 					{
@@ -42296,6 +42624,10 @@ func (m *Module) _getToken(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v2 = t1
@@ -42429,6 +42761,10 @@ func (m *Module) _parserSyntaxError(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v2)), uint32(v1))
 	m._sqlite3ErrorMsg(v0, int32(534853), v2)
 	m.___stack_pointer = v2 + int32(16)
@@ -42522,6 +42858,10 @@ func (m *Module) Xsqlite3_vtab_config(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := m._sqlite3SafetyCheckOk(v0)
@@ -42827,6 +43167,10 @@ func (m *Module) _valueFromExpr(v0, v1, v2, v3, v4, v5 int32) int32 {
 	t0 := m.___stack_pointer
 	v9 = t0 + int32(-64)
 	m.___stack_pointer = v9
+	if v9 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v9))+28, uint32(0))
 	{
@@ -43337,6 +43681,10 @@ func (m *Module) _sqlite3KeywordCode(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	v3 = int32(60)
 	store32(*m.memory, uint64(uint32(v2))+12, uint32(60))
 	if v1 >= int32(2) {
@@ -43514,6 +43862,10 @@ func (m *Module) _sqlite3MemSetDefault() {
 	t0 := m.___stack_pointer
 	v0 = t0 - int32(16)
 	m.___stack_pointer = v0
+	if v0 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v0)), uint32(617748))
 	_ = m._sqlite3_config(int32(4), v0)
 	m.___stack_pointer = v0 + int32(16)
@@ -43560,6 +43912,10 @@ func (m *Module) _sqlite3PCacheSetDefault() {
 	t0 := m.___stack_pointer
 	v0 = t0 - int32(16)
 	m.___stack_pointer = v0
+	if v0 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v0)), uint32(617780))
 	_ = m._sqlite3_config(int32(18), v0)
 	m.___stack_pointer = v0 + int32(16)
@@ -43570,6 +43926,10 @@ func (m *Module) _sqlite3_config(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(622352)))
@@ -44015,6 +44375,10 @@ func (m *Module) Xsqlite3_db_config(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := m._sqlite3SafetyCheckOk(v0)
@@ -44975,6 +45339,10 @@ func (m *Module) Xsqlite3_overload_function(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._sqlite3SafetyCheckOk(v0)
 	var p2 int32
 	{
@@ -45017,6 +45385,10 @@ func (m *Module) _sqlite3InvalidFunction(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	t2 := v1
 	var p1 int32
 	mem := *m.memory
@@ -45106,6 +45478,10 @@ func (m *Module) _sqlite3HashInsert(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := m._findElementWithHash(v0, v1, v5+int32(12))
@@ -45348,6 +45724,10 @@ func (m *Module) Xsqlite3_wal_checkpoint_v2(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	{
 		t1 := m._sqlite3SafetyCheckOk(v0)
 		if t1 == 0 {
@@ -45532,6 +45912,10 @@ func (m *Module) _sqlite3WalCheckpoint(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9 in
 	t0 := m.___stack_pointer
 	v12 = t0 - int32(144)
 	m.___stack_pointer = v12
+	if v12 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v12))+12, uint32(0))
 	v10 = int32(8)
@@ -46321,6 +46705,10 @@ func (m *Module) Xsqlite3_set_errmsg(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	{
 		t2 := m._sqlite3SafetyCheckOk(v0)
@@ -46416,6 +46804,10 @@ func (m *Module) Xsqlite3_limit(v0, v1, v2 int32) int32 {
 	if v1 == OpWork {
 		return m.allow(v2)
 	}
+	if v1 == OpSeed {
+		m.seed = uint64(uint32(v2))
+		return 0
+	}
 	var v3, v4 int32
 	t0 := m._sqlite3SafetyCheckOk(v0)
 	if t0 == 0 {
@@ -46463,6 +46855,10 @@ func (m *Module) _openDatabase(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(48)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v4))+36, uint32(0))
 	store32(mem, uint64(uint32(v4))+32, uint32(0))
@@ -46932,6 +47328,10 @@ func (m *Module) _sqlite3ParseUri(v0, v1, v2, v3, v4, v5 int32) int32 {
 	t0 := m.___stack_pointer
 	v11 = t0 - int32(48)
 	m.___stack_pointer = v11
+	if v11 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v2))))
 	v8 = t1
@@ -47626,6 +48026,10 @@ func (m *Module) Xsqlite3_table_column_metadata(v0, v1, v2, v3, v4, v5, v6, v7, 
 	t0 := m.___stack_pointer
 	v9 = t0 - int32(32)
 	m.___stack_pointer = v9
+	if v9 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v9))+28, uint32(0))
 	var p1 int32
@@ -47932,6 +48336,10 @@ func (m *Module) _sqlite3InitOne(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(112)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v4))+36, uint32(v3))
 	t2 := v0
@@ -48395,6 +48803,10 @@ func (m *Module) _sqlite3PagerSetPagesize(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v1))))
 	v3 = t1
@@ -49284,6 +49696,10 @@ func (m *Module) Xsqlite3_uri_int64(v0, v1 int32, v2 int64) int64 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m.Xsqlite3_uri_parameter(v0, v1)
 	v0 = t1
 	if v0 != 0 {
@@ -49683,6 +50099,10 @@ func (m *Module) _decimalFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v2))))
 	t2 := m._decimal_new(v0, t1, int32(0))
@@ -49913,6 +50333,10 @@ func (m *Module) _decimalSafeInt(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	t2 := v2
 	var p1 int32
 	{
@@ -50007,6 +50431,10 @@ func (m *Module) _decimal_result_sci(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(mem[uint64(uint32(v1))+1])
@@ -50867,6 +51295,10 @@ func (m *Module) _decimalPow2Func(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v2))))
@@ -51321,6 +51753,10 @@ func (m *Module) _ieee754func(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(128)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		{
@@ -51542,6 +51978,10 @@ func (m *Module) _ieee754func_to_blob(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v2))))
 	v2 = t1
@@ -51649,6 +52089,10 @@ func (m *Module) _re_sql_func(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(240)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		var p1 int32
@@ -52864,6 +53308,10 @@ func (m *Module) Xsqlite3_log_go(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v2)), uint32(v1))
 	m.Xsqlite3_log(v0, int32(534787), v2)
 	m.___stack_pointer = v2 + int32(16)
@@ -53017,6 +53465,10 @@ func (m *Module) Xsqlite3_config_log_go(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v1))+4, uint32(0))
 	t2 := v1
@@ -53237,6 +53689,10 @@ func (m *Module) _tlsf_find_free_block(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	m._tlsf_mapping(v0, int32(0), v1+int32(12), v1+int32(8))
 	mem := *m.memory
 	{
@@ -53298,6 +53754,10 @@ func (m *Module) _tlsf_remove_free_block(v0 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	m._tlsf_mapping(t1&int32(-16), int32(1), v2+int32(12), v2+int32(8))
@@ -53467,6 +53927,10 @@ func (m *Module) _go_vtab_connect_wrapper(v0, v1, v2, v3, v4, v5 int32) int32 {
 	t0 := m.___stack_pointer
 	v0 = t0 - int32(16)
 	m.___stack_pointer = v0
+	if v0 < stackFloor {
+		m.deep()
+	}
+
 	{
 		t1 := m._calloc(int32(16))
 		v6 = t1
@@ -53500,6 +53964,10 @@ func (m *Module) _go_vtab_create_wrapper(v0, v1, v2, v3, v4, v5 int32) int32 {
 	t0 := m.___stack_pointer
 	v0 = t0 - int32(16)
 	m.___stack_pointer = v0
+	if v0 < stackFloor {
+		m.deep()
+	}
+
 	{
 		t1 := m._calloc(int32(16))
 		v6 = t1
@@ -53538,6 +54006,10 @@ func (m *Module) _go_vtab_find_function_wrapper(v0, v1, v2, v3, v4 int32) int32 
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._go_vtab_find_function(v0, v1, v2, v5+int32(12))
 	v0 = t1
 	mem := *m.memory
@@ -53554,6 +54026,10 @@ func (m *Module) _go_vtab_integrity_wrapper(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	{
 		t1 := m._go_vtab_integrity(v0, v1, v2, v3, v4)
 		v0 = t1
@@ -53601,6 +54077,10 @@ func (m *Module) Xsqlite3_vtab_config_go(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v3)), uint32(v2))
 	t1 := m.Xsqlite3_vtab_config(v0, v1, v3)
 	m.___stack_pointer = v3 + int32(16)
@@ -53617,6 +54097,10 @@ func (m *Module) _printf(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v2))+12, uint32(v1))
 	m._vfprintf(int32(1), v0, v1)
 	m.___stack_pointer = v2 + int32(16)
@@ -53636,6 +54120,10 @@ func (m *Module) _fprintf(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v3))+12, uint32(v2))
 	m._vfprintf(v0, v1, v2)
 	m.___stack_pointer = v3 + int32(16)
@@ -53722,6 +54210,10 @@ func (m *Module) X_initialize() {
 	t0 := m.___stack_pointer
 	v0 = t0 - int32(32)
 	m.___stack_pointer = v0
+	if v0 < stackFloor {
+		m.deep()
+	}
+
 	m._tlsf_add_pool(int32(635216), int32(0xa0000))
 	mem := *m.memory
 	store32(mem, uint64(uint32(v0))+16, uint32(629820))
@@ -53795,6 +54287,10 @@ func (m *Module) _sqlite3PagerSharedLock(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+232))
@@ -54560,6 +55056,10 @@ func (m *Module) _walDisableBlocking(v0 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v1))+12, uint32(0))
 	t1 := int32(load32(mem, uint64(uint32(v0))+4))
@@ -54631,6 +55131,10 @@ func (m *Module) _walEnableBlockingMs(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v2))+12, uint32(v1))
 	t1 := int32(load32(mem, uint64(uint32(v0))+4))
@@ -54658,6 +55162,10 @@ func (m *Module) _pagerPagecount(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		{
@@ -54776,6 +55284,10 @@ func (m *Module) _pager_playback(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 + int32(-64)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v4 = t1
@@ -55201,6 +55713,10 @@ func (m *Module) _walTryBeginRead(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 + int32(-64)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v3))))
 	t2 := v3
@@ -55835,6 +56351,10 @@ func (m *Module) _pagerOpenWal(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(mem[uint64(uint32(v0))+4])
@@ -56197,6 +56717,10 @@ func (m *Module) _pagerFixMaplimit(v0 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+64))
@@ -56262,6 +56786,10 @@ func (m *Module) _readSuperJournal(v0 int32, v1 int64, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v2)), uint32(0))
 	{
@@ -56402,6 +56930,10 @@ func (m *Module) _readJournalHdr(v0, v1 int32, v2 int64, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int64(load64(mem, uint64(uint32(v0))+80))
 	t2 := v0
@@ -56537,6 +57069,10 @@ func (m *Module) _pager_playback_one_page(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+224))
 	v8 = t1
@@ -56980,6 +57516,10 @@ func (m *Module) _read32bits(v0 int32, v1 int64, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	t2 := int32(load32(mem, uint64(uint32(t1))+8))
@@ -57502,6 +58042,10 @@ func (m *Module) _memjrnlCreateFile(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(32)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int64(load64(mem, uint64(uint32(v0))+24))
 	store64(mem, uint64(uint32(v1))+8, uint64(t1))
@@ -57670,6 +58214,10 @@ func (m *Module) _getPageMMap(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v5))+12, uint32(0))
 	{
@@ -58028,6 +58576,10 @@ func (m *Module) _walFindFrame(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		{
@@ -58154,6 +58706,10 @@ func (m *Module) _readDbPage(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+20))
 	v2 = t1
@@ -58460,6 +59016,10 @@ func (m *Module) _sqlite3PagerSavepoint(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(16)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+44))
@@ -58859,6 +59419,10 @@ func (m *Module) _walCleanupHash(v0 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+68))
@@ -58950,6 +59514,10 @@ func (m *Module) _walIndexReadHdr(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(80)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := m._walIndexPage(v0, int32(0), v4+int32(16))
@@ -59462,6 +60030,10 @@ func (m *Module) _walIndexTryHdr(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(112)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	v3 = v2 + int32(56)
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+32))
@@ -59627,6 +60199,10 @@ func (m *Module) _walIndexAppend(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := m._walHashGet(v0, int32(uint32(v1+int32(33))>>12), v4+int32(4))
@@ -60415,6 +60991,10 @@ func (m *Module) _databaseIsUnmoved(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v1))+12, uint32(0))
 	{
@@ -60651,6 +61231,10 @@ func (m *Module) _walWriteOneFrame(v0, v1, v2 int32, v3 int64) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(32)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	t2 := int32(load32(mem, uint64(uint32(v1))+24))
@@ -60747,6 +61331,10 @@ func (m *Module) _walLimitSize(v0 int32, v1 int64) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(629988)))
 	v2 = t1
@@ -60881,6 +61469,10 @@ func (m *Module) _ptrmapGet(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -60939,6 +61531,10 @@ func (m *Module) _allocateBtreePage(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v10 = t0 - int32(16)
 	m.___stack_pointer = v10
+	if v10 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v10))+12, uint32(0))
 	{
@@ -61555,6 +62151,10 @@ func (m *Module) _relocatePage(v0, v1, v2, v3, v4, v5 int32) int32 {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(32)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v1))+4))
@@ -62109,6 +62709,10 @@ func (m *Module) _setChildPtrmaps(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+4))
 	v4 = t1
@@ -62184,6 +62788,10 @@ func (m *Module) _ptrmapPut(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v4))))
@@ -62376,6 +62984,10 @@ func (m *Module) _ptrmapPutOvflPtr(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(32)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v3))))
@@ -63210,6 +63822,10 @@ func (m *Module) _sqlite3WalClose(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	if v0 != 0 {
 		{
@@ -63597,6 +64213,10 @@ func (m *Module) _sqlite3VdbeMemFinalize(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(80)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store64(mem, uint64(uint32(v2))+64, uint64(0))
 	store64(mem, uint64(uint32(v2))+72, uint64(0))
@@ -63644,6 +64264,10 @@ func (m *Module) _sqlite3VdbeMemStringify(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(48)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -63788,6 +64412,10 @@ func (m *Module) _sqlite3VdbeLogAbort(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(144)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+200))
 	v6 = t1
@@ -63866,6 +64494,10 @@ func (m *Module) _numericType(v0 int32) int32 {
 		t1 := m.___stack_pointer
 		v2 = t1 - int32(16)
 		m.___stack_pointer = v2
+		if v2 < stackFloor {
+			m.deep()
+		}
+
 		{
 			t3 := v0
 			var p2 int64
@@ -64232,6 +64864,10 @@ func (m *Module) _sqlite3VdbeFinishMoveto(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+36))
@@ -64262,6 +64898,10 @@ func (m *Module) _sqlite3VdbeHandleMovedCursor(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+36))
 	t2 := m._sqlite3BtreeCursorRestore(t1, v1+int32(12))
@@ -64285,6 +64925,10 @@ func (m *Module) _filterHash(v0, v1 int32) int64 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v1))+12))
 	v2 = t1
@@ -64737,6 +65381,10 @@ func (m *Module) _rowSetEntrySort(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(160)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	m.moves(int64(uint32(160)))
 	memory_zero(mem, uint32(v2), uint32(160))
@@ -64799,6 +65447,10 @@ func (m *Module) _rowSetTreeToList(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 l1:
 	m.tick()
@@ -64879,6 +65531,10 @@ func (m *Module) _rowSetListToTree(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+8))
 	v4 = t1
@@ -64968,6 +65624,10 @@ func (m *Module) _sqlite3VdbeFindIndexKey(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 + int32(-64)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v6))+12, uint32(1))
 	t1 := int32(load16(mem, uint64(uint32(v1))+52))
@@ -65285,6 +65945,10 @@ func (m *Module) _checkList(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(48)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+20))
 	v5 = v3
@@ -65437,6 +66101,10 @@ func (m *Module) _checkAppendMsg(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	m._checkProgress(v0)
 	mem := *m.memory
 	{
@@ -65489,6 +66157,10 @@ func (m *Module) _checkPtrmap(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(48)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -65534,6 +66206,10 @@ func (m *Module) _checkTreePage(v0, v1, v2 int32, v3 int64) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(160)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store64(mem, uint64(uint32(v4))+152, uint64(v3))
 	store32(mem, uint64(uint32(v4))+148, uint32(0))
@@ -66067,6 +66743,10 @@ func (m *Module) _sqlite3AnalysisLoad(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(48)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+16))
 	t2 := int32(load32(mem, uint64(uint32(t1+v1<<4))+12))
@@ -66471,6 +67151,10 @@ func (m *Module) _sqlite3InitCallback(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v1 = t1
@@ -66703,6 +67387,10 @@ func (m *Module) _sqlite3BtreeCreateTable(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		{
@@ -66937,6 +67625,10 @@ func (m *Module) _sqlite3VdbeRecordCompareWithSkip(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 + int32(-64)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v2))+4))
 	v6 = t1
@@ -67820,6 +68512,10 @@ func (m *Module) _sqlite3BtreeDelete(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(32)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+8))
 	v8 = t1
@@ -68163,6 +68859,10 @@ func (m *Module) _vdbeSorterFlushPMA(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(48)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	mem[uint64(uint32(v0))+64] = byte(i32(1))
 	t1 := int32(load32(mem, uint64(uint32(v0))+84))
@@ -68242,6 +68942,10 @@ func (m *Module) _sqlite3BtreeInsert(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 + int32(-64)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v5))+48, uint32(v3))
 	t1 := int32(load32(mem, uint64(uint32(v0))+8))
@@ -69096,6 +69800,10 @@ func (m *Module) _vdbeMergeEngineStep(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+4))
 	v7 = t1
@@ -69328,6 +70036,10 @@ func (m *Module) _vdbeSorterSort(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(256)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+12))
 	v3 = t1
@@ -69467,6 +70179,10 @@ func (m *Module) _vdbeMergeEngineLevel0(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int64(load64(mem, uint64(uint32(v2))))
 	v11 = t1
@@ -69629,6 +70345,10 @@ func (m *Module) _vdbeMergeEngineInit(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v10 = t0 - int32(16)
 	m.___stack_pointer = v10
+	if v10 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v1))+4, uint32(v0))
 	t1 := int32(load32(mem, uint64(uint32(v1))))
@@ -70458,6 +71178,10 @@ func (m *Module) _sqlite3VdbeMemNumerify(v0 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	v1 = v0
 	mem := *m.memory
 	t1 := int32(load16(mem, uint64(uint32(v1))+16))
@@ -70538,6 +71262,10 @@ func (m *Module) _vdbeCompareMemString(v0, v1, v2, v3 int32) int32 {
 	t9 := m.___stack_pointer
 	v4 = t9 - int32(80)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	store32(mem, uint64(uint32(v4))+64, uint32(0))
 	store16(mem, uint64(uint32(v4))+56, uint16(i32(1)))
 	store32(mem, uint64(uint32(v4))+24, uint32(0))
@@ -70719,6 +71447,10 @@ func (m *Module) _clearDatabasePage(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(32)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+48))
@@ -70959,6 +71691,10 @@ func (m *Module) _vdbeRecordCompareString(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	v4 = v1 + int32(1)
 	mem := *m.memory
 	t1 := int32(int8(mem[uint64(uint32(v1))+1]))
@@ -71100,6 +71836,10 @@ func (m *Module) _getAndInitPage(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+48))
@@ -71243,6 +71983,10 @@ func (m *Module) _btreeOverwriteCell(v0, v1 int32) int32 {
 				t14 := m.___stack_pointer
 				v3 = t14 - int32(16)
 				m.___stack_pointer = v3
+				if v3 < stackFloor {
+					m.deep()
+				}
+
 				v7 = v1
 				t15 := int32(load32(mem, uint64(uint32(v7))+32))
 				t16 := int32(load32(mem, uint64(uint32(v1))+28))
@@ -71497,6 +72241,10 @@ func (m *Module) _clearCellOverflow(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load16(mem, uint64(uint32(v2))+18))
@@ -71674,6 +72422,10 @@ func (m *Module) _allocateSpace(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+56))
 	v8 = t1
@@ -71795,6 +72547,10 @@ func (m *Module) _balance(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(288)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	v41 = v0 + int32(72)
 	v36 = v0 + int32(120)
 	v42 = v3 + int32(240) | int32(4)
@@ -73686,6 +74442,10 @@ func (m *Module) _insertCell(v0, v1, v2, v3, v4, v5 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v6))+12, uint32(0))
 	{
@@ -73884,6 +74644,10 @@ func (m *Module) _corruptSchema(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(48)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t2 := v0
@@ -74111,6 +74875,10 @@ func (m *Module) _analysisLoader(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(112)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v2 == 0 {
@@ -74565,6 +75333,10 @@ func (m *Module) _execSqlF(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v4))+12, uint32(v3))
 	{
 		t1 := m._sqlite3VMPrintf(v0, v2, v3)
@@ -74619,6 +75391,10 @@ func (m *Module) _execSql(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._sqlite3LockAndPrepare(v0, v2, int32(-1), int32(128), int32(0), v3+int32(12), int32(0))
 	v4 = t1
 	if v4 == 0 {
@@ -75033,6 +75809,10 @@ func (m *Module) _getOverflowPage(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v5))+12, uint32(0))
 	{
@@ -75146,6 +75926,10 @@ func (m *Module) _freePage2(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v4))+12, uint32(0))
 	{
@@ -76194,6 +76978,10 @@ func (m *Module) _pageFreeArray(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(96)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	t1 := v1
 	v2 = v1 + v2
 	p2 := v2
@@ -76331,6 +77119,10 @@ func (m *Module) _pageInsertArray(v0, v1, v2, v3, v4, v5, v6 int32) int32 {
 	t0 := m.___stack_pointer
 	v14 = t0 - int32(16)
 	m.___stack_pointer = v14
+	if v14 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v5 <= int32(0) {
@@ -76637,6 +77429,10 @@ func (m *Module) _vdbeSorterCompareText(v0, v1, v2, v3, v4, v5 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(mem[uint64(uint32(v2))])
 	t2 := int32(mem[uint64(uint32(v4))])
@@ -76762,6 +77558,10 @@ func (m *Module) _vdbeSorterMerge(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+12, uint32(0))
 	store32(mem, uint64(uint32(v3))+8, uint32(0))
@@ -76816,6 +77616,10 @@ func (m *Module) _vdbeSorterOpenTempFile(v0 int32, v1 int64, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(622388)))
@@ -76864,6 +77668,10 @@ func (m *Module) _vdbeSorterExtendFile(v0, v1 int32, v2 int64) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store64(mem, uint64(uint32(v3))+8, uint64(v2))
 	{
@@ -76936,6 +77744,10 @@ func (m *Module) _vdbePmaWriteVarint(v0 int32, v1 int64) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	t1 := v0
 	v0 = v2 + int32(6)
 	t2 := m._sqlite3PutVarint(v0, v1)
@@ -77120,6 +77932,10 @@ func (m *Module) _vdbeSorterGetReal(v0 int32) float64 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(48)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	var p1 float64
 	mem := *m.memory
 	{
@@ -77150,6 +77966,10 @@ func (m *Module) _vdbePmaReaderNext(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 + int32(-64)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store64(mem, uint64(uint32(v3)), uint64(0))
 	{
@@ -77398,6 +78218,10 @@ func (m *Module) _vdbePmaReadVarint(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int64(load64(mem, uint64(uint32(v0))))
 	v6 = t1
@@ -77471,6 +78295,10 @@ func (m *Module) _vdbePmaReadBlob(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int64(load64(mem, uint64(uint32(v0))))
 	v7 = t1
@@ -77736,6 +78564,10 @@ func (m *Module) _sqlite3Atoi(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v1))+12, uint32(0))
 	_ = m._sqlite3GetInt32(v0, v1+int32(12))
 	t2 := int32(load32(*m.memory, uint64(uint32(v1))+12))
@@ -77770,6 +78602,10 @@ func (m *Module) _checkRef(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+12))
@@ -78215,6 +79051,10 @@ func (m *Module) _pragmaVtabConnect(v0, v1, v2, v3, v4, v5 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(272)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store16(mem, uint64(uint32(v2))+268, uint16(i32(0)))
 	store32(mem, uint64(uint32(v2))+264, uint32(0))
@@ -78433,6 +79273,10 @@ func (m *Module) _pragmaVtabFilter(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(80)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v2 = t1
@@ -78797,6 +79641,10 @@ func (m *Module) _jsonEachFilter(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	m._jsonEachCursorReset(v0)
 	mem := *m.memory
 	{
@@ -78996,6 +79844,10 @@ func (m *Module) _jsonArgIsJsonb(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int64(load16(mem, uint64(uint32(v0))+16))
@@ -79168,6 +80020,10 @@ func (m *Module) _jsonLookupStep(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(128)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	v6 = int32(-5)
 	mem := *m.memory
 	{
@@ -79821,6 +80677,10 @@ func (m *Module) _jsonEachNext(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	v7 = v0 + int32(176)
 	mem := *m.memory
 	{
@@ -80008,6 +80868,10 @@ func (m *Module) _jsonSkipLabel(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -80040,6 +80904,10 @@ func (m *Module) _jsonAppendPathName(v0 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(mem[uint64(uint32(v0))+24])
@@ -80383,6 +81251,10 @@ func (m *Module) _jsonReturnFromBlob(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(208)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	if v2 != 0 {
@@ -80703,6 +81575,10 @@ func (m *Module) _jsonbValidityCheck(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(16)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if uint32(v3) >= uint32(1001) {
@@ -81217,6 +82093,10 @@ func (m *Module) _jsonTranslateTextToBlob(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v11 = t0 - int32(16)
 	m.___stack_pointer = v11
+	if v11 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+12))
 	v6 = t1
@@ -82381,6 +83261,10 @@ func (m *Module) _jsonBadPathError(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	switch v2 + int32(4) {
 	case 1:
@@ -82602,6 +83486,10 @@ func (m *Module) _jsonLabelCompare(v0, v1, v2, v3, v4, v5 int32) int32 {
 		t2 := m.___stack_pointer
 		v6 = t2 - int32(16)
 		m.___stack_pointer = v6
+		if v6 < stackFloor {
+			m.deep()
+		}
+
 		var p3 int32
 	l5:
 		m.tick()
@@ -82821,6 +83709,10 @@ func (m *Module) _jsonAfterEditSizeAdjust(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+4))
 	v3 = t1
@@ -82842,6 +83734,10 @@ func (m *Module) _jsonbArrayCount(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._jsonbPayloadSize(v0, v1, v2+int32(12))
 	v3 = t1
 	v1 = v3 + v1
@@ -83512,6 +84408,10 @@ func (m *Module) _jsonPrintf(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int64(load64(mem, uint64(uint32(v1))+8))
@@ -83721,6 +84621,10 @@ func (m *Module) _jsonTranslateBlobToText(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -83914,6 +84818,10 @@ func (m *Module) _jsonTranslateBlobToText(v0, v1, v2 int32) int32 {
 						t15 := m.___stack_pointer
 						v3 = t15 - int32(48)
 						m.___stack_pointer = v3
+						if v3 < stackFloor {
+							m.deep()
+						}
+
 						{
 							v1 = v1 + v8
 							t16 := int32(load32(mem, uint64(uint32(v0))))
@@ -84594,6 +85502,10 @@ func (m *Module) _jsonReturnStringAsBlob(v0 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 + int32(-64)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	m.moves(int64(uint32(60)))
 	memory_zero(mem, uint32(v1+int32(4)), uint32(60))
@@ -84986,6 +85898,10 @@ func (m *Module) _sqlite3GetCollSeq(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v4 = t1
@@ -85100,6 +86016,10 @@ func (m *Module) _sqlite3AffinityType(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	v2 = int32(67)
 	mem := *m.memory
 l2:
@@ -85495,6 +86415,10 @@ func (m *Module) _stat4ValueFromExpr(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(16)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v8))+12, uint32(0))
 	t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -85800,6 +86724,10 @@ func (m *Module) _sqlite3StartTable(v0, v1, v2, v3, v4, v5, v6 int32) {
 	t0 := m.___stack_pointer
 	v9 = t0 - int32(32)
 	m.___stack_pointer = v9
+	if v9 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		{
@@ -86120,6 +87048,10 @@ func (m *Module) _sqlite3EndTable(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v10 = t0 - int32(176)
 	m.___stack_pointer = v10
+	if v10 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v2|v4 == 0 {
@@ -87114,6 +88046,10 @@ func (m *Module) _sqlite3AddColumn(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(32)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+260))
@@ -87367,6 +88303,10 @@ func (m *Module) _sqlite3AddDefaultValue(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 + int32(-64)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v5 = t1
@@ -87549,6 +88489,10 @@ func (m *Module) _sqlite3AddPrimaryKey(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+260))
@@ -87706,6 +88650,10 @@ func (m *Module) _sqlite3CreateIndex(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10
 	t0 := m.___stack_pointer
 	v12 = t0 - int32(224)
 	m.___stack_pointer = v12
+	if v12 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v13 = t1
@@ -88771,6 +89719,10 @@ func (m *Module) _sqlite3AddCheckConstraint(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v4 = t1
@@ -88846,6 +89798,10 @@ func (m *Module) _sqlite3CreateForeignKey(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v11 = t0 - int32(32)
 	m.___stack_pointer = v11
+	if v11 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v12 = t1
@@ -89138,6 +90094,10 @@ func (m *Module) _sqlite3AddGenerated(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		var p1 int32
@@ -89259,6 +90219,10 @@ func (m *Module) _sqlite3DropTable(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(80)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -89651,6 +90615,10 @@ func (m *Module) _sqlite3TwoPartName(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v5 = t1
@@ -89691,6 +90659,10 @@ func (m *Module) _fixSelectCb(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+24))
 	v3 = t1
@@ -89826,6 +90798,10 @@ func (m *Module) _fixExprCb(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+24))
 	v3 = t1
@@ -89862,6 +90838,10 @@ func (m *Module) _sqlite3SelectDup(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(32)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v5)), uint32(0))
 	v7 = v5
@@ -90093,6 +91073,10 @@ func (m *Module) _sqlite3RenameExprlistUnmap(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	if v1 == 0 {
 		goto l0
@@ -90132,6 +91116,10 @@ func (m *Module) _sqlite3Select(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(304)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v19 = t1
@@ -92714,6 +93702,10 @@ func (m *Module) _sqlite3Select(v0, v1, v2 int32) int32 {
 												t684 := m.___stack_pointer
 												v3 = t684 + int32(-64)
 												m.___stack_pointer = v3
+												if v3 < stackFloor {
+													m.deep()
+												}
+
 												t685 := int32(load16(mem, uint64(uint32(v0))+27))
 												v5 = t685
 												v22 = v3 + int32(12)
@@ -94835,6 +95827,10 @@ func (m *Module) _sqlite3Select(v0, v1, v2 int32) int32 {
 							t1262 := m.___stack_pointer
 							v10 = t1262 + int32(-64)
 							m.___stack_pointer = v10
+							if v10 < stackFloor {
+								m.deep()
+							}
+
 							t1263 := int32(load32(mem, uint64(uint32(v0))+64))
 							t1264 := v0
 							v2 = t1263
@@ -96109,6 +97105,10 @@ func (m *Module) _parserDoubleLinkSelect(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v1))+44))
@@ -96192,6 +97192,10 @@ func (m *Module) _sqlite3SrcListAppendFromTerm(v0, v1, v2, v3, v4, v5, v6 int32)
 	t0 := m.___stack_pointer
 	v9 = t0 - int32(16)
 	m.___stack_pointer = v9
+	if v9 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v8 = t1
@@ -96320,6 +97324,10 @@ func (m *Module) _sqlite3SelectNew(v0, v1, v2, v3, v4, v5, v6, v7, v8 int32) int
 	t0 := m.___stack_pointer
 	v11 = t0 - int32(80)
 	m.___stack_pointer = v11
+	if v11 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	t2 := m._sqlite3DbMallocRawNN(t1, int64(68))
@@ -96668,6 +97676,10 @@ func (m *Module) _sqlite3SelectWrongNumTermsError(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(mem[uint64(uint32(v1))+5])
@@ -96923,6 +97935,10 @@ func (m *Module) _sqlite3Expr(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v3))+8, uint32(v2))
 	t1 := m._sqlite3Strlen30(v2)
 	store32(*m.memory, uint64(uint32(v3))+12, uint32(t1))
@@ -97136,6 +98152,10 @@ func (m *Module) _sqlite3JoinType(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(32)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v4))+28, uint32(v3))
 	store32(mem, uint64(uint32(v4))+24, uint32(v2))
@@ -97264,6 +98284,10 @@ func (m *Module) _sqlite3DeleteFrom(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v9 = t0 - int32(48)
 	m.___stack_pointer = v9
+	if v9 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v9))+44, uint32(0))
 	store32(mem, uint64(uint32(v9))+40, uint32(0))
@@ -97863,6 +98887,10 @@ func (m *Module) _sqlite3AddReturning(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v3 = t1
@@ -97924,6 +98952,10 @@ func (m *Module) _sqlite3ExprListCheckLength(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v1 == 0 {
@@ -97984,6 +99016,10 @@ func (m *Module) _sqlite3Update(v0, v1, v2, v3, v4, v5 int32) {
 	t0 := m.___stack_pointer
 	v19 = t0 - int32(80)
 	m.___stack_pointer = v19
+	if v19 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v36 = t1
@@ -99783,6 +100819,10 @@ func (m *Module) _sqlite3ExprListAppendVector(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	if v1 != 0 {
@@ -99886,6 +100926,10 @@ func (m *Module) _sqlite3Insert(v0, v1, v2, v3, v4, v5 int32) {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(320)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v8))+156, uint32(0))
 	store32(mem, uint64(uint32(v8))+152, uint32(0))
@@ -102336,6 +103380,10 @@ func (m *Module) _sqlite3ExprFunction(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v5 = t1
@@ -102590,6 +103638,10 @@ func (m *Module) _sqlite3ExprSetHeightAndFlags(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+40))
 	if t1 == 0 {
@@ -102790,6 +103842,10 @@ func (m *Module) _sqlite3WindowChain(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v1))+4))
@@ -102866,6 +103922,10 @@ func (m *Module) _sqlite3WithAdd(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	if v2 != 0 {
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -103001,6 +104061,10 @@ func (m *Module) _sqlite3VtabFinishParse(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 + int32(-64)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+260))
@@ -103105,6 +104169,10 @@ func (m *Module) _sqlite3AlterAddConstraint(v0, v1, v2, v3, v4, v5, v6 int32) {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(80)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v7))+76, uint32(0))
 	store32(mem, uint64(uint32(v7))+72, uint32(0))
@@ -103237,6 +104305,10 @@ func (m *Module) _alterFindCol(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -103284,6 +104356,10 @@ func (m *Module) _alterRtrimFragment(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+4, uint32(v1))
 	store32(mem, uint64(uint32(v3)), uint32(v2))
@@ -103373,6 +104449,10 @@ func (m *Module) _sqlite3NestedParse(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(112)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+40))
@@ -103442,6 +104522,10 @@ func (m *Module) _sqlite3AlterDropConstraint(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(48)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v5 = t1
@@ -103534,6 +104618,10 @@ func (m *Module) _isAlterableTable(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v1))))
@@ -103572,6 +104660,10 @@ func (m *Module) _isRealTable(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(mem[uint64(uint32(v1))+43])
 	v4 = t1
@@ -103601,6 +104693,10 @@ func (m *Module) _renameTestSchema(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(48)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load16(mem, uint64(uint32(v0))+27))
 	store16(mem, uint64(uint32(v0))+27, uint16(t1|int32(32)))
@@ -103624,6 +104720,10 @@ func (m *Module) _renameFixQuotes(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+4, uint32(v1))
 	store32(mem, uint64(uint32(v3)), uint32(v1))
@@ -103638,6 +104738,10 @@ func (m *Module) _isRowidAlias(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(mem[uint64(uint32(v1))+28])
@@ -103663,6 +104767,10 @@ func (m *Module) _sqlite3ExprCodeGetColumnOfTable(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v3 >= int32(0) {
@@ -103778,6 +104886,10 @@ func (m *Module) _sqlite3ErrorIfNotEmpty(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v4))+8, uint32(v2))
 	store32(mem, uint64(uint32(v4))+4, uint32(v1))
@@ -103872,6 +104984,10 @@ func (m *Module) _sqlite3CheckObjectName(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -103964,6 +105080,10 @@ func (m *Module) _sqlite3ViewGetColumnNames(v0, v1 int32) int32 {
 		t2 := m.___stack_pointer
 		v4 = t2 - int32(48)
 		m.___stack_pointer = v4
+		if v4 < stackFloor {
+			m.deep()
+		}
+
 		t3 := int32(load32(mem, uint64(uint32(v0))))
 		v2 = t3
 		{
@@ -104144,6 +105264,10 @@ func (m *Module) _sqlite3Analyze(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	t1 := int32(load32(*m.memory, uint64(uint32(v0))))
 	v3 = t1
 	{
@@ -104239,6 +105363,10 @@ func (m *Module) _sqlite3Reindex(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v10 = t0 - int32(16)
 	m.___stack_pointer = v10
+	if v10 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v3 = t1
@@ -104456,6 +105584,10 @@ func (m *Module) _codeAttach(v0, v1, v2, v3, v4, v5, v6 int32) {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(48)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	t1 := int32(load32(*m.memory, uint64(uint32(v0))))
 	v9 = t1
 	{
@@ -104574,6 +105706,10 @@ func (m *Module) _sqlite3DropTriggerPtr(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v5 = t1
@@ -104747,6 +105883,10 @@ func (m *Module) _sqlite3HasExplicitNulls(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v1 == 0 {
@@ -104988,6 +106128,10 @@ func (m *Module) _sqlite3FixSrcList(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(80)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	if v1 != 0 {
@@ -105186,6 +106330,10 @@ func (m *Module) _sqlite3Pragma(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(512)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v7 = t1
@@ -108957,6 +110105,10 @@ func (m *Module) _sqlite3Vacuum(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	{
 		t1 := m._sqlite3GetVdbe(v0)
 		v3 = t1
@@ -109048,6 +110200,10 @@ func (m *Module) _sqlite3ClearStatTables(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 + int32(-64)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	t2 := int32(load32(mem, uint64(uint32(t1))+16))
@@ -109083,6 +110239,10 @@ func (m *Module) _destroyRootPage(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._sqlite3GetVdbe(v0)
 	t2 := m._sqlite3GetTempReg(v0)
 	v5 = t2
@@ -109117,6 +110277,10 @@ func (m *Module) _parserAddExprIdListTerm(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._sqlite3ExprListAppend(v0, v1, int32(0))
 	v1 = t1
 	mem := *m.memory
@@ -109315,6 +110479,10 @@ func (m *Module) _sqlite3ResolveSelfReference(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(96)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store64(mem, uint64(uint32(v5))+68, uint64(0))
 	store64(mem, uint64(uint32(v5))+76, uint64(0))
@@ -109816,6 +110984,10 @@ func (m *Module) _exprIsConst(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+12, uint32(136))
 	store32(mem, uint64(uint32(v3))+8, uint32(137))
@@ -109832,6 +111004,10 @@ func (m *Module) _sqlite3FuncAuth(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v2))+28, uint32(0))
 	store64(mem, uint64(uint32(v2))+20, uint64(0))
@@ -109846,6 +111022,10 @@ func (m *Module) _sqlite3RenameExprUnmap(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(mem[uint64(uint32(v0))+234])
 	v3 = t1
@@ -109865,6 +111045,10 @@ func (m *Module) _sqlite3ExprCheckHeight(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	t2 := int32(load32(mem, uint64(uint32(t1))+140))
@@ -109945,6 +111129,10 @@ func (m *Module) _sqlite3RefillIndex(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v12 = t0 - int32(16)
 	m.___stack_pointer = v12
+	if v12 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+44))
 	t2 := v0
@@ -110331,6 +111519,10 @@ func (m *Module) _sqlite3SelectPrep(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -110432,6 +111624,10 @@ func (m *Module) _sqlite3GenerateColumnNames(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(80)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load16(mem, uint64(uint32(v0))+27))
@@ -110697,6 +111893,10 @@ func (m *Module) _disallowAggregatesInOrderByCb(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(mem[uint64(uint32(v1))])
@@ -110726,6 +111926,10 @@ func (m *Module) _exprListAppendList(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v2 == 0 {
@@ -110850,6 +112054,10 @@ func (m *Module) _selectWindowRewriteEList(v0, v1, v2, v3, v4, v5 int32) {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(48)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store64(mem, uint64(uint32(v6))+32, uint64(0))
 	store32(mem, uint64(uint32(v6))+40, uint32(0))
@@ -110974,6 +112182,10 @@ func (m *Module) _sqlite3ExprImpliesNonNullRow(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -111449,6 +112661,10 @@ func (m *Module) _sqlite3SelectExprHeight(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v1))+12, uint32(0))
 	m._heightOfSelect(v0, v1+int32(12))
 	t1 := int32(load32(*m.memory, uint64(uint32(v1))+12))
@@ -111460,6 +112676,10 @@ func (m *Module) _pushDownWhereTerms(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v9 = t0 - int32(32)
 	m.___stack_pointer = v9
+	if v9 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v2 == 0 {
@@ -111818,6 +113038,10 @@ func (m *Module) _sqlite3VdbeExplain(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(mem[uint64(uint32(v0))+233])
@@ -111932,6 +113156,10 @@ func (m *Module) _computeLimitRegisters(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v1))+8))
@@ -112053,6 +113281,10 @@ func (m *Module) _sqlite3WhereBegin(v0, v1, v2, v3, v4, v5, v6, v7 int32) int32 
 	t0 := m.___stack_pointer
 	v17 = t0 - int32(192)
 	m.___stack_pointer = v17
+	if v17 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+8))
 	v12 = t1
@@ -113938,6 +115170,10 @@ l0:
 									t404 := m.___stack_pointer
 									v16 = t404 - int32(16)
 									m.___stack_pointer = v16
+									if v16 < stackFloor {
+										m.deep()
+									}
+
 									t405 := int32(load32(mem, uint64(uint32(v0))+8))
 									v5 = t405
 									t406 := m._sqlite3VdbeAddOp3(v5, int32(15), int32(0), int32(0), int32(0))
@@ -116829,6 +118065,10 @@ func (m *Module) _windowExprGtZero(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v0 = t1
@@ -116887,6 +118127,10 @@ func (m *Module) _havingToWhereExprCb(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 + int32(-64)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(mem[uint64(uint32(v1))])
@@ -116946,6 +118190,10 @@ func (m *Module) _sqlite3ExprAnalyzeAggregates(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v2))+28, uint32(v0))
 	store32(mem, uint64(uint32(v2))+20, uint32(0))
@@ -117143,6 +118391,10 @@ func (m *Module) _selectInnerLoop(v0, v1, v2, v3, v4, v5, v6, v7 int32) {
 	t0 := m.___stack_pointer
 	v17 = t0 - int32(16)
 	m.___stack_pointer = v17
+	if v17 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	if v4 != 0 {
 		t1 := int32(mem[uint64(uint32(v4))+1])
@@ -118092,6 +119344,10 @@ l28:
 					t163 := m.___stack_pointer
 					v9 = t163 + int32(-64)
 					m.___stack_pointer = v9
+					if v9 < stackFloor {
+						m.deep()
+					}
+
 					{
 						t164 := int32(load32(mem, uint64(uint32(v0))))
 						v2 = t164
@@ -118525,6 +119781,10 @@ func (m *Module) _resetAccumulator(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(32)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v1))+40))
@@ -119184,6 +120444,10 @@ func (m *Module) _sqlite3ExprIfFalse(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+8))
 	v6 = t1
@@ -120657,6 +121921,10 @@ func (m *Module) _unionWithLimitOne(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(mem[uint64(uint32(v1))])
@@ -120911,6 +122179,10 @@ func (m *Module) _renumberCursors(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(32)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v1))+24))
 	m._srclistRenumberCursors(v0, v3, t1, v2)
@@ -120933,6 +122205,10 @@ func (m *Module) _sqlite3SrcListEnlarge(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v1))))
@@ -121086,6 +122362,10 @@ func (m *Module) _recomputeColumnsUsed(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v1))+8))
 	if t1 != 0 {
@@ -121137,6 +122417,10 @@ func (m *Module) _sqlite3TriggersExist(v0, v1, v2, v3, v4 int32) int32 {
 		t7 := m.___stack_pointer
 		v8 = t7 - int32(16)
 		m.___stack_pointer = v8
+		if v8 < stackFloor {
+			m.deep()
+		}
+
 		{
 			t8 := v0
 			v3 = v1
@@ -121409,6 +122693,10 @@ func (m *Module) _sqlite3IsReadOnly(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(32)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		{
@@ -121507,6 +122795,10 @@ func (m *Module) _sqlite3MaterializeView(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(32)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v5 = t1
@@ -121548,6 +122840,10 @@ func (m *Module) _sqlite3ResolveExprNames(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v1 == 0 {
@@ -122071,6 +123367,10 @@ func (m *Module) _sqlite3ExprReferencesUpdatedColumn(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store64(mem, uint64(uint32(v3)), uint64(0))
 	store64(mem, uint64(uint32(v3))+16, uint64(0))
@@ -122105,6 +123405,10 @@ func (m *Module) _updateFromSelect(v0, v1, v2, v3, v4, v5 int32) {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(32)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v4))+16))
 	v7 = t1
@@ -122245,6 +123549,10 @@ func (m *Module) _sqlite3FkOldmask(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -122416,6 +123724,10 @@ func (m *Module) _sqlite3ComputeGeneratedColumns(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(32)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+8))
 	m._sqlite3TableAffinity(t1, v2, v1)
@@ -122571,6 +123883,10 @@ func (m *Module) _sqlite3CodeRowTrigger(v0, v1, v2, v3, v4, v5, v6, v7, v8 int32
 	t0 := m.___stack_pointer
 	v10 = t0 - int32(208)
 	m.___stack_pointer = v10
+	if v10 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	if v2 != int32(130) {
 		p1 = 1
@@ -122880,6 +124196,10 @@ func (m *Module) _sqlite3GenerateConstraintChecks(v0, v1, v2, v3, v4, v5, v6, v7
 	t0 := m.___stack_pointer
 	v36 = t0 - int32(16)
 	m.___stack_pointer = v36
+	if v36 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(int16(load16(mem, uint64(uint32(v1))+34)))
 	v13 = t1
@@ -124242,6 +125562,10 @@ func (m *Module) _sqlite3FkCheck(v0, v1, v2, v3, v4, v5 int32) {
 	t0 := m.___stack_pointer
 	v9 = t0 - int32(16)
 	m.___stack_pointer = v9
+	if v9 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -124626,6 +125950,10 @@ func (m *Module) _sqlite3GenerateRowIndexDelete(v0, v1, v2, v3, v4, v5 int32) {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(16)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+8))
 	v6 = t1
@@ -124860,6 +126188,10 @@ func (m *Module) _sqlite3FkActions(v0, v1, v2, v3, v4, v5 int32) {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(48)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -125367,6 +126699,10 @@ func (m *Module) _sqlite3ExprCompare(v0, v1, v2, v3 int32) int32 {
 		t4 := m.___stack_pointer
 		v4 = t4 - int32(16)
 		m.___stack_pointer = v4
+		if v4 < stackFloor {
+			m.deep()
+		}
+
 		{
 			t5 := int32(mem[uint64(uint32(v2))])
 			if t5 == int32(157) {
@@ -125769,6 +127105,10 @@ func (m *Module) _sqlite3AuthReadCol(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(48)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -125932,6 +127272,10 @@ func (m *Module) _sqlite3RowidConstraint(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -125991,6 +127335,10 @@ func (m *Module) _sqlite3ResolveExprListNames(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	if v1 != 0 {
 		t1 := int32(load32(mem, uint64(uint32(v0))+24))
@@ -126148,6 +127496,10 @@ func (m *Module) _sqlite3ExprCodeTarget(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(192)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+8))
 	v5 = t1
@@ -127852,6 +129204,10 @@ func (m *Module) _sqlite3ExprOrderByAggregateError(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v2)), uint32(v1))
 	m._sqlite3ErrorMsg(v0, int32(577999), v2)
 	m.___stack_pointer = v2 + int32(16)
@@ -128152,6 +129508,10 @@ func (m *Module) _sqlite3ColumnDefault(v0, v1, v2, v3 int32) {
 		t2 := m.___stack_pointer
 		v4 = t2 - int32(16)
 		m.___stack_pointer = v4
+		if v4 < stackFloor {
+			m.deep()
+		}
+
 		t3 := int32(load32(mem, uint64(uint32(v0))))
 		v5 = t3
 		t4 := int32(mem[uint64(uint32(v5))+80])
@@ -128180,6 +129540,10 @@ func (m *Module) _sqlite3ExprIfTrue(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+8))
 	v6 = t1
@@ -128567,6 +129931,10 @@ func (m *Module) _likeFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	if v0 != 0 {
@@ -128681,6 +130049,10 @@ func (m *Module) _sqlite3FkLocateIndex(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v10 = t0 - int32(16)
 	m.___stack_pointer = v10
+	if v10 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v2))+40))
 	v12 = t1
@@ -128871,6 +130243,10 @@ func (m *Module) _sqlite3VdbeMultiLoad(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v5))+12, uint32(v3))
 	v3 = int32(0)
@@ -128921,6 +130297,10 @@ func (m *Module) _pragmaFunclistLine(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(32)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	p1 := int32(3934208)
 	if v3 != 0 {
 		p1 = int32(-1)
@@ -129240,6 +130620,10 @@ func (m *Module) _windowFind(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 l1:
 	m.tick()
@@ -129373,6 +130757,10 @@ func (m *Module) _sqlite3ExprCanReturnSubtype(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v2))+28, uint32(0))
 	store64(mem, uint64(uint32(v2))+20, uint64(0))
@@ -129505,6 +130893,10 @@ func (m *Module) _exprCodeBetween(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(160)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v5)), uint32(0))
 	t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -129565,6 +130957,10 @@ func (m *Module) _sqlite3ExprCodeIN(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v10 = t0 - int32(16)
 	m.___stack_pointer = v10
+	if v10 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v10))+12, uint32(0))
 	store32(mem, uint64(uint32(v10))+4, uint32(0))
@@ -130035,6 +131431,10 @@ func (m *Module) _sqlite3CodeSubselect(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(48)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+40))
@@ -130247,6 +131647,10 @@ func (m *Module) _sqlite3SubselectError(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+40))
 	if t1 == 0 {
@@ -130379,6 +131783,10 @@ func (m *Module) _sqlite3ExprImpliesExpr(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 l5:
 	m.tick()
@@ -130515,6 +131923,10 @@ func (m *Module) _sqlite3ExprFunctionUsable(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(mem[uint64(uint32(v1))+7])
@@ -130600,6 +132012,10 @@ func (m *Module) _codeInteger(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+8))
 	v5 = t1
@@ -130686,6 +132102,10 @@ func (m *Module) _codeReal(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	if v1 != 0 {
 		_ = m._sqlite3AtoF(v1, v4+int32(8))
 		t2 := int64(load64(*m.memory, uint64(uint32(v4))+8))
@@ -131110,6 +132530,10 @@ func (m *Module) _sqlite3FindInIndex(v0, v1, v2, v3, v4, v5 int32) int32 {
 	t0 := m.___stack_pointer
 	v16 = t0 - int32(32)
 	m.___stack_pointer = v16
+	if v16 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._sqlite3GetVdbe(v0)
 	v11 = t1
 	mem := *m.memory
@@ -131626,6 +133050,10 @@ func (m *Module) _exprDup(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	v8 = v4
 	t2 := v8
 	var p1 int32
@@ -132001,6 +133429,10 @@ func (m *Module) _authFunctions(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	{
@@ -132530,6 +133962,10 @@ func (m *Module) _sqlite3CodeRhsOfIN(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(48)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+8))
 	v6 = t1
@@ -133386,6 +134822,10 @@ func (m *Module) _sqlite3ColumnsFromExprList(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(48)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v8 = t1
@@ -133654,6 +135094,10 @@ func (m *Module) _sqlite3SubqueryColumnTypes(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v9 = t0 - int32(48)
 	m.___stack_pointer = v9
+	if v9 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -133920,6 +135364,10 @@ func (m *Module) _resolveExprStep(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(288)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+24))
 	v8 = t1
@@ -135911,6 +137359,10 @@ func (m *Module) _resolveSelectStep(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(96)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	v8 = int32(1)
 	mem := *m.memory
 	{
@@ -136666,6 +138118,10 @@ func (m *Module) _notValidImpl(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	t2 := v5
 	var p1 int32
 	mem := *m.memory
@@ -137075,6 +138531,10 @@ func (m *Module) _resolveAlias(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 + int32(-64)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v3))+40))
@@ -137259,6 +138719,10 @@ func (m *Module) _sqlite3ResolveSelectNames(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+16, uint32(0))
 	store32(mem, uint64(uint32(v3))+12, uint32(151))
@@ -137273,6 +138737,10 @@ func (m *Module) _sqlite3ExprAddCollateString(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v3))+8, uint32(v2))
 	t1 := m._sqlite3Strlen30(v2)
 	store32(*m.memory, uint64(uint32(v3))+12, uint32(t1))
@@ -137285,6 +138753,10 @@ func (m *Module) _resolveOrderGroupBy(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	v6 = v2 + int32(8)
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -137394,6 +138866,10 @@ func (m *Module) _selectCheckOnClausesSelect(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v1))+24))
@@ -137429,6 +138905,10 @@ func (m *Module) _selectCheckOnClausesExpr(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+24))
 	v3 = t1
@@ -137547,6 +139027,10 @@ func (m *Module) _resolveOutOfRangeError(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v5))+8, uint32(v3))
 	store32(mem, uint64(uint32(v5))+4, uint32(v1))
@@ -137640,6 +139124,10 @@ func (m *Module) _resolveOrderByTermToExprList(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(48)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+12, uint32(v0))
 	t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -137817,6 +139305,10 @@ func (m *Module) _sqlite3WindowRemoveExprFromSelect(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+60))
 	if t1 != 0 {
@@ -137834,6 +139326,10 @@ func (m *Module) _sqlite3ResolveOrderGroupBy(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v2 == 0 {
@@ -137903,6 +139399,10 @@ func (m *Module) _convertCompoundSelectToSubquery(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v1))+44))
@@ -138014,6 +139514,10 @@ func (m *Module) _selectExpander(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(240)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v1))+4))
 	t2 := v1
@@ -139681,6 +141185,10 @@ func (m *Module) _cannotBeFunction(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(mem[uint64(uint32(v1))+13])
 	if t1&int32(8) != 0 {
@@ -139796,6 +141304,10 @@ func (m *Module) _sqlite3IndexedByLookup(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v1))+8))
 	v2 = t1 + int32(8)
@@ -139986,6 +141498,10 @@ func (m *Module) _columnTypeImpl(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(48)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v5))+44, uint32(0))
 	store32(mem, uint64(uint32(v5))+40, uint32(0))
@@ -140298,6 +141814,10 @@ func (m *Module) _renameWalkWith(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(48)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v1))+56))
@@ -140373,6 +141893,10 @@ func (m *Module) _sqlite3UniqueConstraint(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store16(mem, uint64(uint32(v3))+28, uint16(i32(0)))
 	store32(mem, uint64(uint32(v3))+24, uint32(0))
@@ -140526,6 +142050,10 @@ func (m *Module) _sqlite3ExprIsConstantOrGroupBy(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+40))
 	if t1 == 0 {
@@ -140547,6 +142075,10 @@ func (m *Module) _substExpr(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 + int32(-64)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		{
@@ -140940,6 +142472,10 @@ func (m *Module) _sqlite3WhereFindTerm(v0, v1, v2 int32, v3 int64, v4, v5 int32)
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(96)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	v8 = v4 & int32(130)
 	t1 := m._whereScanInit(v7, v0, v1, v2, v4, v5)
 	v4 = t1
@@ -141232,6 +142768,10 @@ l10:
 								t45 := m.___stack_pointer
 								v4 = t45 + int32(-64)
 								m.___stack_pointer = v4
+								if v4 < stackFloor {
+									m.deep()
+								}
+
 								var p46 int32
 								{
 									t47 := int32(load32(mem, uint64(uint32(v2))))
@@ -141565,6 +143105,10 @@ func (m *Module) _wherePathSolver(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(16)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v17 = t1
@@ -142387,6 +143931,10 @@ func (m *Module) _wherePartIdxExpr(v0, v1, v2, v3, v4, v5 int32) {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(16)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(mem[uint64(uint32(v2))])
 	v6 = t1
@@ -142651,6 +144199,10 @@ func (m *Module) _sqlite3ExprIsTableConstant(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+28, uint32(v1))
 	store32(mem, uint64(uint32(v3))+8, uint32(137))
@@ -142704,6 +144256,10 @@ func (m *Module) _codeEqualityTerm(v0, v1, v2, v3, v4, v5 int32) int32 {
 		t6 := m.___stack_pointer
 		v18 = t6 - int32(16)
 		m.___stack_pointer = v18
+		if v18 < stackFloor {
+			m.deep()
+		}
+
 		{
 			t7 := int32(load32(mem, uint64(uint32(v2))+80))
 			v9 = t7
@@ -143283,6 +144839,10 @@ func (m *Module) _filterPullDown(v0, v1, v2, v3 int32, v4 int64) {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	v7 = v2 + int32(1)
 	v2 = v2*int32(96) + v1 + int32(856)
 	mem := *m.memory
@@ -143697,6 +145257,10 @@ func (m *Module) _sqlite3ExprCoveredByIndex(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(48)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store64(mem, uint64(uint32(v3))+16, uint64(0))
 	store64(mem, uint64(uint32(v3))+24, uint64(0))
@@ -144164,6 +145728,10 @@ func (m *Module) _sqlite3WhereAddExplainText(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(240)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))+108))
@@ -144420,6 +145988,10 @@ func (m *Module) _analyzeAggregate(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 + int32(-64)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+24))
 	v2 = t1
@@ -145748,6 +147320,10 @@ func (m *Module) _exprAnalyze(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v17 = t0 - int32(16)
 	m.___stack_pointer = v17
+	if v17 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v1))))
@@ -147631,6 +149207,10 @@ func (m *Module) _whereAddLimitExpr(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	t2 := int32(load32(mem, uint64(uint32(t1))))
@@ -147693,6 +149273,10 @@ func (m *Module) _whereLoopAddVirtual(v0 int32, v1, v2 int64) int32 {
 	t0 := m.___stack_pointer
 	v11 = t0 - int32(16)
 	m.___stack_pointer = v11
+	if v11 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v11))+8, uint32(0))
 	t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -148241,6 +149825,10 @@ func (m *Module) _whereLoopAddBtree(v0 int32, v1 int64) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(128)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store16(mem, uint64(uint32(v7))+18, uint16(i32(0xffff)))
 	t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -148674,6 +150262,10 @@ l31:
 							t92 := m.___stack_pointer
 							v5 = t92 - int32(48)
 							m.___stack_pointer = v5
+							if v5 < stackFloor {
+								m.deep()
+							}
+
 							{
 								t93 := int32(load32(mem, uint64(uint32(v12))+16))
 								v19 = t93
@@ -148939,6 +150531,10 @@ func (m *Module) _whereLoopAddOr(v0 int32, v1, v2 int64) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(624)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	t2 := int32(load32(mem, uint64(uint32(v0))+8))
@@ -149209,6 +150805,10 @@ func (m *Module) _wherePathSatisfiesOrderBy(v0, v1, v2, v3, v4, v5, v6 int32) in
 	t0 := m.___stack_pointer
 	v17 = t0 - int32(16)
 	m.___stack_pointer = v17
+	if v17 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	t2 := int32(load32(mem, uint64(uint32(t1))))
@@ -150136,6 +151736,10 @@ func (m *Module) _sqlite3WhereExplainBloomFilter(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(176)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+8))
 	v6 = t1
@@ -150670,6 +152274,10 @@ func (m *Module) _isNumericPrefix(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	v5 = int32(1)
 	{
 		t1 := v0
@@ -150834,6 +152442,10 @@ func (m *Module) _whereLoopAddVirtualOne(v0 int32, v1, v2 int64, v3, v4, v5, v6,
 	t0 := m.___stack_pointer
 	v13 = t0 + int32(-64)
 	m.___stack_pointer = v13
+	if v13 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v4))))
 	v17 = t1
@@ -151607,6 +153219,10 @@ func (m *Module) _whereLoopOutputAdjust(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(32)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int64(load64(mem, uint64(uint32(v1))))
 	t2 := int64(load64(mem, uint64(uint32(v1))+8))
@@ -151806,6 +153422,10 @@ func (m *Module) _whereLoopAddBtreeIndex(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(144)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -153915,6 +155535,10 @@ func (m *Module) _sqlite3Stat4ProbeSetValue(v0, v1, v2, v3, v4, v5, v6 int32) in
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(32)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	if v3 != 0 {
 		t1 := int32(mem[uint64(uint32(v3))])
@@ -153995,6 +155619,10 @@ func (m *Module) _whereEqualScanEst(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(48)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v1))+8))
 	v5 = t1
@@ -154666,6 +156294,10 @@ func (m *Module) _findOrCreateAggInfoColumn(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v1))+28))
 	v4 = t1
@@ -155004,6 +156636,10 @@ func (m *Module) _getRowTrigger(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(384)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+108))
 	v7 = t1
@@ -155373,6 +157009,10 @@ func (m *Module) _sqlite3ReturningSubqueryCorrelated(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int64(load64(mem, uint64(uint32(v0))+16))
 	store64(mem, uint64(uint32(v2))+16, uint64(t1))
@@ -155659,6 +157299,10 @@ func (m *Module) _fkScanChildren(v0, v1, v2, v3, v4, v5, v6, v7 int32) {
 	t0 := m.___stack_pointer
 	v8 = t0 - int32(48)
 	m.___stack_pointer = v8
+	if v8 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v13 = t1
@@ -156264,6 +157908,10 @@ func (m *Module) _attachFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 + int32(-64)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	v1 = int32(0)
 	mem := *m.memory
 	if v0 != 0 {
@@ -156626,6 +158274,10 @@ func (m *Module) _detachFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(144)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v2))))
 	t2 := m._sqlite3ValueText(t1, int32(1))
@@ -156730,6 +158382,10 @@ func (m *Module) _openStatTable(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 + int32(-64)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v9 = t1
@@ -158248,6 +159904,10 @@ func (m *Module) _statGet(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 + int32(-64)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v2))))
 	t2 := m.Xsqlite3_value_blob(t1)
@@ -158405,6 +160065,10 @@ func (m *Module) _soundexFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v2))))
 	t2 := m._sqlite3ValueText(t1, int32(1))
@@ -159203,6 +160867,10 @@ func (m *Module) _printfFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(48)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	if v0 != 0 {
@@ -159245,6 +160913,10 @@ func (m *Module) _unicodeFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v2))))
 	t2 := m._sqlite3ValueText(t1, int32(1))
@@ -159370,6 +161042,10 @@ func (m *Module) _roundFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v1 == int32(2) {
@@ -159557,6 +161233,10 @@ func (m *Module) _unhexFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(16)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v2))))
 	t2 := m._sqlite3ValueText(t1, int32(1))
@@ -159803,6 +161483,10 @@ func (m *Module) _randomFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	m.Xsqlite3_randomness(int32(8), v1+int32(8))
 	t1 := int64(load64(*m.memory, uint64(uint32(v1))+8))
 	t2 := v0
@@ -159856,6 +161540,10 @@ func (m *Module) _errlogFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v0 = t0 - int32(16)
 	m.___stack_pointer = v0
+	if v0 < stackFloor {
+		m.deep()
+	}
+
 	t1 := int32(load32(*m.memory, uint64(uint32(v2))))
 	t2 := m._sqlite3VdbeIntValue(t1)
 	t3 := int32(load32(*m.memory, uint64(uint32(v2))+4))
@@ -159869,6 +161557,10 @@ func (m *Module) _unistrFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	{
 		t1 := int32(load32(*m.memory, uint64(uint32(v2))))
 		t2 := m._sqlite3ValueText(t1, int32(1))
@@ -160019,6 +161711,10 @@ func (m *Module) _quoteFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 + int32(-64)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	if v0 != 0 {
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -160615,6 +162311,10 @@ func (m *Module) _sumStep(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m.Xsqlite3_aggregate_context(v0, int32(40))
 	v0 = t1
 	mem := *m.memory
@@ -160816,6 +162516,10 @@ func (m *Module) _sumInverse(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m.Xsqlite3_aggregate_context(v0, int32(40))
 	v0 = t1
 	mem := *m.memory
@@ -161428,6 +163132,10 @@ func (m *Module) _checkTypeFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	if v0 != 0 {
 		t1 := int32(load32(*m.memory, uint64(uint32(v0))))
 		t2 := int32(load32(*m.memory, uint64(uint32(t1))+20))
@@ -161514,6 +163222,10 @@ func (m *Module) _renameColumnFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(352)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	if v0 != 0 {
@@ -161980,6 +163692,10 @@ func (m *Module) _renameColumnSelectCb(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	v2 = int32(1)
 	mem := *m.memory
 	t1 := int32(load16(mem, uint64(uint32(v1))+6))
@@ -162226,6 +163942,10 @@ func (m *Module) _renameResolveTrigger(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(96)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))))
 	v6 = t1
@@ -162702,6 +164422,10 @@ func (m *Module) _renameEditSql(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v9 = t0 - int32(32)
 	m.___stack_pointer = v9
+	if v9 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._sqlite3Strlen30(v3)
 	t2 := m._sqlite3Strlen30(v2)
 	v5 = t2
@@ -162910,6 +164634,10 @@ func (m *Module) _renameColumnParseError(v0, v1, v2, v3, v4 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(32)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._sqlite3ValueText(v2, int32(1))
 	v2 = t1
 	t2 := m._sqlite3ValueText(v3, int32(1))
@@ -162996,6 +164724,10 @@ func (m *Module) _renameTableFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(384)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	if v0 != 0 {
@@ -163386,6 +165118,10 @@ func (m *Module) _renameTableTest(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(336)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	if v0 != 0 {
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -163537,6 +165273,10 @@ func (m *Module) _dropColumnFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(320)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	if v0 != 0 {
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -163677,6 +165417,10 @@ func (m *Module) _getConstraintToken(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v2))+12, uint32(0))
 l0:
@@ -163739,6 +165483,10 @@ func (m *Module) _renameQuotefixFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(352)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	if v0 != 0 {
 		t1 := int32(load32(mem, uint64(uint32(v0))))
@@ -163913,6 +165661,10 @@ func (m *Module) _dropConstraintFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 + int32(-64)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v2))))
 	t2 := m._sqlite3ValueText(t1, int32(1))
@@ -164202,6 +165954,10 @@ func (m *Module) _skipCreateTable(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	v5 = int32(1)
 	mem := *m.memory
 	if v1 == 0 {
@@ -164243,6 +165999,10 @@ func (m *Module) _getWhitespace(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 l0:
 	m.tick()
@@ -164290,6 +166050,10 @@ func (m *Module) _getConstraint(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v2))+12, uint32(v1))
 	store32(*m.memory, uint64(uint32(v2))+8, uint32(0))
 	store32(*m.memory, uint64(uint32(v2))+4, uint32(0))
@@ -164409,6 +166173,10 @@ func (m *Module) _errorMPrintf(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	if v0 != 0 {
@@ -164450,6 +166218,10 @@ func (m *Module) _addConstraintFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	t1 := int32(load32(*m.memory, uint64(uint32(v2))))
 	t2 := m._sqlite3ValueText(t1, int32(1))
 	v4 = t2
@@ -164546,6 +166318,10 @@ func (m *Module) _findConstraintFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v1))+12, uint32(0))
 	t1 := int32(load32(*m.memory, uint64(uint32(v2))))
 	t2 := m._sqlite3ValueText(t1, int32(1))
@@ -165079,6 +166855,10 @@ func (m *Module) _juliandayFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(48)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._isDate(v0, v1, v2, v3)
 	if t1 == 0 {
 		m._computeJD(v3)
@@ -165095,6 +166875,10 @@ func (m *Module) _isDate(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(176)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	m.moves(int64(uint32(48)))
 	memory_zero(mem, uint32(v3), uint32(48))
@@ -166230,6 +168014,10 @@ func (m *Module) _unixepochFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(48)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	{
 		t1 := m._isDate(v0, v1, v2, v3)
 		if t1 != 0 {
@@ -166253,6 +168041,10 @@ func (m *Module) _dateFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 + int32(-64)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := v0
@@ -166366,6 +168158,10 @@ func (m *Module) _timeFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 + int32(-64)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	t1 := v0
 	t2 := v1
 	t3 := v2
@@ -166457,6 +168253,10 @@ func (m *Module) _datetimeFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(80)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := v0
@@ -166574,6 +168374,10 @@ func (m *Module) _strftimeFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(384)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v1 == 0 {
@@ -166891,6 +168695,10 @@ func (m *Module) _appendYear(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	if v1 < int32(0) {
 		store32(*m.memory, uint64(uint32(v2)), uint32(int32(0)-v1))
 		m.Xsqlite3_str_appendf(v0, int32(544072), v2)
@@ -166907,6 +168715,10 @@ func (m *Module) _daysAfterJan01(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(48)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	m.moves(int64(uint32(48)))
 	memory_copy(mem, uint32(v1), uint32(v0), uint32(48))
@@ -166925,6 +168737,10 @@ func (m *Module) _timediffFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(160)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := v0
@@ -167128,6 +168944,10 @@ func (m *Module) _sqlite3NotPureFunc(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	v1 = int32(1)
 	mem := *m.memory
 	{
@@ -167175,6 +168995,10 @@ func (m *Module) _setDateTimeToCurrent(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v0))+12))
 	v2 = t1
@@ -167307,6 +169131,10 @@ func (m *Module) _parseHhMmSs(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 + int32(-64)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+32, uint32(v3+int32(52)))
 	store32(mem, uint64(uint32(v3))+36, uint32(v3+int32(48)))
@@ -167535,6 +169363,10 @@ func (m *Module) _toLocaltime(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(96)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	m.moves(int64(uint32(44)))
 	memory_zero(mem, uint32(v2+int32(52)), uint32(44))
@@ -167989,6 +169821,10 @@ func (m *Module) _jsonReturnParse(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(128)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(mem[uint64(uint32(v1))+35])
@@ -168048,6 +169884,10 @@ func (m *Module) _jsonArrayFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(128)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v3)), uint32(v0))
 	store16(*m.memory, uint64(uint32(v3))+24, uint16(i32(1)))
 	store64(*m.memory, uint64(uint32(v3))+16, uint64(0))
@@ -168097,6 +169937,10 @@ func (m *Module) _jsonAppendSqlValue(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(80)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	{
 		t1 := int32(load16(*m.memory, uint64(uint32(v1))+16))
 		t2 := int32((*m.memory)[uint64(uint32(t1&int32(63)+int32(593648)))])
@@ -168184,6 +170028,10 @@ func (m *Module) _jsonWrongNumArgs(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v2)), uint32(v1))
 	t1 := m.Xsqlite3_mprintf(int32(528122), v2)
 	t2 := v0
@@ -168198,6 +170046,10 @@ func (m *Module) _jsonInsertIntoBlob(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v5 = t0 + int32(-64)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(uint32(v2))))
@@ -168498,6 +170350,10 @@ func (m *Module) _jsonErrorFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 + int32(-64)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	m.moves(int64(uint32(60)))
 	memory_zero(mem, uint32(v1+int32(4)), uint32(60))
@@ -168597,6 +170453,10 @@ func (m *Module) _jsonExtractFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(128)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	{
 		if v1 < int32(2) {
 			goto l0
@@ -168795,6 +170655,10 @@ func (m *Module) _jsonObjectFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(128)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	if v1&int32(1) != 0 {
 		m.Xsqlite3_result_error(v0, int32(528071), int32(-1))
 		goto l0
@@ -168872,6 +170736,10 @@ func (m *Module) _jsonMergePatch(v0, v1, v2, v3, v4 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(32)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v6))+28, uint32(0))
 	{
@@ -169186,6 +171054,10 @@ func (m *Module) _jsonPrettyFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(160)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+28, uint32(0))
 	store64(mem, uint64(uint32(v3))+20, uint64(0))
@@ -169240,6 +171112,10 @@ func (m *Module) _jsonTranslateBlobToPrettyText(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(16)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	t1 := int32(load32(*m.memory, uint64(uint32(v0))+4))
 	v2 = t1
 	{
@@ -169367,6 +171243,10 @@ func (m *Module) _jsonQuoteFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(128)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v1)), uint32(v0))
 	store16(mem, uint64(uint32(v1))+24, uint16(i32(1)))
@@ -169437,6 +171317,10 @@ func (m *Module) _jsonValidFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 + int32(-64)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	v3 = int32(1)
 	mem := *m.memory
 	if v1 == int32(2) {
@@ -169812,6 +171696,10 @@ func (m *Module) _jsonObjectCompute(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(128)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	if v0 != 0 {
@@ -170042,6 +171930,10 @@ func (m *Module) _sqlite3MemMalloc(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._malloc(v0)
 	v2 = t1
 	if v2 == 0 {
@@ -170059,6 +171951,10 @@ func (m *Module) _sqlite3MemRealloc(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v5 = t0 - int32(16)
 	m.___stack_pointer = v5
+	if v5 < stackFloor {
+		m.deep()
+	}
+
 	v3 = v1
 	v1 = int32(0)
 	mem := *m.memory
@@ -171001,6 +172897,10 @@ func (m *Module) _decimalFromDouble(v0 float64) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(128)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	{
 		{
 			if v0 == float64(0) {
@@ -171634,6 +173534,10 @@ func (m *Module) _re_esc_char(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+12, uint32(0))
 	{
@@ -171831,6 +173735,10 @@ func (m *Module) _seriesBestIndex(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(32)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v3))+24, uint32(i32(-1)))
 	store64(mem, uint64(uint32(v3))+16, uint64(i64(-1)))
@@ -172891,6 +174799,10 @@ func (m *Module) Xmain_mptest(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(432)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(632044), uint32(1))
 	t1 := int32(load32(*m.memory, uint64(uint32(v1))))
 	v4 = t1
@@ -173387,6 +175299,10 @@ l7:
 	t122 := m.___stack_pointer
 	v0 = t122 - int32(32)
 	m.___stack_pointer = v0
+	if v0 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v0))+16, uint32(v1))
 	m._fprintf(int32(2), int32(571733), v0+int32(16))
 l23:
@@ -173409,6 +175325,10 @@ func (m *Module) _findOption(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v7 = t0 - int32(16)
 	m.___stack_pointer = v7
+	if v7 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v1))))
 	v6 = t1
@@ -173496,6 +175416,10 @@ func (m *Module) _sqlErrorCallback(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v0 = t0 - int32(32)
 	m.___stack_pointer = v0
+	if v0 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		if v1 == int32(1) {
@@ -173550,6 +175474,10 @@ func (m *Module) _runSql(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v2))+12, uint32(v1))
 	t1 := m.Xsqlite3_vmprintf(v0, v1)
@@ -173576,6 +175504,10 @@ func (m *Module) _trySql(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v1))+12, uint32(0))
 	t1 := m.Xsqlite3_vmprintf(v0, int32(0))
 	v0 = t1
@@ -173590,6 +175522,10 @@ func (m *Module) _busyHandler(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v0 = t0 - int32(16)
 	m.___stack_pointer = v0
+	if v0 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(632064)))
@@ -173614,6 +175550,10 @@ func (m *Module) _vfsNameFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	if v0 != 0 {
@@ -173638,6 +175578,10 @@ func (m *Module) _evalFunc(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(32)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	mem := *m.memory
 	if v0 != 0 {
@@ -173684,6 +175628,10 @@ func (m *Module) _logMessage(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 + int32(-64)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v2))+60, uint32(v1))
 	t1 := m.Xsqlite3_vmprintf(v0, v1)
 	v0 = t1
@@ -173705,6 +175653,10 @@ func (m *Module) _fatalError(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 + int32(-64)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v2))+60, uint32(v1))
 	t1 := m.Xsqlite3_vmprintf(v0, v1)
 	v0 = t1
@@ -173775,6 +175727,10 @@ func (m *Module) _prepareSql(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v2))+12, uint32(v1))
 	store32(mem, uint64(uint32(v2))+8, uint32(0))
@@ -173809,6 +175765,10 @@ func (m *Module) _runScript(v0, v1, v2, v3 int32) {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(1616)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v4))+1612, uint32(1))
 	store64(*m.memory, uint64(uint32(v4))+1600, uint64(0))
 	store32(*m.memory, uint64(uint32(v4))+1608, uint32(0))
@@ -173860,6 +175820,10 @@ l34:
 					t9 := m.___stack_pointer
 					v5 = t9 + int32(-64)
 					m.___stack_pointer = v5
+					if v5 < stackFloor {
+						m.deep()
+					}
+
 					store32(*m.memory, uint64(uint32(v5))+60, uint32(0))
 					store32(*m.memory, uint64(uint32(v5))+56, uint32(0))
 					t10 := m.Xsqlite3_vmprintf(v8, int32(0))
@@ -174518,6 +176482,10 @@ func (m *Module) _readFile(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._fopen(v0, int32(545689))
 	v1 = t1
 	if v1 == 0 {
@@ -174542,6 +176510,10 @@ func (m *Module) _waitForClient(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(48)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	var p1 int32
 	{
 		if v0 > int32(0) {
@@ -174615,6 +176587,10 @@ func (m *Module) _usage(v0 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	v2 = v0
 l1:
 	m.tick()
@@ -174643,6 +176619,10 @@ func (m *Module) _errorMessage(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 + int32(-64)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v2))+60, uint32(v1))
 	t1 := m.Xsqlite3_vmprintf(v0, v1)
@@ -174692,6 +176672,10 @@ func (m *Module) _printWithPrefix(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(16)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 l6:
 	m.tick()
@@ -175063,6 +177047,10 @@ func (m *Module) _finishScript(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(32)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v2))+16, uint32(v1))
 	m._runSql(int32(551439), v2+int32(16))
 	store32(*m.memory, uint64(uint32(v2)), uint32(v0))
@@ -175157,6 +177145,10 @@ func (m *Module) _startClient(v0 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(128)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v1))+112, uint32(v0))
 	m._runSql(int32(577034), v1+int32(112))
@@ -175354,6 +177346,10 @@ func (m *Module) _speedtest1_timestamp() int64 {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(632076)))
 	v0 = t1
@@ -175430,6 +177426,10 @@ func (m *Module) _speedtest1_numbername(v0, v1, v2 int32) int32 {
 	t0 := m.___stack_pointer
 	v6 = t0 - int32(48)
 	m.___stack_pointer = v6
+	if v6 < stackFloor {
+		m.deep()
+	}
+
 	{
 		{
 			{
@@ -175619,6 +177619,10 @@ func (m *Module) _speedtest1_begin_test(v0, v1, v2 int32) {
 	t0 := m.___stack_pointer
 	v3 = t0 - int32(48)
 	m.___stack_pointer = v3
+	if v3 < stackFloor {
+		m.deep()
+	}
+
 	_ = m._strlen(v1)
 	mem := *m.memory
 	store32(mem, uint64(635208), uint32(v0))
@@ -175682,6 +177686,10 @@ func (m *Module) _speedtest1_end_test() {
 	t0 := m.___stack_pointer
 	v0 = t0 - int32(32)
 	m.___stack_pointer = v0
+	if v0 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._speedtest1_timestamp()
 	v3 = t1
 	mem := *m.memory
@@ -175732,6 +177740,10 @@ func (m *Module) _speedtest1_exec(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(48)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v2))+44, uint32(v1))
 	t1 := m.Xsqlite3_vmprintf(v0, v1)
@@ -175785,6 +177797,10 @@ func (m *Module) _printSql(v0 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(32)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._strlen(v0)
 	v2 = t1
 	mem := *m.memory
@@ -175866,6 +177882,10 @@ func (m *Module) _fatal_error(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v2))+12, uint32(v1))
 	m._vfprintf(int32(2), v0, v1)
 	m._exit(int32(1))
@@ -175876,6 +177896,10 @@ func (m *Module) _speedtest1_once(v0 int32) int32 {
 	t0 := m.___stack_pointer
 	v1 = t0 + int32(-64)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	store32(mem, uint64(uint32(v1))+60, uint32(0))
 	t1 := m.Xsqlite3_vmprintf(v0, int32(0))
@@ -175978,6 +178002,10 @@ func (m *Module) _speedtest1_prepare(v0, v1 int32) {
 	t0 := m.___stack_pointer
 	v2 = t0 - int32(16)
 	m.___stack_pointer = v2
+	if v2 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v2))+12, uint32(v1))
 	t1 := m.Xsqlite3_vmprintf(v0, v1)
 	v0 = t1
@@ -176012,6 +178040,10 @@ func (m *Module) _speedtest1_run() {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(48)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	{
 		t1 := int32(load32(mem, uint64(632120)))
@@ -176181,6 +178213,10 @@ func (m *Module) _speedtest1_random_ascii_fp(v0 int32) {
 	t0 := m.___stack_pointer
 	v1 = t0 - int32(16)
 	m.___stack_pointer = v1
+	if v1 < stackFloor {
+		m.deep()
+	}
+
 	t1 := m._speedtest1_random()
 	v2 = t1
 	t2 := m._speedtest1_random()
@@ -176204,6 +178240,10 @@ func (m *Module) Xmain_speedtest1(v0, v1 int32) int32 {
 	t0 := m.___stack_pointer
 	v4 = t0 - int32(1072)
 	m.___stack_pointer = v4
+	if v4 < stackFloor {
+		m.deep()
+	}
+
 	store32(*m.memory, uint64(uint32(v4))+1060, uint32(572697))
 	store32(*m.memory, uint64(uint32(v4))+1056, uint32(0x80000))
 	m._printf(int32(582167), v4+int32(1056))
@@ -177000,6 +179040,10 @@ l107:
 						t172 := m.___stack_pointer
 						v2 = t172 - int32(2848)
 						m.___stack_pointer = v2
+						if v2 < stackFloor {
+							m.deep()
+						}
+
 						(*m.memory)[uint64(uint32(v2))+848] = byte(i32(0))
 						t173 := int32(load32(*m.memory, uint64(632140)))
 						v12 = t173
@@ -177749,6 +179793,10 @@ l107:
 						t367 := m.___stack_pointer
 						v0 = t367 - int32(2016)
 						m.___stack_pointer = v0
+						if v0 < stackFloor {
+							m.deep()
+						}
+
 						t368 := int32(load32(*m.memory, uint64(632140)))
 						v3 = t368
 						v1 = int32(1)
@@ -177780,6 +179828,10 @@ l107:
 						t374 := m.___stack_pointer
 						v1 = t374 - int32(2032)
 						m.___stack_pointer = v1
+						if v1 < stackFloor {
+							m.deep()
+						}
+
 						t375 := int32(load32(*m.memory, uint64(632140)))
 						t376 := v1
 						v2 = t375 * int32(250)
@@ -177885,6 +179937,10 @@ l107:
 						t397 := m.___stack_pointer
 						v0 = t397 - int32(48)
 						m.___stack_pointer = v0
+						if v0 < stackFloor {
+							m.deep()
+						}
+
 						t398 := int32(load32(*m.memory, uint64(632140)))
 						v1 = t398
 						m._speedtest1_begin_test(int32(100), int32(578923), int32(0))
@@ -177938,6 +179994,10 @@ l107:
 						t414 := m.___stack_pointer
 						v0 = t414 - int32(112)
 						m.___stack_pointer = v0
+						if v0 < stackFloor {
+							m.deep()
+						}
+
 						t415 := int32(load32(*m.memory, uint64(632140)))
 						t416 := v0
 						v1 = t415 * int32(50)
@@ -178079,6 +180139,10 @@ l107:
 							t432 := m.___stack_pointer
 							v0 = t432 - int32(336)
 							m.___stack_pointer = v0
+							if v0 < stackFloor {
+								m.deep()
+							}
+
 							t433 := int32(load32(*m.memory, uint64(632140)))
 							t434 := v0
 							v1 = t433
@@ -178208,12 +180272,20 @@ l107:
 							t463 := m.___stack_pointer
 							v1 = t463 - int32(80)
 							m.___stack_pointer = v1
+							if v1 < stackFloor {
+								m.deep()
+							}
+
 							store32(*m.memory, uint64(uint32(v1))+64, uint32(305419896))
 							t464 := int32(load32(*m.memory, uint64(632080)))
 							store32(*m.memory, uint64(uint32(v1))+68, uint32(t464))
 							t465 := m.___stack_pointer
 							v3 = t465 - int32(16)
 							m.___stack_pointer = v3
+							if v3 < stackFloor {
+								m.deep()
+							}
+
 							store32(*m.memory, uint64(uint32(v3))+8, uint32(v1-int32(-64)))
 							t466 := int32(load32(*m.memory, uint64(uint32(v3))+8))
 							t467 := v3
@@ -178278,6 +180350,10 @@ l107:
 							t479 := m.___stack_pointer
 							v5 = t479 - int32(2064)
 							m.___stack_pointer = v5
+							if v5 < stackFloor {
+								m.deep()
+							}
+
 							t480 := int32(load32(*m.memory, uint64(632140)))
 							v7 = t480
 							m._speedtest1_exec(int32(556184), int32(0))
@@ -178571,6 +180647,10 @@ l107:
 							t534 := m.___stack_pointer
 							v3 = t534 + int32(-64)
 							m.___stack_pointer = v3
+							if v3 < stackFloor {
+								m.deep()
+							}
+
 							t535 := int32(load32(*m.memory, uint64(632140)))
 							t536 := v3
 							v2 = t535 * int32(100)
@@ -178638,6 +180718,10 @@ l107:
 							t547 := m.___stack_pointer
 							v0 = t547 - int32(16)
 							m.___stack_pointer = v0
+							if v0 < stackFloor {
+								m.deep()
+							}
+
 							m._speedtest1_begin_test(int32(100), int32(545893), int32(0))
 							m._speedtest1_exec(int32(551877), int32(0))
 							m._speedtest1_end_test()
@@ -178721,6 +180805,10 @@ l107:
 			t561 := m.___stack_pointer
 			v0 = t561 - int32(32)
 			m.___stack_pointer = v0
+			if v0 < stackFloor {
+				m.deep()
+			}
+
 			t562 := int32(load32(*m.memory, uint64(632120)))
 			if t562 == 0 {
 				store32(*m.memory, uint64(uint32(v0))+16, uint32(55))
@@ -178969,6 +181057,10 @@ func (m *Module) _xCompileOptions(v0, v1, v2, v3 int32) int32 {
 	t0 := m.___stack_pointer
 	v0 = t0 - int32(16)
 	m.___stack_pointer = v0
+	if v0 < stackFloor {
+		m.deep()
+	}
+
 	mem := *m.memory
 	t1 := int32(load32(mem, uint64(uint32(v2))))
 	store32(mem, uint64(uint32(v0)), uint32(t1))

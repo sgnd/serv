@@ -12,6 +12,20 @@ import (
 // on, in units of 1000; as a status it tells how much is left, in units of 1.
 const OpWork = 1000
 
+// OpSeed is an sqlite3_limit of this copy too: what SQLite takes from chance,
+// such as the number of a row after the largest there can be, follows from it.
+// It has to be set before the first statement.
+const OpSeed = 1001
+
+// stackFloor is how near to its end the stack of SQLite may come. What is
+// below it is for functions that use the stack without saying so.
+const stackFloor = 4096
+
+// ErrDeep is what a call panics with when a statement needs a deeper stack
+// than SQLite has: views on views, with deep expressions. For the database it
+// is as ErrSpent.
+var ErrDeep = errors.New("sqlite: the statement is nested too deeply")
+
 // ErrSpent is what a call panics with when the work that was allowed is
 // done. The database it was about cannot be used after that; to close it and
 // its statements frees what they hold.
@@ -21,6 +35,7 @@ type work struct {
 	left  int64
 	limit bool // off: the work is not counted against anything
 	spent bool
+	seed  uint64
 }
 
 // tick counts one turn of a loop.
@@ -51,6 +66,24 @@ func (m *Module) over() {
 	}
 	m.spent = true
 	panic(ErrSpent)
+}
+
+func (m *Module) deep() {
+	m.spent = true
+	panic(ErrDeep)
+}
+
+// chance fills n bytes with what follows from the seed (splitmix64).
+func (m *Module) chance(n, at int32) int32 {
+	out := (*m.memory)[uint32(at):][:uint32(n)]
+	for i := range out {
+		m.seed += 0x9e3779b97f4a7c15
+		z := m.seed
+		z = (z ^ z>>30) * 0xbf58476d1ce4e5b9
+		z = (z ^ z>>27) * 0x94d049bb133111eb
+		out[i] = byte(z >> 56)
+	}
+	return n
 }
 
 // allow sets the limit; a negative one takes it away.

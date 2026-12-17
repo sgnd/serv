@@ -688,6 +688,9 @@ func float(text []byte) (float64, bool) {
 	return v, err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && !bytes.ContainsAny(text, "xX_pP")
 }
 
+// floatSteps is what it costs to write one.
+const floatSteps = 30
+
 // floatText is how a number with a point is written.
 func floatText(v float64) []byte {
 	switch {
