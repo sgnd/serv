@@ -43,11 +43,14 @@ func TestLimitLeavesNothingBehind(t *testing.T) {
 func TestOutOfMemoryIsAnError(t *testing.T) {
 	failed := false
 	for big := 13; big <= 17; big++ {
-		for extra := 0; extra < 16_000_000; extra += 2_000_000 {
-			_, _, _, err := Engine{}.Exec(nil, 1, "CREATE TABLE x(v);"+strings.Repeat("INSERT INTO x VALUES(zeroblob(15900000));", big)+
+		for extra := 0; extra < 16_000_000; extra += 1_500_000 {
+			_, _, work, err := Engine{}.Exec(nil, 1, "CREATE TABLE x(v);"+strings.Repeat("INSERT INTO x VALUES(zeroblob(15900000));", big)+
 				fmt.Sprintf("INSERT INTO x VALUES(zeroblob(%d));", extra+1)+
 				strings.Repeat("INSERT INTO x VALUES(zeroblob(4000));", 270)+"--"+strings.Repeat("x", 36000), nil)
 			failed = failed || err != nil
+			if err != nil && (strings.Contains(err.Error(), "unable to close") || work > MaxWork) { // it would keep its memory
+				t.Fatal(work, err)
+			}
 		}
 	}
 	if !failed {
@@ -88,5 +91,35 @@ func TestNoMathOfTheProcessor(t *testing.T) {
 		if _, _, err := (Engine{}).Query(nil, 1, "SELECT "+call, nil); err != nil {
 			t.Errorf("%s: %v", call, err)
 		}
+	}
+}
+
+// A function that is not there is not there for a column that is computed
+// either, however it came into the table.
+func TestNoWayToADeniedFunction(t *testing.T) {
+	for _, how := range []string{"AS (%s)", "AS (%s) CHECK (y > 0)", "DEFAULT (%s)"} {
+		for _, call := range []string{"sin(x)", "mod(x, 2)", "exp(1)", "strftime('%s', 'now')", "random()", "pow(x, 0.5)"} {
+			image, _, _, err := Engine{}.Exec(nil, 1, "CREATE TABLE a (x)", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, _, _, err := Engine{}.Exec(image, 1, "ALTER TABLE a ADD COLUMN y "+strings.Replace(how, "%s", call, 1), nil)
+			if err != nil {
+				continue
+			}
+			if _, out, _, err := (Engine{}).Exec(next, 1, "INSERT INTO a (x) VALUES (0.7) RETURNING *", nil); err == nil {
+				t.Errorf("%s %s: %s", how, call, out)
+			}
+			if _, _, _, err := (Engine{}).Exec(next, 1, "CREATE INDEX i ON a (y); INSERT INTO a (x) VALUES (0.7)", nil); err == nil {
+				t.Errorf("%s %s: it is in an index", how, call)
+			}
+		}
+	}
+}
+
+func TestWorkOfADatabaseThatIsTooLarge(t *testing.T) {
+	_, _, work, err := Engine{}.Exec(nil, 1, "CREATE TABLE x(v);"+strings.Repeat("INSERT INTO x VALUES(zeroblob(15900000));", 5), nil)
+	if err == nil || work == 0 || work > MaxWork {
+		t.Errorf("%d, %v", work, err)
 	}
 }
