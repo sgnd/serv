@@ -135,3 +135,53 @@ func TestServicesWaitForTheRest(t *testing.T) {
 		t.Error("being greeted is not in the hash")
 	}
 }
+
+// One message cannot ask for more than a program could pay: the program is
+// told, and what it cost is charged.
+func TestOneMessageHasALimit(t *testing.T) {
+	s := services(state.Scratch(sqldb.Engine{}, 1))
+	talk := s.Dial(postgresPort)
+	query := func(sql string) (string, uint64) {
+		answer, used, cost, last := s.Answer(postgresPort, talk, append(binary.BigEndian.AppendUint32([]byte("Q"), uint32(len(sql)+5)), sql+"\x00"...))
+		if used != len(sql)+6 || last {
+			t.Fatalf("%.40s: %d bytes used, last %v", sql, used, last)
+		}
+		return string(answer), cost
+	}
+	s.Answer(postgresPort, talk, []byte("\x00\x00\x00\x09\x00\x03\x00\x00\x00"))
+	query("CREATE TABLE b (x TEXT)")
+	query("INSERT INTO b SELECT printf('%.*c', 400000, 'x')")
+	for _, sql := range []string{
+		strings.Repeat("SELECT 1;", 5000),
+		strings.Repeat("SELECT * FROM b;", 300),
+		strings.Repeat("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<400000) SELECT max(x) FROM c;", 40),
+	} {
+		answer, cost := query(sql)
+		if !strings.Contains(answer, errMessage.Error()) || len(answer) > 2*maxMessageRows || cost > 2*messageSteps {
+			t.Errorf("%.40s: %d bytes of answer, %d steps", sql, len(answer), cost)
+		}
+	}
+	for range 20 { // a database of some MiB, and copies of it
+		query("INSERT INTO b SELECT printf('%.*c', 400000, 'x')")
+	}
+	answer, _ := query("BEGIN;" + strings.Repeat("INSERT INTO b VALUES ('y');SAVEPOINT s;", 60))
+	if !strings.Contains(answer, "53200") || talk.Size() > 120<<20 {
+		t.Errorf("savepoints hold %d bytes", talk.Size())
+	}
+	query("ROLLBACK")
+	if talk.Size() > 1000 {
+		t.Errorf("after ROLLBACK the connection holds %d bytes", talk.Size())
+	}
+
+	// What one call writes to the cache and the queue has a limit too.
+	big := "*3\r\n$5\r\nRPUSH\r\n$1\r\nq\r\n$48000\r\n" + strings.Repeat("q", 48000) + "\r\n"
+	for i := 0; ; i++ {
+		out, _, _, _ := s.Answer(redisPort, nil, []byte(big))
+		if out[0] == '-' {
+			break
+		}
+		if i > state.MaxWritten/48000 {
+			t.Fatal("a call writes without an end")
+		}
+	}
+}

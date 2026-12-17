@@ -51,22 +51,22 @@ type Engine struct{}
 // "columns" and "rows" of the last statement that has a RETURNING. args is a
 // JSON array bound to the parameters; with args, sql must be one statement.
 // On an error nothing is changed.
-func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage, answer []byte, err error) {
+func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage, answer []byte, work uint64, err error) {
 	db, unlock, err := open(image, now)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
-	defer func() { err = told(errors.Join(err, shut(db))) }()
+	defer func() { work, err = done(db, err) }()
 	values, err := decodeArgs(args)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	unlock(true)
 	own(db)
 	err = db.Exec("BEGIN")
 	unlock(false)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	said := map[string]any{}
 	statements := 0
@@ -74,14 +74,14 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 		own(db)
 		stmt, tail, err := db.Prepare(rest)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		rest = tail
 		if stmt == nil { // only a comment or white space
 			continue
 		}
 		if statements++; statements > 1 && len(values) > 0 {
-			return nil, nil, errors.Join(errors.New("with arguments, give one statement"), stmt.Close())
+			return nil, nil, 0, errors.Join(errors.New("with arguments, give one statement"), stmt.Close())
 		}
 		err = bind(stmt, values)
 		switch {
@@ -94,75 +94,76 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 			}
 		}
 		if err = errors.Join(err, stmt.Err(), stmt.Close()); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 	}
 	said["changes"], said["last_insert_rowid"] = db.Changes(), db.LastInsertRowID()
 	answer, err = json.Marshal(said)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if len(answer) > MaxWritten { // before anything is kept
-		return nil, nil, fmt.Errorf("the rows a write answers with are above the limit of %d bytes; nothing was written", MaxWritten)
+		return nil, nil, 0, fmt.Errorf("the rows a write answers with are above the limit of %d bytes; nothing was written", MaxWritten)
 	}
 	unlock(true)
 	own(db)
 	err = db.Exec("COMMIT")
 	unlock(false)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	limit := db.SetInterrupt(context.Background()) // saving is not work of the statement
 	newImage, err = serdes.Serialize(db, "main")
 	db.SetInterrupt(limit)
 	if err != nil {
-		return nil, nil, fmt.Errorf("saving the database: %w", err)
+		return nil, nil, 0, fmt.Errorf("saving the database: %w", err)
 	}
 	if len(newImage) > MaxImage {
-		return nil, nil, fmt.Errorf("database of %d bytes is above the limit of %d", len(newImage), MaxImage)
+		return nil, nil, 0, fmt.Errorf("database of %d bytes is above the limit of %d", len(newImage), MaxImage)
 	}
-	return newImage, answer, nil
+	return newImage, answer, 0, nil
 }
 
 // Query runs one statement that only reads and returns
 // {"columns":[...],"rows":[[...],...]} as JSON. A blob is base64 text.
-func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer []byte, err error) {
+func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer []byte, work uint64, err error) {
 	db, _, err := open(image, now)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	defer func() { err = told(errors.Join(err, shut(db))) }()
+	defer func() { work, err = done(db, err) }()
 	values, err := decodeArgs(args)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	own(db)
 	stmt, tail, err := db.Prepare(sql)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if stmt == nil {
-		return nil, errors.New("no statement")
+		return nil, 0, errors.New("no statement")
 	}
 	defer func() { err = errors.Join(err, stmt.Close()) }()
 	if strings.TrimSpace(tail) != "" {
-		return nil, errors.New("a query is one statement")
+		return nil, 0, errors.New("a query is one statement")
 	}
 	if !stmt.ReadOnly() {
 		if n := stmt.BindCount(); n != len(values) { // told here, before it is sent as a write that fails
-			return nil, fmt.Errorf("statement has %d parameters, %d arguments given", n, len(values))
+			return nil, 0, fmt.Errorf("statement has %d parameters, %d arguments given", n, len(values))
 		}
-		return nil, ErrWrites
+		return nil, 0, ErrWrites
 	}
 	if err := bind(stmt, values); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	columns := columnNames(stmt)
 	rows, err := collect(db, stmt)
 	if err := errors.Join(err, stmt.Err()); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return json.Marshal(map[string]any{"columns": columns, "rows": rows})
+	answer, err = json.Marshal(map[string]any{"columns": columns, "rows": rows})
+	return answer, 0, err // done tells the work
 }
 
 func columnNames(stmt *sqlite3.Stmt) []string {
@@ -272,6 +273,16 @@ func own(db *sqlite3.Conn) {
 func step(db *sqlite3.Conn, stmt *sqlite3.Stmt) bool {
 	own(db)
 	return stmt.Step()
+}
+
+// done closes a connection and tells the work its statements took, in
+// thousands of steps of the SQL machine, and err as a caller is told it.
+func done(db *sqlite3.Conn, err error) (uint64, error) {
+	work := 0
+	if b, ok := db.GetInterrupt().(*budget); ok {
+		work = MaxWork - b.left
+	}
+	return uint64(max(work, 0)), told(errors.Join(err, shut(db)))
 }
 
 // shut closes a connection, also one whose budget is spent.

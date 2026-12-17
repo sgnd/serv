@@ -7,9 +7,16 @@ package wire
 
 import (
 	"context"
+	"io"
 
 	"github.com/sgnd/serv/internal/state"
 )
+
+// Writer is where answers go.
+type Writer interface {
+	io.Writer
+	io.ByteWriter
+}
 
 // Store is what a client works on.
 type Store interface {
@@ -33,6 +40,7 @@ type Store interface {
 type Database interface {
 	Store
 	SQLImage() []byte
+	SQLWork() uint64 // see state.SQLStore
 	SetSQLImage(image []byte)
 	SQLExecOn(image []byte, sql string, args []byte) (newImage, answer []byte, err error)
 	SQLQueryOn(image []byte, sql string, args []byte) (answer []byte, err error)

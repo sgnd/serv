@@ -50,7 +50,7 @@ func (p *Postgres) measure() uint64 {
 	for name, po := range p.portals {
 		n += each + uint64(len(name)+len(po.stmt.sql)+2*len(po.formats)) + po.res.size
 		for _, a := range po.args {
-			n += 16
+			n += 32
 			if s, ok := a.(string); ok {
 				n += uint64(len(s))
 			}
@@ -60,10 +60,7 @@ func (p *Postgres) measure() uint64 {
 		}
 	}
 	if p.tx != nil {
-		n += uint64(len(p.tx.base) + len(p.tx.image))
-		for _, point := range p.tx.points {
-			n += uint64(len(point.name) + len(point.image))
-		}
+		n += p.tx.held()
 	}
 	return n
 }
@@ -142,7 +139,7 @@ func (p *Postgres) Hash() [32]byte {
 			num(int(f))
 		}
 	}
-	flag(p.greeted, p.skip, p.inTx, p.failed, p.waiting != nil, p.tx != nil)
+	flag(p.greeted, p.skip, p.inTx, p.failed, p.waiting != nil, p.tx != nil, p.alone)
 	num(p.wrote, len(p.stmts))
 	for _, name := range slices.Sorted(maps.Keys(p.stmts)) {
 		text(name)

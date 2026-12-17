@@ -42,7 +42,8 @@ const (
 	// What one statement costs a request, in steps: the work of opening
 	// the database is in its size.
 	sqlSteps     = 200_000
-	sqlImageStep = 16 // bytes of the database for a step
+	sqlWorkSteps = 2_000 // for every thousand steps of the SQL machine
+	sqlImageStep = 16    // bytes of the database for a step
 
 	maxInsideHead = 8 << 10
 	maxInsideBody = state.MaxValue - 64 // as the node takes from a client outside
@@ -95,9 +96,13 @@ func (s *inside) Answer(port uint64, talk rv.Talk, sent []byte) (answer []byte, 
 	if !ok || s.whole == nil {
 		return nil, len(sent), 0, true
 	}
+	var out bytes.Buffer
 	db := &counted{Database: s.whole}
-	answer, used, last = p.Answer(context.Background(), db, sent)
-	return answer, used, db.cost + uint64(len(answer))/4 + p.Size()/64, last
+	used, work, last := p.Answer(context.Background(), db, &out, sent)
+	if used == 0 {
+		return nil, 0, 0, false
+	}
+	return out.Bytes(), used, db.cost + work + uint64(out.Len())/4 + p.Size()/64, last
 }
 
 // redis answers one command.
@@ -127,12 +132,33 @@ func (s *inside) redis(sent []byte) (answer []byte, used int, cost uint64, last 
 type counted struct {
 	wire.Database
 	cost uint64
+	told int // bytes of rows
+}
+
+const (
+	// messageSteps is where the statements of one message end: what they
+	// cost is taken off the steps of the program after the message.
+	messageSteps = 100_000_000
+	// maxMessageRows is the most bytes of rows one message is answered with.
+	maxMessageRows = 4 << 20
+)
+
+var errMessage = errors.New("one message asks for too much: send fewer statements at a time")
+
+// spent says whether the message may go on.
+func (c *counted) spent() error {
+	if c.cost > messageSteps || c.told > maxMessageRows {
+		return errMessage
+	}
+	return nil
 }
 
 // valueSteps is what a look at a stored value costs beside its bytes.
 const valueSteps = 300
 
+// sql is what a statement costs before it runs, and ran what its work does.
 func (c *counted) sql(image []byte) { c.cost += sqlSteps + uint64(len(image))/sqlImageStep }
+func (c *counted) ran()             { c.cost += c.SQLWork() * sqlWorkSteps }
 
 func (c *counted) Cache(key string) ([]byte, bool) {
 	v, ok := c.Database.Cache(key)
@@ -153,7 +179,11 @@ func (c *counted) QueueLen(name string) uint64 {
 func (c *counted) Write(ctx context.Context, entry []byte) (state.Result, error) {
 	c.cost += 4*valueSteps + uint64(len(entry))/4
 	if len(entry) > 0 && entry[0] == state.OpSQL {
+		if err := c.spent(); err != nil {
+			return state.Result{}, err
+		}
 		c.sql(c.SQLImage())
+		defer c.ran()
 	}
 	return c.Database.Write(ctx, entry)
 }
@@ -173,9 +203,14 @@ func (c *counted) SQLImage() []byte {
 }
 
 func (c *counted) SQLQueryOn(image []byte, sql string, args []byte) ([]byte, error) {
+	if err := c.spent(); err != nil {
+		return nil, err
+	}
 	c.sql(image)
 	answer, err := c.Database.SQLQueryOn(image, sql, args)
-	c.cost += uint64(len(answer))
+	c.ran()
+	c.cost += 4 * uint64(len(answer)) // it is read, held and written again
+	c.told += len(answer)
 	if len(answer) > maxInsideAnswer {
 		return nil, errors.New("the answer is larger than " + strconv.Itoa(maxInsideAnswer) + " bytes: ask for fewer rows")
 	}
@@ -183,12 +218,19 @@ func (c *counted) SQLQueryOn(image []byte, sql string, args []byte) ([]byte, err
 }
 
 func (c *counted) SQLColumnsOn(image []byte, sql string) ([]string, bool, error) {
+	if err := c.spent(); err != nil {
+		return nil, false, err
+	}
 	c.sql(image)
 	return c.Database.SQLColumnsOn(image, sql)
 }
 
 func (c *counted) SQLExecOn(image []byte, sql string, args []byte) ([]byte, []byte, error) {
+	if err := c.spent(); err != nil {
+		return nil, nil, err
+	}
 	c.sql(image)
+	defer c.ran()
 	return c.Database.SQLExecOn(image, sql, args)
 }
 
@@ -270,7 +312,7 @@ func (s *inside) http(sent []byte) (answer []byte, used int, cost uint64, last b
 	} else {
 		out, err = s.store.SQLQuery(req.SQL, req.Args)
 	}
-	cost = sqlSteps + uint64(s.store.SQLSize())/sqlImageStep
+	cost = sqlSteps + uint64(s.store.SQLSize())/sqlImageStep + s.store.SQLWork()*sqlWorkSteps
 	switch {
 	case err != nil:
 		return reply(400, err.Error(), last), used, cost, last

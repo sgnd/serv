@@ -167,14 +167,13 @@ func (n *Node) postgres(ctx context.Context, c net.Conn) {
 	p, out := wire.NewPostgres(), bufio.NewWriter(c)
 	var sent []byte
 	part := make([]byte, 16<<10)
-	wait := 30 * time.Second // until it has said what it is
+	until := time.Now().Add(30 * time.Second) // for saying what it is, all of it
 	for {
 		for {
 			_ = c.SetWriteDeadline(time.Now().Add(2 * pgTimeout))
 			msgCtx, cancel := context.WithTimeout(ctx, pgTimeout)
-			answer, used, last := p.Answer(msgCtx, served{n}, sent)
+			used, _, last := p.Answer(msgCtx, served{n}, out, sent) // an error of out shows at the flush
 			cancel()
-			_, _ = out.Write(answer) // an error shows at the flush
 			if last {
 				_ = out.Flush()
 				return
@@ -183,12 +182,14 @@ func (n *Node) postgres(ctx context.Context, c net.Conn) {
 				break
 			}
 			sent = sent[used:]
-			wait = pgIdle
+			if p.Greeted() {
+				until = time.Now().Add(pgIdle) // for the next message, all of it
+			}
 		}
 		if out.Flush() != nil { // answers to what was sent together go out together
 			return
 		}
-		_ = c.SetReadDeadline(time.Now().Add(wait))
+		_ = c.SetReadDeadline(until)
 		read, err := c.Read(part)
 		if err != nil {
 			return
