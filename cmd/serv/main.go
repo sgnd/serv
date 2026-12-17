@@ -30,6 +30,7 @@ import (
 
 	"github.com/sgnd/serv/internal/cgi"
 	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/compose"
 	"github.com/sgnd/serv/internal/evm"
 	"github.com/sgnd/serv/internal/image"
 	"github.com/sgnd/serv/internal/node"
@@ -53,9 +54,10 @@ Usage:
         contract is put on the chain and its address is printed. An app that
         does not exist yet is created with this account as its owner.
 
-  serv up     [-f serv.yaml]
+  serv up     [-f serv.yaml | docker-compose.yml]
         Bring up everything one file describes: for each app, build it, start
         a node, put its code and its static site on the chain, and serve.
+        The services of a compose file become one app; docker builds them.
         Run it again after a change: only what changed is written.
 
   serv run [-input file] [-limit steps] program [arguments]
@@ -271,13 +273,22 @@ type appConfig struct {
 func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("serv up", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	file := fs.String("f", "serv.yaml", "file that describes the apps")
+	file := fs.String("f", "", "file that describes the apps: serv.yaml or a compose file; empty: the one that is here")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *file == "" {
+		var err error
+		if *file, err = upFile(); err != nil {
+			return err
+		}
 	}
 	raw, err := os.ReadFile(*file)
 	if err != nil {
 		return err
+	}
+	if compose.Is(raw) {
+		return upCompose(ctx, *file, raw, stdout, stderr)
 	}
 	var cfg config
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
@@ -319,8 +330,9 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
 	var client *evm.Client               // one account for all apps, so their transactions queue behind each other
-	follow := time.Duration(0)
+	rent, follow := "", time.Duration(0)
 	if cfg.Chain != nil {
+		rent = cfg.Chain.Rent
 		if client, err = dialEVM(ctx, cfg.Chain.RPC, cfg.Chain.Contract, stdout); err != nil {
 			return err
 		}
@@ -337,23 +349,15 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if len(app.Build) > 0 {
 			cmd := exec.CommandContext(ctx, app.Build[0], app.Build[1:]...)
 			cmd.Dir = root.Name()
-			// The build and every tool it starts must not see the account's key.
-			cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "SERV_KEY=") }), app.BuildEnv...)
+			cmd.Env = append(withoutKey(), app.BuildEnv...)
 			cmd.Stdout, cmd.Stderr = stderr, stderr
 			if err := cmd.Run(); err != nil {
 				return fmt.Errorf("building %q: %w", name, err)
 			}
 		}
-		var n *node.Node
-		banner := fmt.Sprintf("app %q, chain in memory (lost on exit)", name)
-		if client == nil {
-			n = node.New(&chain.Mem{}, appID(name), chain.Address{}, runner(rt))
-		} else if n, banner, err = openApp(ctx, client, name, runner(rt), stdout); err != nil {
+		n, banner, err := nodeFor(ctx, client, name, rent, runner(rt), stdout)
+		if err != nil {
 			return err
-		} else if cfg.Chain.Rent != "" {
-			if err := askRent(ctx, n, client, cfg.Chain.Rent, name, stdout); err != nil {
-				return err
-			}
 		}
 		if app.Code != "" {
 			code, err := root.ReadFile(app.Code)
@@ -390,14 +394,8 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 					return fmt.Errorf("%s: %w", name, err)
 				}
 			}
-			if cur, ok := n.AppHash(); ok && cur == sha256.Sum256(code) {
-				fmt.Fprintf(stdout, "serv: %s: code unchanged\n", name)
-			} else {
-				sum, err := n.Deploy(ctx, code)
-				if err != nil {
-					return fmt.Errorf("%s: %w", name, err)
-				}
-				fmt.Fprintf(stdout, "serv: %s: code deployed, %d bytes, hash %x\n", name, len(code), sum)
+			if err := deployCode(ctx, n, name, code, stdout); err != nil {
+				return err
 			}
 		}
 		if app.Site != "" {
@@ -427,6 +425,34 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+// nodeFor returns a node for the app: on the client's chain, and while its
+// rent is paid when rent names the contract for that; without a client on a
+// chain in memory.
+func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state.Runner, stdout io.Writer) (*node.Node, string, error) {
+	if client == nil {
+		return node.New(&chain.Mem{}, appID(app), chain.Address{}, rt), fmt.Sprintf("app %q, chain in memory (lost on exit)", app), nil
+	}
+	n, banner, err := openApp(ctx, client, app, rt, stdout)
+	if err == nil && rent != "" {
+		err = askRent(ctx, n, client, rent, app, stdout)
+	}
+	return n, banner, err
+}
+
+// deployCode puts code on the chain unless it is there.
+func deployCode(ctx context.Context, n *node.Node, app string, code []byte, stdout io.Writer) error {
+	if cur, ok := n.AppHash(); ok && cur == sha256.Sum256(code) {
+		fmt.Fprintf(stdout, "serv: %s: code unchanged\n", app)
+		return nil
+	}
+	sum, err := n.Deploy(ctx, code)
+	if err != nil {
+		return fmt.Errorf("%s: %w", app, err)
+	}
+	fmt.Fprintf(stdout, "serv: %s: code deployed, %d bytes, hash %x\n", app, len(code), sum)
+	return nil
 }
 
 // readSite reads every file under dir. Paths use "/" and are relative to dir.

@@ -1,0 +1,20 @@
+# An ordinary compose file: "docker compose up" and "serv up" both start it.
+services:
+  web:
+    build: ./web
+    ports: ["7378:8000"]
+    environment:
+      API: http://api:3000
+    volumes:
+      - ./title.txt:/etc/title.txt:ro
+      - visits:/srv/visits
+    depends_on: [api]
+  api:
+    build: ./api
+    environment:
+      REDIS_HOST: cache
+    depends_on: [cache]
+  cache:
+    image: redis:7-alpine
+volumes:
+  visits:

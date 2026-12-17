@@ -46,6 +46,27 @@ apps:
 
 Run `serv up` again after a change: only files and code that changed are written.
 
+### A compose file
+
+`serv up` also takes an ordinary `docker-compose.yml`, unchanged. All its services become one app: each is a container with its own files and ports, they reach each other by name, and `postgres` and `redis` are the ones serv has itself.
+
+```sh
+cd examples/compose
+go run ../../cmd/serv up
+```
+
+Docker builds the images for `linux/riscv64`, and is not needed after that. The example takes about a minute and a half to start, and then answers at http://127.0.0.1:7378. A part of its own in the file says where the app lives; without it the chain is in memory:
+
+```yaml
+x-serv:
+  rpc: https://...          # of an EVM chain
+  contract: "0x..."         # the log contract; absent: a new one
+  front: web                # the service requests from outside go to, when several have ports
+  public: true              # you know that everyone can read the images and all variables
+```
+
+What of a compose file works is in [`docs/compatibility.md`](docs/compatibility.md).
+
 ### On an EVM chain
 
 Start a local chain (`anvil`, from Foundry) and add it to `serv.yaml`:
@@ -101,8 +122,10 @@ An app is a WebAssembly module. In Go it uses [the SDK](sdk/go/serv/serv.go): a 
 | `internal/wasm` | The runtime for apps |
 | `internal/node` | A node: follows the log, serves reads, sends writes |
 | `internal/wire` | The protocols of Redis and Postgres |
+| `internal/image`, `internal/compose` | Container images and compose files, made into one package |
 | `sdk/go/serv` | What an app written in Go imports |
 | `examples/guestbook` | A small app: static page, dynamic site, `serv.yaml` |
+| `examples/compose` | Three containers in a `docker-compose.yml` |
 | `contracts/` | The contracts (the log, the court, the rent) and their tests |
 | `docs/design.md` | The design |
 

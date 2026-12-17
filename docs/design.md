@@ -203,8 +203,8 @@ payment.
 |---|---|---|
 | Static site | The files go into the log as blobs; a node serves them over HTTP | done |
 | Dynamic site | An app answers HTTP requests | done, with a short list of request headers and the app's own answer headers |
-| Deploy like a compose file | One file names the app, its code and its site; `serv up` writes it to the chain | done: `serv.yaml` with several apps. Services of other kinds (SQL, containers) cannot be named in it yet |
-| Database (SQL) | SQLite inside the state machine | planned |
+| Deploy like a compose file | One file names the app, its code and its site; `serv up` writes it to the chain | done: `serv.yaml` with several apps, and a `docker-compose.yml` whose services become one app |
+| Database (SQL) | SQLite inside the state machine | done, also for Postgres drivers |
 | Any container, any Linux software | serv's own RISC-V machine answers Linux system calls itself, so an unchanged program runs the same on every node. Slower than a normal server | works, in part: programs, servers and container images, with several processes; what exactly is in `docs/compatibility.md`. Not yet: a network, disputes on the chain |
 | A cluster nobody owns | Node operators register and are paid on the chain; a client finds nodes through the chain and checks their answers against state roots | planned, large |
 

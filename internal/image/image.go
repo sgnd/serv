@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,10 +139,37 @@ type node struct {
 	target string
 }
 
+// said is what an image says about its start.
+type said struct {
+	entrypoint, command, env []string
+	folder                   string
+}
+
 // Pack reads the archive of an image and makes a package of it: its files,
 // and how it is started. An app in Python is started here once, see
 // cgi.Compiled; log is told of it.
 func Pack(ctx context.Context, archive []byte, engine state.SQLEngine, log io.Writer) ([]byte, error) {
+	files, c, err := read(ctx, archive)
+	if err != nil {
+		return nil, err
+	}
+	start := cgi.Start{Args: slices.Concat(c.entrypoint, c.command), Env: c.env}
+	if len(start.Args) == 0 {
+		return nil, errors.New("the image says nothing about what to start: it needs a CMD or an ENTRYPOINT")
+	}
+	start.Folder = folder(files, c.folder)
+	var names []string
+	for _, e := range start.Env {
+		name, _, _ := strings.Cut(e, "=")
+		names = append(names, name)
+	}
+	fmt.Fprintf(log, "serv: the files of the image go to the chain, where anyone reads them, and so do these variables with their values: %s\n", strings.Join(names, ", "))
+	files[cgi.StartName] = node{kind: tar.TypeReg, data: cgi.StartFile(start)}
+	return finish(ctx, files, false, engine, log)
+}
+
+// read reads the archive of an image: its files, and what it says.
+func read(ctx context.Context, archive []byte) (map[string]node, said, error) {
 	blobs := map[string][]byte{}
 	left := &budget{ctx, maxBytes + int64(len(archive)), maxTar, maxEntries, maxLooks}
 	r := tar.NewReader(bytes.NewReader(archive))
@@ -151,7 +179,7 @@ func Pack(ctx context.Context, archive []byte, engine state.SQLEngine, log io.Wr
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("the image: %w", err)
+			return nil, said{}, fmt.Errorf("the image: %w", err)
 		}
 		name := path.Clean(h.Name)
 		switch h.Typeflag {
@@ -163,42 +191,31 @@ func Pack(ctx context.Context, archive []byte, engine state.SQLEngine, log io.Wr
 	}
 	about, layers, err := parts(blobs)
 	if err != nil {
-		return nil, err
+		return nil, said{}, err
 	}
 	var c config
 	if err := json.Unmarshal(about, &c); err != nil {
-		return nil, fmt.Errorf("the configuration of the image: %w", err)
+		return nil, said{}, fmt.Errorf("the configuration of the image: %w", err)
 	}
 	if c.Architecture != Processor {
-		return nil, fmt.Errorf("the image is for the processor %q; serv runs images for %s: build it with --platform linux/%s", c.Architecture, Processor, Processor)
+		return nil, said{}, fmt.Errorf("the image is for the processor %q; serv runs images for %s: build it with --platform linux/%s", c.Architecture, Processor, Processor)
 	}
 	files := map[string]node{}
 	for _, layer := range layers {
 		if err := lay(files, layer, left); err != nil {
-			return nil, err
+			return nil, said{}, err
 		}
 	}
-	start := cgi.Start{Args: slices.Concat(c.Config.Entrypoint, c.Config.Cmd), Env: c.Config.Env, Folder: c.Config.WorkingDir}
-	if len(start.Args) == 0 {
-		return nil, errors.New("the image says nothing about what to start: it needs a CMD or an ENTRYPOINT")
+	env := c.Config.Env
+	if !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "HOME=") }) {
+		env = append(slices.Clone(env), "HOME=/root") // as docker does for the user root
 	}
-	if !slices.ContainsFunc(start.Env, func(e string) bool { return strings.HasPrefix(e, "HOME=") }) {
-		start.Env = append(slices.Clone(start.Env), "HOME=/root") // as docker does for the user root
-	}
-	if folder := strings.Trim(path.Clean("/"+start.Folder), "/"); folder != "" {
-		folder = real(files, folder, true)
-		if _, there := files[folder]; !there { // WORKDIR makes the folder; not every tool writes it down
-			files[folder] = node{kind: tar.TypeDir}
-			above(files, folder)
-		}
-	}
-	var names []string
-	for _, e := range start.Env {
-		name, _, _ := strings.Cut(e, "=")
-		names = append(names, name)
-	}
-	fmt.Fprintf(log, "serv: the files of the image go to the chain, where anyone reads them, and so do these variables with their values: %s\n", strings.Join(names, ", "))
-	files[cgi.StartName] = node{kind: tar.TypeReg, data: cgi.StartFile(start)}
+	return files, said{c.Config.Entrypoint, c.Config.Cmd, env, c.Config.WorkingDir}, nil
+}
+
+// finish makes the package. With trial it is started here once in any case,
+// and must come to listen; else only an app in Python is.
+func finish(ctx context.Context, files map[string]node, trial bool, engine state.SQLEngine, log io.Writer) ([]byte, error) {
 	code, err := write(files)
 	if err != nil {
 		return nil, err
@@ -206,18 +223,24 @@ func Pack(ctx context.Context, archive []byte, engine state.SQLEngine, log io.Wr
 	if err := cgi.Check(code); err != nil {
 		return nil, err
 	}
-	if !cgi.HoldsPython(code) {
+	python := cgi.HoldsPython(code)
+	if !python && !trial {
 		return code, nil
 	}
-	fmt.Fprintln(log, "serv: starting the app here once, to bring the modules Python compiles")
-	compiled, end, err := cgi.Compiled(ctx, code, engine)
+	fmt.Fprintln(log, "serv: starting the app here once, to see how it goes and to bring the modules Python compiles")
+	compiled, listens, end, err := cgi.Compiled(ctx, code, engine)
 	if err != nil {
 		return nil, err
 	}
+	if trial && !listens {
+		return nil, fmt.Errorf("%w: %s", errSilent, end)
+	}
 	fmt.Fprintf(log, "serv: %s; %d modules compiled\n", end, len(compiled))
+	if len(compiled) == 0 {
+		return code, nil
+	}
 	for name, data := range compiled {
-		files[name] = node{kind: tar.TypeReg, data: data}
-		above(files, name)
+		put(files, name, node{kind: tar.TypeReg, data: data})
 	}
 	if code, err = write(files); err != nil {
 		return nil, err
@@ -427,15 +450,16 @@ func write(files map[string]node) ([]byte, error) {
 		return nil, err
 	}
 	w := tar.NewWriter(z)
-	first := map[*byte]string{} // a content that has many names is written once
+	first := map[[32]byte]string{} // a content that has many names is written once
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		n := files[name]
 		h := &tar.Header{Name: name, Typeflag: n.kind, Linkname: n.target, Size: int64(len(n.data)), Mode: 0o644}
 		if len(n.data) > 0 {
-			if other, again := first[&n.data[0]]; again {
+			sum := sha256.Sum256(n.data)
+			if other, again := first[sum]; again {
 				h.Typeflag, h.Linkname, h.Size, n.data = tar.TypeLink, other, 0, nil
 			} else {
-				first[&n.data[0]] = name
+				first[sum] = name
 			}
 		}
 		if n.kind == tar.TypeDir {

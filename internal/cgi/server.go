@@ -55,10 +55,10 @@ func (r *Runner) start(hash [32]byte, code []byte, now uint64, store state.Store
 		m.Service = s
 	}
 	m.SetTime(now)
-	m.Room = r.pages()
+	m.Room = r.pack.room(r.pages())
 	m.RunUntil(r.pack.startLimit())
 	m.KeepFiles()
-	if m.Halt == rv.Waiting && m.FilesLost == 0 && used(m) <= r.pages() {
+	if m.Halt == rv.Waiting && m.FilesLost == 0 && used(m) <= m.Room {
 		m.Files, m.Service = nil, nil
 		sum := m.Hash()
 		r.server, r.sum = m, sum[:]
@@ -129,7 +129,7 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 	case m.Halt == rv.FaultRoom:
 		return nil, fmt.Errorf("the program took more than %d KiB of memory", r.pages()*4)
 	case m.Halt != rv.Waiting:
-		return nil, fmt.Errorf("the program stopped with fault %d at %#x", m.Halt, m.PC)
+		return nil, stopped(m)
 	}
 	if used(m) > r.pages() {
 		return nil, fmt.Errorf("the program holds more than %d MiB of memory", r.pages()>>8)

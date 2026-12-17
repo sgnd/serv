@@ -1,0 +1,217 @@
+package image
+
+import (
+	"archive/tar"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/sgnd/serv/internal/cgi"
+	"github.com/sgnd/serv/internal/rv"
+	"github.com/sgnd/serv/internal/state"
+)
+
+// Container is one of several that make an app together, and what a compose
+// file says about it.
+type Container struct {
+	Name       string
+	Archive    []byte   // of its image
+	Entrypoint []string // nil: that of the image
+	Command    []string // nil: that of the image, unless Entrypoint is there
+	Env        []string // comes before that of the image
+	Folder     string   // empty: that of the image
+	Front      int      // of the first: the port requests from outside go to
+	After      []string
+	Mounts     []Mount
+}
+
+// Mount puts something else at a path of a container.
+type Mount struct {
+	Target string // a clean name
+	Volume string // the volume that is there, or
+	File   []byte // the file that is there, or
+	// Files are those of the folder that is there. All three empty: what the
+	// image has there stays, also when another mount covers it.
+	Files map[string][]byte
+}
+
+// Compose makes one package of containers. Requests from outside go to the
+// first. inside are the names of the services serv has itself. The app is
+// started here once: one that does not come to listen is not worth paying for.
+func Compose(ctx context.Context, containers []Container, inside []string, engine state.SQLEngine, log io.Writer) ([]byte, error) {
+	files, variables, err := together(ctx, containers, inside)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(log, "serv: the files of the images go to the chain, where anyone reads them, and so do these variables with their values: %s\n", strings.Join(variables, ", "))
+	return finish(ctx, files, true, engine, log)
+}
+
+// together is the files of all containers, each in its own folder, with how
+// they are started, and the names of the variables in their environments.
+func together(ctx context.Context, containers []Container, inside []string) (all map[string]node, variables []string, err error) {
+	if len(containers) > rv.MaxContainers {
+		return nil, nil, fmt.Errorf("the app has %d containers; the most is %d", len(containers), rv.MaxContainers)
+	}
+	hosts := "127.0.0.1 localhost\n"
+	for i, c := range containers {
+		hosts += fmt.Sprintf("127.0.1.%d %s\n", i+1, c.Name)
+	}
+	if len(inside) > 0 {
+		hosts += "127.0.0.1 " + strings.Join(inside, " ") + "\n"
+	}
+	all = map[string]node{}
+	var starts []cgi.Start
+	public := map[string]bool{}
+	for _, c := range containers {
+		files, start, err := read(ctx, c.Archive)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", c.Name, err)
+		}
+		s, err := c.start(start.entrypoint, start.command, start.env, start.folder)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, e := range s.Env {
+			name, _, _ := strings.Cut(e, "=")
+			public[name] = true
+		}
+		s.Folder = folder(files, s.Folder)
+		starts = append(starts, s)
+		for _, m := range c.Mounts {
+			if m.Volume != "" {
+				begin(files, all, m)
+			}
+		}
+		// A folder first, then what is put somewhere in it.
+		mounts := slices.SortedStableFunc(slices.Values(c.Mounts), func(a, b Mount) int {
+			return strings.Count(a.Target, "/") - strings.Count(b.Target, "/")
+		})
+		for _, m := range mounts {
+			if err := c.mount(files, m); err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", c.Name, err)
+			}
+		}
+		put(files, "etc/hosts", node{kind: tar.TypeReg, data: []byte(hosts)})
+		below(all, c.Name, files)
+	}
+	all[cgi.StartName] = node{kind: tar.TypeReg, data: cgi.StartFile(starts...)}
+	return all, slices.Sorted(maps.Keys(public)), nil
+}
+
+// start is how the container is started, when the image says this.
+func (c Container) start(entrypoint, command, env []string, dir string) (cgi.Start, error) {
+	if c.Entrypoint != nil {
+		entrypoint, command = c.Entrypoint, nil
+	}
+	if c.Command != nil {
+		command = c.Command
+	}
+	s := cgi.Start{Container: c.Name, After: c.After, Front: c.Front, Args: slices.Concat(entrypoint, command), Env: slices.Concat(c.Env, env), Folder: dir}
+	if c.Folder != "" {
+		s.Folder = path.Join("/", dir, c.Folder)
+	}
+	if len(s.Args) == 0 {
+		return s, fmt.Errorf("%s: neither the file nor the image says what to start", c.Name)
+	}
+	return s, nil
+}
+
+// begin makes the volume of a mount, when it is not there yet, with what the
+// image has at that place.
+func begin(files, all map[string]node, m Mount) {
+	to := rv.Shared + "/" + m.Volume
+	if _, known := all[to]; known {
+		return
+	}
+	put(all, to, node{kind: tar.TypeDir})
+	at := real(files, m.Target, true) + "/"
+	for name, n := range files {
+		if strings.HasPrefix(name, at) && n.kind != tar.TypeSymlink { // a link would lead elsewhere from there
+			put(all, to+"/"+name[len(at):], n)
+		}
+	}
+}
+
+// mount puts m in the files of the container.
+func (c Container) mount(files map[string]node, m Mount) error {
+	at := real(files, m.Target, true)
+	if at == "" || at == rv.Shared || strings.HasPrefix(at, rv.Shared+"/") {
+		return fmt.Errorf("nothing can be put at %q", "/"+m.Target)
+	}
+	kept := func(name string) bool { // what the image has under a mount of its own stays
+		return slices.ContainsFunc(c.Mounts, func(o Mount) bool {
+			return o.Volume == "" && o.File == nil && o.Files == nil && (name == o.Target || strings.HasPrefix(name, o.Target+"/"))
+		})
+	}
+	under := func(name string) bool { return name == at || strings.HasPrefix(name, at+"/") }
+	switch {
+	case m.Volume != "":
+		if m.Volume != path.Base(path.Clean("/"+m.Volume)) {
+			return fmt.Errorf("the volume %q has no good name", m.Volume)
+		}
+		maps.DeleteFunc(files, func(name string, _ node) bool { return under(name) })
+		put(files, at, node{kind: tar.TypeSymlink, target: outside + rv.Shared + "/" + m.Volume})
+	case m.File != nil:
+		maps.DeleteFunc(files, func(name string, _ node) bool { return under(name) })
+		put(files, at, node{kind: tar.TypeReg, data: m.File})
+	case m.Files != nil:
+		maps.DeleteFunc(files, func(name string, _ node) bool { return under(name) && !kept(name) })
+		put(files, at, node{kind: tar.TypeDir})
+		for name, data := range m.Files {
+			if name = at + "/" + name; !kept(name) {
+				put(files, name, node{kind: tar.TypeReg, data: data})
+			}
+		}
+	}
+	return nil
+}
+
+// outside begins the target of a link that leads out of the container.
+const outside = "\x00"
+
+// put puts a file there, with the folders on the way to it.
+func put(files map[string]node, name string, n node) {
+	above(files, name)
+	files[name] = n
+}
+
+// below puts the files of a container in its folder of the app. Links lead
+// to names of the app from then on.
+func below(all map[string]node, container string, files map[string]node) {
+	for name, n := range files {
+		if n.kind == tar.TypeSymlink {
+			if to, out := strings.CutPrefix(n.target, outside); out {
+				n.target = "/" + to
+			} else {
+				to := n.target
+				if !strings.HasPrefix(to, "/") {
+					to = path.Dir("/"+name) + "/" + to
+				}
+				n.target = "/" + container + path.Clean(to)
+			}
+		}
+		all[container+"/"+name] = n
+	}
+	all[container] = node{kind: tar.TypeDir}
+}
+
+// folder makes the folder a container starts in and returns its name.
+func folder(files map[string]node, name string) string {
+	at := strings.Trim(path.Clean("/"+name), "/")
+	if at == "" {
+		return "/"
+	}
+	at = real(files, at, true)
+	if _, there := files[at]; !there { // WORKDIR makes the folder; not every tool writes it down
+		put(files, at, node{kind: tar.TypeDir})
+	}
+	return name
+}
+
+var errSilent = errors.New("the app does not listen on the port requests go to")

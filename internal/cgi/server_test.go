@@ -190,7 +190,7 @@ func TestAServerHasAMemoryLimit(t *testing.T) {
 	if r.server != nil || r.Process() != nil {
 		t.Error("a program above the limit was kept as a server")
 	}
-	if out, err := r.Run([32]byte{1}, code, state.Request{Payload: []byte("GET /hits")}, memory{}); err == nil || !strings.Contains(err.Error(), "took more than") {
+	if out, err := r.Run([32]byte{1}, code, state.Request{Payload: []byte("GET /hits")}, memory{}); err == nil || !strings.Contains(err.Error(), "needs more than 400 KiB") {
 		t.Errorf("a request to it: %q, %v", out, err)
 	}
 }

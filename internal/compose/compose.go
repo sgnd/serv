@@ -1,0 +1,688 @@
+// Package compose reads a docker-compose.yml: what it asks for that serv
+// has, and what of it serv leaves out.
+package compose
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Kind is what a service of the file is here.
+type Kind int
+
+const (
+	App      Kind = iota // a container of the app
+	Postgres             // the SQL database of the app
+	Redis                // its cache and queue
+)
+
+// Project is a compose file.
+type Project struct {
+	Name     string
+	Services []Service // in the order of their names; the front is first
+	Chain    *Chain    // where the app lives; nil: a chain in memory
+	Notes    []string  // what is in the file and does nothing here
+}
+
+// Chain is the part "x-serv" of the file.
+type Chain struct {
+	RPC      string         `yaml:"rpc"`
+	Contract string         `yaml:"contract"`
+	Rent     string         `yaml:"rent"`
+	Front    string         `yaml:"front"`  // the service requests from outside go to
+	Public   bool           `yaml:"public"` // the owner knows that all of it can be read
+	Rest     map[string]any `yaml:",inline"`
+}
+
+// Service is one service of the file.
+type Service struct {
+	Name       string
+	Kind       Kind
+	Image      string
+	Build      *Build
+	Entrypoint []string // nil: that of the image
+	Command    []string // nil: that of the image
+	Env        []string
+	Dir        string
+	Ports      []Port
+	Mounts     []Mount
+	After      []string // the services that have to end well before it starts
+}
+
+// Build is how the image of a service is made.
+type Build struct {
+	Context, Dockerfile, Target string
+	Args                        []string
+}
+
+// Port is a port of the container, and the one of this computer it is at.
+type Port struct{ Host, Container int }
+
+// Mount puts something else at a path of the container.
+type Mount struct {
+	Volume string // the name of a volume, or
+	Source string // a file or folder beside the compose file; both empty: what the image has there stays
+	Target string
+}
+
+// Is reports whether a file is a compose file.
+func Is(raw []byte) bool {
+	var f struct {
+		Services yaml.Node `yaml:"services"`
+	}
+	return yaml.Unmarshal(raw, &f) == nil && f.Services.Kind == yaml.MappingNode
+}
+
+type file struct {
+	Name     string             `yaml:"name"`
+	Services map[string]service `yaml:"services"`
+	Serv     *Chain             `yaml:"x-serv"`
+	Include  yaml.Node          `yaml:"include"`
+}
+
+type service struct {
+	Image       string         `yaml:"image"`
+	Build       yaml.Node      `yaml:"build"`
+	Entrypoint  yaml.Node      `yaml:"entrypoint"`
+	Command     yaml.Node      `yaml:"command"`
+	Environment yaml.Node      `yaml:"environment"`
+	EnvFile     yaml.Node      `yaml:"env_file"`
+	Dir         string         `yaml:"working_dir"`
+	Ports       []yaml.Node    `yaml:"ports"`
+	Volumes     []yaml.Node    `yaml:"volumes"`
+	DependsOn   yaml.Node      `yaml:"depends_on"`
+	Profiles    []string       `yaml:"profiles"`
+	Rest        map[string]any `yaml:",inline"`
+}
+
+// quiet are the parts of a service that mean nothing here and need no word.
+var quiet = []string{"container_name", "restart", "healthcheck", "networks", "labels", "logging", "init", "stop_signal", "stop_grace_period", "hostname", "platform", "expose", "tty", "stdin_open", "pull_policy", "develop"}
+
+// refused are those an app would not work without.
+var refused = []string{"extends", "secrets", "configs", "network_mode", "privileged", "devices", "volumes_from", "pid", "ipc", "links", "external_links"}
+
+// missing are well-known services that are no containers for this processor
+// and that serv does not have itself.
+var missing = []string{"mysql", "mariadb", "mongo", "rabbitmq", "kafka", "elasticsearch", "opensearch", "minio", "memcached", "clickhouse", "cassandra"}
+
+// Read reads the file. folder names the project when the file does not,
+// env gives the variables that stand in it as ${NAME}, and open the files it
+// names.
+func Read(raw []byte, folder string, env func(string) (string, bool), open func(string) ([]byte, error)) (*Project, error) {
+	var tree yaml.Node
+	if err := yaml.Unmarshal(raw, &tree); err != nil {
+		return nil, err
+	}
+	if err := fill(&tree, env); err != nil {
+		return nil, err
+	}
+	var f file
+	if err := tree.Decode(&f); err != nil {
+		return nil, err
+	}
+	if f.Include.Kind != 0 {
+		return nil, errors.New("\"include\" is not there yet: put the services in one file")
+	}
+	if f.Serv != nil && len(f.Serv.Rest) > 0 { // a misspelled key must not be skipped in silence
+		return nil, fmt.Errorf("\"x-serv\" has no %q", slices.Sorted(maps.Keys(f.Serv.Rest))[0])
+	}
+	p := &Project{Name: f.Name, Chain: f.Serv}
+	if p.Name == "" {
+		p.Name = clean(folder)
+	}
+	if p.Name == "" {
+		return nil, errors.New("the project has no name: give it one with \"name:\"")
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.Services)) {
+		in := f.Services[name]
+		if len(in.Profiles) > 0 {
+			p.Notes = append(p.Notes, fmt.Sprintf("%s: left out, it is only for a profile", name))
+			continue
+		}
+		s, err := in.read(name, env, open)
+		if err != nil {
+			return nil, fmt.Errorf("service %q: %w", name, err)
+		}
+		for _, key := range slices.Sorted(maps.Keys(in.Rest)) {
+			switch {
+			case slices.Contains(refused, key):
+				return nil, fmt.Errorf("service %q: %q is not there yet", name, key)
+			case !slices.Contains(quiet, key) && !strings.HasPrefix(key, "x-"):
+				p.Notes = append(p.Notes, fmt.Sprintf("%s: %q does nothing here", name, key))
+			}
+		}
+		p.Services = append(p.Services, s)
+	}
+	return p, p.check()
+}
+
+// check looks at the services together, and puts the front first.
+func (p *Project) check() error {
+	var fronts []int
+	count := map[Kind]int{}
+	for i, s := range p.Services {
+		count[s.Kind]++
+		if s.Kind == App && len(s.Ports) > 0 {
+			fronts = append(fronts, i)
+		}
+		s.After = slices.DeleteFunc(s.After, func(name string) bool { // a database never ends
+			return slices.ContainsFunc(p.Services, func(o Service) bool { return o.Name == name && o.Kind != App })
+		})
+		p.Services[i].After = s.After
+	}
+	switch {
+	case count[App] == 0:
+		return errors.New("the file has no service that is an app")
+	case count[Postgres] > 1 || count[Redis] > 1:
+		return errors.New("an app has one Postgres and one Redis; the file has more")
+	}
+	asked := ""
+	if p.Chain != nil {
+		asked = p.Chain.Front
+	}
+	at := -1
+	switch {
+	case asked != "":
+		if at = slices.IndexFunc(p.Services, func(s Service) bool { return s.Name == asked && s.Kind == App }); at < 0 || len(p.Services[at].Ports) == 0 {
+			return fmt.Errorf("\"front: %s\" names no service with \"ports\"", asked)
+		}
+	case len(fronts) == 1:
+		at = fronts[0]
+	case len(fronts) == 0:
+		return errors.New("no service has \"ports\": nobody could reach the app")
+	default:
+		var names []string
+		for _, i := range fronts {
+			names = append(names, p.Services[i].Name)
+		}
+		return fmt.Errorf("the services %s all have \"ports\", and requests from outside go to one: name it at the top of the file as \"x-serv: {front: %s}\"", strings.Join(names, ", "), names[0])
+	}
+	for _, i := range fronts {
+		if i != at {
+			p.Notes = append(p.Notes, p.Services[i].Name+": its ports are for the other services only")
+		}
+	}
+	if len(p.Services[at].Ports) > 1 {
+		p.Notes = append(p.Notes, fmt.Sprintf("%s: only its first port is open to the outside", p.Services[at].Name))
+	}
+	front := p.Services[at]
+	p.Services = slices.Insert(slices.Delete(p.Services, at, at+1), 0, front)
+	return nil
+}
+
+func (in *service) read(name string, env func(string) (string, bool), open func(string) ([]byte, error)) (Service, error) {
+	s := Service{Name: name, Image: in.Image, Dir: in.Dir}
+	if name != clean(name) {
+		return s, errors.New("a name is made of small letters, digits, \"-\" and \"_\"")
+	}
+	var err error
+	if s.Build, err = build(&in.Build, env); err != nil {
+		return s, err
+	}
+	base, _, _ := strings.Cut(path.Base(in.Image), "@")
+	base, _, _ = strings.Cut(base, ":")
+	if s.Build == nil {
+		if in.Image == "" {
+			return s, errors.New("it has neither \"image\" nor \"build\"")
+		}
+		switch base {
+		case "postgres", "postgresql":
+			s.Kind = Postgres
+		case "redis", "valkey":
+			s.Kind = Redis
+		}
+		if slices.Contains(missing, base) {
+			return s, fmt.Errorf("serv has no %s yet (docs/compatibility.md lists what it has)", base)
+		}
+	}
+	for _, n := range in.Ports {
+		port, err := port(&n)
+		if err != nil {
+			return s, err
+		}
+		s.Ports = append(s.Ports, port)
+	}
+	if s.Kind != App {
+		return s, nil // what else is said is about a container that is not started
+	}
+	if s.Entrypoint, err = words(&in.Entrypoint); err != nil {
+		return s, fmt.Errorf("entrypoint: %w", err)
+	}
+	if s.Command, err = words(&in.Command); err != nil {
+		return s, fmt.Errorf("command: %w", err)
+	}
+	if s.Env, err = pairs(&in.Environment, env); err != nil {
+		return s, fmt.Errorf("environment: %w", err)
+	}
+	files, err := envFiles(&in.EnvFile)
+	if err != nil {
+		return s, err
+	}
+	for _, f := range slices.Backward(files) { // a later one wins; a program takes the first of two
+		text, err := open(f.Path)
+		if err != nil {
+			if f.Required != nil && !*f.Required {
+				continue
+			}
+			return s, fmt.Errorf("env_file: %w", err)
+		}
+		values, err := EnvFile(text)
+		if err != nil {
+			return s, fmt.Errorf("%s: %w", f.Path, err)
+		}
+		s.Env = append(s.Env, values...)
+	}
+	for _, n := range in.Volumes {
+		m, err := mount(&n)
+		if err != nil {
+			return s, err
+		}
+		s.Mounts = append(s.Mounts, m)
+	}
+	if in.DependsOn.Kind == yaml.MappingNode {
+		var on map[string]struct {
+			Condition string `yaml:"condition"`
+		}
+		if err := in.DependsOn.Decode(&on); err != nil {
+			return s, fmt.Errorf("depends_on: %w", err)
+		}
+		for _, other := range slices.Sorted(maps.Keys(on)) {
+			if on[other].Condition == "service_completed_successfully" {
+				s.After = append(s.After, other)
+			}
+		}
+	}
+	return s, nil
+}
+
+func clean(name string) string {
+	return strings.Trim(strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + 'a' - 'A'
+		}
+		return -1
+	}, name), "-_")
+}
+
+func build(n *yaml.Node, env func(string) (string, bool)) (*Build, error) {
+	switch n.Kind {
+	case 0:
+		return nil, nil
+	case yaml.ScalarNode:
+		return &Build{Context: n.Value}, nil
+	}
+	var b struct {
+		Context    string         `yaml:"context"`
+		Dockerfile string         `yaml:"dockerfile"`
+		Inline     string         `yaml:"dockerfile_inline"`
+		Target     string         `yaml:"target"`
+		Args       yaml.Node      `yaml:"args"`
+		Rest       map[string]any `yaml:",inline"`
+	}
+	if err := n.Decode(&b); err != nil {
+		return nil, fmt.Errorf("build: %w", err)
+	}
+	if b.Inline != "" {
+		return nil, errors.New("build: \"dockerfile_inline\" is not there yet: put it in a file")
+	}
+	args, err := pairs(&b.Args, env)
+	if err != nil {
+		return nil, fmt.Errorf("build: args: %w", err)
+	}
+	if b.Context == "" {
+		b.Context = "."
+	}
+	return &Build{Context: b.Context, Dockerfile: b.Dockerfile, Target: b.Target, Args: args}, nil
+}
+
+// words is a command: a list, or a text that is divided as a shell does.
+func words(n *yaml.Node) ([]string, error) {
+	switch {
+	case n.Kind == 0 || n.Tag == "!!null":
+		return nil, nil
+	case n.Kind == yaml.ScalarNode:
+		return Split(n.Value)
+	}
+	out := []string{}
+	err := n.Decode(&out)
+	return out, err
+}
+
+// Split divides a text into words as a shell does, without anything else a
+// shell does.
+func Split(text string) ([]string, error) {
+	out := []string{}
+	var word strings.Builder
+	in, quote := false, byte(0)
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case quote == '\'' && c != quote, quote == '"' && c != quote && c != '\\':
+			word.WriteByte(c)
+		case quote != 0 && c == quote:
+			quote = 0
+		case c == '\\':
+			if i++; i == len(text) {
+				return nil, errors.New("it ends with a backslash")
+			}
+			if quote == '"' && !strings.ContainsRune("\"\\$`", rune(text[i])) {
+				word.WriteByte('\\')
+			}
+			word.WriteByte(text[i])
+			in = true
+		case c == '\'' || c == '"':
+			quote, in = c, true
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			if in {
+				out = append(out, word.String())
+				word.Reset()
+				in = false
+			}
+		default:
+			word.WriteByte(c)
+			in = true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("a %c without its end", quote)
+	}
+	if in {
+		out = append(out, word.String())
+	}
+	return out, nil
+}
+
+// pairs is a list of NAME=value, or a map. A name without a value takes
+// that of this computer, and is left out when there is none.
+func pairs(n *yaml.Node, env func(string) (string, bool)) ([]string, error) {
+	var out []string
+	add := func(name, value string, given bool) {
+		if !given {
+			if value, given = env(name); !given {
+				return
+			}
+		}
+		out = append(out, name+"="+value)
+	}
+	switch n.Kind {
+	case yaml.SequenceNode:
+		var list []string
+		if err := n.Decode(&list); err != nil {
+			return nil, err
+		}
+		for _, e := range list {
+			name, value, given := strings.Cut(e, "=")
+			add(name, value, given)
+		}
+	case yaml.MappingNode:
+		var all map[string]yaml.Node
+		if err := n.Decode(&all); err != nil {
+			return nil, err
+		}
+		for _, name := range slices.Sorted(maps.Keys(all)) {
+			v := all[name]
+			if v.Kind == yaml.AliasNode {
+				v = *v.Alias
+			}
+			if v.Kind != yaml.ScalarNode {
+				return nil, fmt.Errorf("%s is no text", name)
+			}
+			add(name, v.Value, v.Tag != "!!null")
+		}
+	}
+	return out, nil
+}
+
+type envFile struct {
+	Path     string `yaml:"path"`
+	Required *bool  `yaml:"required"`
+}
+
+func envFiles(n *yaml.Node) ([]envFile, error) {
+	nodes := []*yaml.Node{n}
+	switch n.Kind {
+	case 0:
+		return nil, nil
+	case yaml.SequenceNode:
+		nodes = n.Content
+	}
+	var out []envFile
+	for _, n := range nodes {
+		f := envFile{Path: n.Value}
+		if n.Kind == yaml.MappingNode {
+			if err := n.Decode(&f); err != nil {
+				return nil, fmt.Errorf("env_file: %w", err)
+			}
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+// EnvFile reads a file of lines NAME=value, such as ".env".
+func EnvFile(text []byte) ([]string, error) {
+	var out []string
+	for i, line := range strings.Split(string(text), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		name, value, ok := strings.Cut(strings.TrimPrefix(line, "export "), "=")
+		if name = strings.TrimSpace(name); !ok || name == "" {
+			return nil, fmt.Errorf("line %d is not NAME=value", i+1)
+		}
+		value = strings.TrimSpace(value)
+		if n := len(value); n >= 2 && (value[0] == '"' || value[0] == '\'') && strings.IndexByte(value[1:], value[0]) >= 0 {
+			end := 1 + strings.IndexByte(value[1:], value[0])
+			quote := value[0]
+			if value = value[1:end]; quote == '"' {
+				value = strings.ReplaceAll(value, `\n`, "\n")
+			}
+		} else if i := strings.Index(value, " #"); i >= 0 {
+			value = strings.TrimSpace(value[:i])
+		}
+		out = append(out, name+"="+value)
+	}
+	return out, nil
+}
+
+func port(n *yaml.Node) (Port, error) {
+	var long struct {
+		Target    int    `yaml:"target"`
+		Published string `yaml:"published"`
+		Protocol  string `yaml:"protocol"`
+	}
+	text := n.Value
+	if n.Kind == yaml.MappingNode {
+		if err := n.Decode(&long); err != nil {
+			return Port{}, fmt.Errorf("ports: %w", err)
+		}
+		text = strconv.Itoa(long.Target)
+		if long.Published != "" {
+			text = long.Published + ":" + text
+		}
+		if long.Protocol != "" {
+			text += "/" + long.Protocol
+		}
+	}
+	whole := text
+	text, protocol, _ := strings.Cut(text, "/")
+	if protocol != "" && protocol != "tcp" {
+		return Port{}, fmt.Errorf("the port %q: only tcp", whole)
+	}
+	parts := strings.Split(text, ":")
+	number := func(text string) (int, error) {
+		v, err := strconv.ParseUint(text, 10, 16)
+		if err != nil || v == 0 {
+			return 0, fmt.Errorf("the port %q is not understood (no ranges yet)", whole)
+		}
+		return int(v), nil
+	}
+	inside, err := number(parts[len(parts)-1])
+	if err != nil {
+		return Port{}, err
+	}
+	p := Port{Host: inside, Container: inside}
+	if len(parts) > 1 {
+		p.Host, err = number(parts[len(parts)-2]) // an address in front is always this computer's own
+	}
+	return p, err
+}
+
+func mount(n *yaml.Node) (Mount, error) {
+	var long struct {
+		Type   string `yaml:"type"`
+		Source string `yaml:"source"`
+		Target string `yaml:"target"`
+	}
+	if n.Kind == yaml.MappingNode {
+		if err := n.Decode(&long); err != nil {
+			return Mount{}, fmt.Errorf("volumes: %w", err)
+		}
+	} else {
+		parts := strings.Split(n.Value, ":")
+		long.Target = parts[0]
+		if len(parts) > 1 {
+			long.Source, long.Target = parts[0], parts[1]
+		}
+		if strings.HasPrefix(long.Source, ".") || strings.HasPrefix(long.Source, "/") || strings.HasPrefix(long.Source, "~") {
+			long.Type = "bind"
+		}
+	}
+	target := path.Clean(long.Target)
+	if !strings.HasPrefix(target, "/") || target == "/" {
+		return Mount{}, fmt.Errorf("the volume %q: it goes to a path of the container, below \"/\"", long.Target)
+	}
+	m := Mount{Target: target[1:]}
+	switch {
+	case long.Type == "tmpfs":
+	case long.Type != "bind":
+		if m.Volume = long.Source; m.Volume != "" && (strings.ContainsAny(m.Volume, "/\x00") || m.Volume[0] == '.') {
+			return Mount{}, fmt.Errorf("the volume %q: that is no name", m.Volume)
+		}
+	case path.IsAbs(long.Source) || long.Source[0] == '~':
+		return Mount{}, fmt.Errorf("the volume %q is a path of this computer outside the folder of the file: no node has it", long.Source)
+	default:
+		m.Source = path.Clean(long.Source)
+	}
+	return m, nil
+}
+
+// fill puts the values of variables in all texts.
+func fill(n *yaml.Node, env func(string) (string, bool)) error {
+	if n.Kind == yaml.ScalarNode && strings.Contains(n.Value, "$") {
+		text, err := expand(n.Value, env)
+		if err != nil {
+			return fmt.Errorf("line %d: %w", n.Line, err)
+		}
+		n.Value = text
+		if n.Style == 0 { // ${PORT} without quotes can be a number
+			n.Tag = ""
+		}
+	}
+	for _, c := range n.Content {
+		if err := fill(c, env); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func expand(text string, env func(string) (string, bool)) (string, error) {
+	var out strings.Builder
+	letter := func(c byte) bool {
+		return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] != '$' {
+			out.WriteByte(text[i])
+			continue
+		}
+		rest := text[i+1:]
+		switch {
+		case strings.HasPrefix(rest, "$"):
+			out.WriteByte('$')
+			i++
+		case strings.HasPrefix(rest, "{"):
+			end, deep := 0, 0
+			for j := 0; j < len(rest) && end == 0; j++ {
+				switch rest[j] {
+				case '{':
+					deep++
+				case '}':
+					if deep--; deep == 0 {
+						end = j
+					}
+				}
+			}
+			if end == 0 {
+				return "", fmt.Errorf("%q has a \"${\" without its end", text)
+			}
+			value, err := variable(rest[1:end], env, letter)
+			if err != nil {
+				return "", err
+			}
+			out.WriteString(value)
+			i += end + 1
+		default:
+			n := 0
+			for n < len(rest) && letter(rest[n]) {
+				n++
+			}
+			if n == 0 || rest[0] >= '0' && rest[0] <= '9' {
+				return "", fmt.Errorf("%q has a \"$\" that names nothing; write \"$$\" for the sign itself", text)
+			}
+			value, _ := env(rest[:n])
+			out.WriteString(value)
+			i += n
+		}
+	}
+	return out.String(), nil
+}
+
+// variable is what stands between "${" and "}".
+func variable(text string, env func(string) (string, bool), letter func(byte) bool) (string, error) {
+	n := 0
+	for n < len(text) && letter(text[n]) {
+		n++
+	}
+	name, rest := text[:n], text[n:]
+	value, set := env(name)
+	orEmpty := strings.HasPrefix(rest, ":")
+	if orEmpty {
+		rest = rest[1:]
+		set = set && value != ""
+	}
+	if name == "" || rest == "" {
+		if name == "" || orEmpty {
+			return "", fmt.Errorf("\"${%s}\" is not understood", text)
+		}
+		return value, nil
+	}
+	other, err := expand(rest[1:], env)
+	switch {
+	case err != nil:
+		return "", err
+	case rest[0] == '-' && !set, rest[0] == '+' && set:
+		return other, nil
+	case rest[0] == '-':
+		return value, nil
+	case rest[0] == '+':
+		return "", nil
+	case rest[0] == '?' && set:
+		return value, nil
+	case rest[0] == '?':
+		return "", fmt.Errorf("the variable %s is not set: %s", name, other)
+	}
+	return "", fmt.Errorf("\"${%s}\" is not understood", text)
+}
