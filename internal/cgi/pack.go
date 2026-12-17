@@ -479,10 +479,12 @@ func (p *pack) start(looked int) error {
 			if i < 0 || name == s.Container {
 				return fmt.Errorf("the container %q waits for %q, which is no other container of the package", s.Container, name)
 			}
+			list := &r.ready
 			if n < len(s.After) {
-				r.after = append(r.after, i+1)
-			} else {
-				r.ready = append(r.ready, i+1)
+				list = &r.after
+			}
+			if !slices.Contains(*list, i+1) { // named twice it is waited for once
+				*list = append(*list, i+1)
 			}
 		}
 		root := ""
@@ -700,6 +702,9 @@ func (t *tree) ReadBlocks(name string) (size uint64, blocks [][]byte, ok bool) {
 	t.work += blockWork * uint64(len(blocks))
 	for i := range blocks {
 		b, _ := get(blockKey(name, i))
+		if len(b) > rv.BlockSize { // no program made it
+			b = nil
+		}
 		room := min(rv.BlockSize, size-uint64(i)*rv.BlockSize)
 		blocks[i] = b[:min(room, uint64(len(b)))] // others can store a value under this name
 	}
@@ -788,10 +793,10 @@ func (t *tree) WriteBlocks(name string, size uint64, blocks [][]byte, changed []
 
 // dropBlocks removes a file that is kept in blocks.
 func (t *tree) dropBlocks(name string) bool {
-	size, had := t.blockSize(name)
-	if !had {
+	if _, had := t.store.Get(blockPrefix + name); !had {
 		return false
 	}
+	size, _ := t.blockSize(name) // also when it is none, see there
 	for i := range countBlocks(size) {
 		t.dropBlock(name, i)
 	}

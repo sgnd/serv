@@ -88,6 +88,15 @@ func TestHostileCalls(t *testing.T) {
 			fd := file(m, "f", MaxFile)
 			return func(uint64) { sys(m, 62, fd, 0, 0); sys(m, 63, fd, 1<<32, MaxFile) }
 		},
+		"many large reads in one call": func(m *Machine) func(uint64) {
+			for i := range uint64(1024) {
+				m.write(0x200000+16*i, 8, 1<<32+i<<20)
+				m.write(0x200008+16*i, 8, 1<<20)
+			}
+			m.Load(0x3100, []byte("dev/zero\x00"))
+			fd := uint64(sys(m, 56, atHere, 0x3100, 0))
+			return func(uint64) { sys(m, 65, fd, 0x200000, 1024) }
+		},
 		"pipes that were full": func(m *Machine) func(uint64) {
 			return func(uint64) {
 				sys(m, 59, 0x6000, 0)
@@ -329,8 +338,45 @@ func TestCutsLetGo(t *testing.T) {
 			t.Errorf("the first %d: %d of %d", left, len(got), cap(got))
 		}
 		// The tail of a slice holds what is before it too.
-		if got := tail(b, uint64(100-left)); !bytes.Equal(got, b[100-left:]) || 2*left < 100 && left > 0 && &got[0] == &b[100-left] {
+		if got := tail(b, uint64(100-left)); !bytes.Equal(got, b[100-left:]) || left > 0 && left < 100 && &got[0] == &b[100-left] {
 			t.Errorf("the last %d: %d, in the old memory", left, len(got))
 		}
+	}
+}
+
+// At the limit of locks a program can still give one back.
+func TestALockIsGivenBackAtTheLimit(t *testing.T) {
+	m := fileMachine(shelf{})
+	fd := uint64(open(m, "f", 0x42))
+	lockAt := func(kind, from, length uint64) int64 {
+		m.write(0x6000, 8, kind)
+		m.write(0x6008, 8, from)
+		m.write(0x6010, 8, length)
+		return sys(m, 25, fd, 6, 0x6000)
+	}
+	for i := range uint64(maxLocks) {
+		if n := lockAt(1, 10*i, 5); n != 0 {
+			t.Fatalf("lock %d: %d", i, n)
+		}
+	}
+	for _, c := range []struct {
+		kind, from, length uint64
+		want               int64
+	}{{1, 9000, 1, -eNOLCK}, {2, 11, 1, -eNOLCK}, {2, 10, 5, 0}, {1, 9000, 1, 0}} {
+		if n := lockAt(c.kind, c.from, c.length); n != c.want {
+			t.Errorf("%+v answers %d", c, n)
+		}
+	}
+}
+
+// Once there is no more room nothing makes a page, whatever still writes.
+func TestNoPageWithoutRoom(t *testing.T) {
+	m := fileMachine(nil)
+	m.Room = m.Pages() + 1
+	for i := range uint64(100) {
+		m.write(1<<32+i*PageSize, 8, 1)
+	}
+	if m.Halt != FaultRoom || m.Pages() > m.Room+1 {
+		t.Errorf("halt %d, %d pages with room for %d", m.Halt, m.Pages(), m.Room)
 	}
 }

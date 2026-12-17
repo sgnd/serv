@@ -912,7 +912,7 @@ func (m *Machine) vector() uint64 {
 			break
 		}
 		total += n
-		if n < length {
+		if n < length || m.Halt != Running { // there can be no more room for the rest
 			break
 		}
 	}

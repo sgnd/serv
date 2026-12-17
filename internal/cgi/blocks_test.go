@@ -88,6 +88,10 @@ func TestASizeThatIsNone(t *testing.T) {
 		if _, ok := f.Read("f"); ok {
 			t.Errorf("%s: it is a file", name)
 		}
+		other := emptyTree()
+		if err := other.store.Set(blockPrefix+"f", v); err != nil || !other.Remove("f") || other.Remove("f") {
+			t.Errorf("%s: it is not removed once, %v", name, err)
+		}
 		done := make(chan error)
 		go func() { done <- f.WriteBlocks("f", 2*rv.BlockSize, [][]byte{[]byte("new"), nil}, []bool{true, true}) }()
 		select {

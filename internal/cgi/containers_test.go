@@ -156,3 +156,20 @@ func many(n int, program string) string {
 	}
 	return out.String()
 }
+
+// Who waits for another many times over waits for it once: the machine looks
+// through the list whenever nothing runs.
+func TestWaitingManyTimesOver(t *testing.T) {
+	text := "container a\narg /app\n" + strings.Repeat("ready b\n", 7000) + strings.Repeat("after c\n", 100) + "container b\narg /app\ncontainer c\narg /app\n"
+	packed, err := Pack(elf, map[string][]byte{StartName: []byte(text), "a/app": elf, "b/app": elf, "c/app": elf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := unpack(packed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := p.runs[0]; len(r.ready) != 1 || len(r.after) != 1 {
+		t.Errorf("it waits for %d and %d", len(r.ready), len(r.after))
+	}
+}

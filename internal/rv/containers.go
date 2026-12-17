@@ -159,7 +159,7 @@ func (m *Machine) letGo(alarm bool, socks []*socket) bool {
 		if len(p.ready) == 0 {
 			continue
 		}
-		m.Cycles += uint64(len(socks) + len(m.processes))
+		m.Cycles += uint64(len(m.processes) + len(p.ready)*(1+len(socks)+len(m.exits)))
 		rest := slices.DeleteFunc(slices.Clone(p.ready), func(place uint64) bool { // copies of the machine have the old list
 			return !alarm || m.now() >= m.settle ||
 				slices.ContainsFunc(m.exits, func(e exit) bool { return e.place == place }) ||

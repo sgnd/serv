@@ -149,7 +149,8 @@ func (m *Machine) lockCall(f *openFile, command, at uint64) uint64 {
 		m.write(at, 2, free)
 		return 0
 	}
-	if len(f.locks) >= maxLocks {
+	splits := slices.ContainsFunc(f.locks, func(l lock) bool { return l.process == me && l.from < from && l.to > to })
+	if len(f.locks) >= maxLocks && (kind != free || splits) {
 		return failed(eNOLCK)
 	}
 	f.unlock(me, from, to)

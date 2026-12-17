@@ -577,12 +577,13 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 	return ret, true
 }
 
-// tail is what comes from a place on, see fit.
+// tail is what comes from a place on, in memory of its own: cut off, what is
+// before it would stay, and nothing tells how much that is.
 func tail(b []byte, from uint64) []byte {
-	if uint64(len(b)) > 2*(uint64(len(b))-from) {
-		return append(make([]byte, 0, uint64(len(b))-from), b[from:]...)
+	if from == 0 {
+		return b
 	}
-	return b[from:]
+	return append(make([]byte, 0, uint64(len(b))-from), b[from:]...)
 }
 
 // answer hands what the program sent on a dialed socket to the Service,
@@ -608,6 +609,9 @@ func (m *Machine) answer(s *socket) bool {
 		}
 		s.out = tail(s.out, uint64(used))
 		m.Cycles += cost
+		if s.pos > 0 {
+			m.charge(s.left())
+		}
 		s.in = tail(s.in, min(s.pos, uint64(len(s.in))))
 		s.pos = 0
 		if len(s.in)+len(reply) > MaxIO { // the program does not read: the connection ends after what it has
@@ -789,7 +793,7 @@ func (m *Machine) closed(s *socket) {
 		for _, p := range socks {
 			if p.kind == sockPoller {
 				m.Cycles += uint64(len(p.watch))
-				p.watch = slices.DeleteFunc(p.watch, func(w watch) bool { return w.sock == s })
+				p.watch = fit(slices.DeleteFunc(p.watch, func(w watch) bool { return w.sock == s }))
 			}
 		}
 	}
@@ -829,7 +833,7 @@ func (m *Machine) pollerWatch(p *socket, operation, fd, event uint64) uint64 {
 	case operation != add && i < 0:
 		return failed(eNOENT)
 	case operation == remove:
-		p.watch = slices.Delete(p.watch, i, i+1)
+		p.watch = fit(slices.Delete(p.watch, i, i+1))
 		return 0
 	case operation != add && operation != change:
 		return failed(eINVAL)

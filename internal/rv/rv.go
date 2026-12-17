@@ -240,6 +240,9 @@ func (m *Machine) page(addr uint64) *page {
 	}
 	pages, mine := m.where(n)
 	p := pages[n]
+	if p == nil && m.Halt == FaultRoom { // whatever the call that ended the machine still writes, it makes nothing
+		return new(page)
+	}
 	if p == nil || !mine[n] {
 		fresh := new(page)
 		if p != nil { // paid for by whoever made the copy of the machine
