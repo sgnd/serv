@@ -13,8 +13,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Every node must come to the same state, whatever its processor: the same
-  # tests, with the hashes they expect, run on both kinds.
+  # Every node must come to the same state, whatever its processor. The tests
+  # TestTheSameOnEveryComputer and TestOneStateOnEveryComputer compare with
+  # fixed values, so they fail when the two kinds do not agree.
   test:
     strategy:
       fail-fast: false
@@ -30,11 +31,17 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Format
-        run: test -z "$(gofmt -l cmd internal sdk examples | tee /dev/stderr)"
+        run: |
+          files=$(gofmt -l cmd internal sdk examples)
+          echo "$files"
+          test -z "$files"
       - name: Vet
         run: go vet ./...
       - name: Test
         run: go test -timeout 80m ./...
+      # Not run here: the tests that want a chain (see the job for it), those
+      # that compare with a real Redis, and on x86-64 the one that measures
+      # how deep the code of an app can call.
 
   race:
     runs-on: ubuntu-24.04
@@ -90,9 +97,11 @@ jobs:
           go-version-file: go.mod
       - name: Every fuzz test for 20 seconds
         run: |
-          for package in $(grep -rl --include='*_test.go' '^func Fuzz' internal | xargs -n1 dirname | sort -u); do
+          packages=$(grep -rl --include='*_test.go' '^func Fuzz' internal | xargs -n1 dirname | sort -u)
+          test -n "$packages"
+          for package in $packages; do
             for name in $(grep -h '^func Fuzz' "$package"/*_test.go | sed 's/^func \(Fuzz[A-Za-z0-9_]*\).*/\1/'); do
               echo "$package $name"
-              go test -run '^$' -fuzz "^$name$" -fuzztime 20s "./$package"
+              go test -run '^$' -fuzz "^$name$" -fuzztime 20s -fuzzminimizetime 10x "./$package"
             done
           done

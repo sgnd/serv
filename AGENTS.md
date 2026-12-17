@@ -18,7 +18,9 @@ go vet ./...
 go test ./...
 ```
 
-Tests with a chain, a Redis, or an image beside them are skipped unless a variable names it; the comment above each test says which. CI runs on two kinds of processors.
+Tests with a chain, a Redis, or an image beside them are skipped unless a variable names it, or `forge build` ran; the message of the skip says which. CI runs on two kinds of processors.
+
+`TestTheSameOnEveryComputer` and `TestOneStateOnEveryComputer` compare with fixed values. When one changes, nodes of the old and the new version do not agree on a log: say so in the description, and take a new version.
 
 ## Where things are
 
@@ -34,3 +36,5 @@ Tests with a chain, a Redis, or an image beside them are skipped unless a variab
 | `internal/sqldb`, `internal/wire` | SQL; the protocols of Redis and Postgres |
 | `internal/chain`, `internal/evm` | The log, and the EVM chain it is on |
 | `internal/court`, `contracts` | Disputes; the contracts |
+| `sdk`, `examples` | What apps use; apps to try |
+| `third_party/sqlite` | SQLite as WebAssembly, used in place of the published module |
