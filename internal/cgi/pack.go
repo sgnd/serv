@@ -89,6 +89,10 @@ const (
 	tarBlock = 512
 	// maxPackFiles is the most files and folders of a package.
 	maxPackFiles = 16384
+	// maxLooked is the most work of following links when a package is read.
+	maxLooked = 1 << 24
+	// maxPath is the most folders of PATH where its program is looked for.
+	maxPath = 64
 	// maxUnpacked is the most bytes of a package that came packed with gzip.
 	maxUnpacked = 128 << 20
 )
@@ -366,7 +370,7 @@ func unpack(code []byte) (*pack, error) {
 	for name := range p.links {
 		dir, entry := strings.TrimPrefix(path.Dir(name), "."), path.Base(name)
 		end, work := p.follow(name)
-		if looked += work; looked > 1<<24 { // a chain of chains: an image needs a few thousand
+		if looked += work; looked > maxLooked { // a chain of chains: an image needs a few thousand
 			return nil, errors.New("the links of the package lead on too far")
 		}
 		if _, folder := p.folders[end]; folder {
@@ -377,17 +381,21 @@ func unpack(code []byte) (*pack, error) {
 	for dir := range p.folders {
 		slices.Sort(p.folders[dir])
 	}
-	if err := p.start(); err != nil {
+	if err := p.start(looked); err != nil {
 		return nil, err
 	}
 	return p, nil
 }
 
 // start finds the program of a package, its arguments, its environment and
-// its folder.
-func (p *pack) start() error {
+// its folder. looked is what following the links of the package took so far.
+func (p *pack) start(looked int) error {
 	read := func(name string) ([]byte, bool) {
-		name, _ = p.follow(strings.TrimPrefix(path.Clean("/"+name), "/"))
+		if looked > maxLooked {
+			return nil, false
+		}
+		name, work := p.follow(strings.TrimPrefix(path.Clean("/"+name), "/"))
+		looked += work
 		data, ok := p.files[name]
 		return data, ok
 	}
@@ -429,7 +437,7 @@ func (p *pack) search(read func(string) ([]byte, bool), name string) string {
 			break
 		}
 	}
-	for dir := range strings.SplitSeq(folders, ":") {
+	for _, dir := range strings.SplitN(folders, ":", maxPath+1)[:min(maxPath, strings.Count(folders, ":")+1)] {
 		if at := path.Join("/", dir, name); dir != "" {
 			if _, ok := read(at); ok {
 				return at
@@ -531,6 +539,9 @@ func (t *tree) Follow(name string) string {
 	t.work += uint64(looked)
 	return name
 }
+
+// ReadOnly implements rv.ReadOnly.
+func (t *tree) ReadOnly() bool { return t.frozen }
 
 // Work implements rv.Worker.
 func (t *tree) Work() uint64 {

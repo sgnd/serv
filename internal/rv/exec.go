@@ -13,6 +13,9 @@ const (
 	// maxArgs is the most bytes of arguments and environment a program hands
 	// to another.
 	maxArgs = 128 << 10
+	// textSteps is what each argument costs beside its bytes: once when it
+	// is read, once when it is given to the program.
+	textSteps = 60
 	// maxScripts is how many times "#!" may lead to another script.
 	maxScripts = 4
 )
@@ -83,13 +86,22 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 	if len(args) == 0 {
 		args = []string{name}
 	}
+	worked := func() {
+		if w, ok := m.Files.(Worker); ok {
+			m.Cycles += w.Work()
+		}
+	}
 	read := func(file string) ([]byte, bool) {
 		if !strings.HasPrefix(file, "/") {
 			file = m.Folder + "/" + file
 		}
-		return m.Files.Read(strings.TrimPrefix(path.Clean("/"+file), "/"))
+		data, ok := m.Files.Read(strings.TrimPrefix(path.Clean("/"+file), "/"))
+		m.Cycles += callSteps
+		m.charge(uint64(len(data)))
+		return data, ok
 	}
 	program, args, err := FindProgram(read, "/"+name, args)
+	worked()
 	switch {
 	case errors.Is(err, errNoProgram):
 		return answer(eNOENT)
@@ -104,6 +116,7 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 
 	next := &Machine{Linux: true, Files: m.Files, Room: m.Room}
 	err = next.begin(program, args, env)
+	worked()
 	m.Cycles += next.Cycles
 	if err != nil {
 		return answer(eNOEXEC)
@@ -145,6 +158,7 @@ func (m *Machine) texts(list uint64, total *uint64) (texts []string, wrong uint6
 		if at == 0 {
 			break
 		}
+		m.Cycles += textSteps
 		var text []byte
 		for ; ; at++ {
 			b, ok := m.read(at, 1)

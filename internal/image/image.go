@@ -8,6 +8,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,30 +19,70 @@ import (
 	"strings"
 
 	"github.com/sgnd/serv/internal/cgi"
+	"github.com/sgnd/serv/internal/state"
 )
 
 // Processor is the only one serv has: its machine is RISC-V, 64 bit.
 const Processor = "riscv64"
 
-// maxLayer is the most bytes of one layer when it is unpacked.
-const maxLayer = 1 << 30
+const (
+	// maxBytes is the most an image may hold, with all its layers unpacked.
+	maxBytes = 1 << 30
+	// maxEntries is the most names in all its layers.
+	maxEntries = 100_000
+	// maxLooks is the most names looked at to take files away again.
+	maxLooks = 1 << 27
+)
 
-// Is reports whether data is the archive of an image.
+// budget is what is left of these limits while an image is read: an archive
+// of a few bytes can hold very much.
+type budget struct{ bytes, entries, looks int64 }
+
+// next is the next entry of an archive, and its content.
+func (b *budget) next(r *tar.Reader) (*tar.Header, []byte, error) {
+	h, err := r.Next()
+	if err != nil {
+		return nil, nil, err
+	}
+	if b.entries--; b.entries < 0 {
+		return nil, nil, fmt.Errorf("more than %d files and folders", maxEntries)
+	}
+	if h.Typeflag == tar.TypeGNUSparse || h.PAXRecords["GNU.sparse.major"] != "" || h.PAXRecords["GNU.sparse.map"] != "" {
+		return nil, nil, fmt.Errorf("%s is a file with holes (sparse), which is not read", h.Name)
+	}
+	if h.Typeflag != tar.TypeReg {
+		return h, nil, nil
+	}
+	if b.bytes -= h.Size; b.bytes < 0 {
+		return nil, nil, fmt.Errorf("more than %d bytes when it is unpacked", maxBytes)
+	}
+	data, err := io.ReadAll(r)
+	return h, data, err
+}
+
+// Is reports whether data is the archive of an image. A package of serv, which
+// can hold files of any name, is none.
 func Is(data []byte) bool {
+	image := false
 	r := tar.NewReader(bytes.NewReader(data))
-	for range 10_000 { // an image says what it is among its first files or its last
+	for range maxEntries {
 		h, err := r.Next()
 		if err != nil {
-			return false
+			break
 		}
 		switch path.Clean(h.Name) {
-		case "oci-layout", "manifest.json", "index.json":
-			return true
 		case cgi.ProgramName, cgi.StartName:
 			return false
+		case "oci-layout":
+			image = true
+		case "manifest.json":
+			var list []struct{ Config string }
+			if h.Size < 1<<20 && json.NewDecoder(r).Decode(&list) == nil && len(list) > 0 && list[0].Config != "" {
+				image = true
+			}
 		}
 	}
-	return false
+	return image
 }
 
 // config is what an image says about how it is started.
@@ -73,11 +114,12 @@ type node struct {
 // Pack reads the archive of an image and makes a package of it: its files,
 // and how it is started. An app in Python is started here once, see
 // cgi.Compiled; log is told of it.
-func Pack(archive []byte, log io.Writer) ([]byte, error) {
+func Pack(ctx context.Context, archive []byte, engine state.SQLEngine, log io.Writer) ([]byte, error) {
 	blobs := map[string][]byte{}
+	left := &budget{maxBytes + int64(len(archive)), maxEntries, maxLooks}
 	r := tar.NewReader(bytes.NewReader(archive))
 	for {
-		h, err := r.Next()
+		h, data, err := left.next(r)
 		if err == io.EOF {
 			break
 		}
@@ -87,9 +129,7 @@ func Pack(archive []byte, log io.Writer) ([]byte, error) {
 		name := path.Clean(h.Name)
 		switch h.Typeflag {
 		case tar.TypeReg:
-			if blobs[name], err = io.ReadAll(r); err != nil {
-				return nil, fmt.Errorf("the image: %w", err)
-			}
+			blobs[name] = data
 		case tar.TypeSymlink: // how older versions of docker name a layer twice
 			blobs[name] = blobs[path.Join(path.Dir(name), h.Linkname)]
 		}
@@ -107,7 +147,7 @@ func Pack(archive []byte, log io.Writer) ([]byte, error) {
 	}
 	files := map[string]node{}
 	for _, layer := range layers {
-		if err := lay(files, layer); err != nil {
+		if err := lay(files, layer, left); err != nil {
 			return nil, err
 		}
 	}
@@ -119,10 +159,18 @@ func Pack(archive []byte, log io.Writer) ([]byte, error) {
 		start.Env = append(slices.Clone(start.Env), "HOME=/root") // as docker does for the user root
 	}
 	if folder := strings.Trim(path.Clean("/"+start.Folder), "/"); folder != "" {
+		folder = real(files, folder, true)
 		if _, there := files[folder]; !there { // WORKDIR makes the folder; not every tool writes it down
 			files[folder] = node{kind: tar.TypeDir}
+			above(files, folder)
 		}
 	}
+	var names []string
+	for _, e := range start.Env {
+		name, _, _ := strings.Cut(e, "=")
+		names = append(names, name)
+	}
+	fmt.Fprintf(log, "serv: the files of the image go to the chain, where anyone reads them, and so do these variables with their values: %s\n", strings.Join(names, ", "))
 	files[cgi.StartName] = node{kind: tar.TypeReg, data: start.Bytes()}
 	code, err := write(files)
 	if err != nil {
@@ -135,13 +183,14 @@ func Pack(archive []byte, log io.Writer) ([]byte, error) {
 		return code, nil
 	}
 	fmt.Fprintln(log, "serv: starting the app here once, to bring the modules Python compiles")
-	compiled, steps, err := cgi.Compiled(code)
+	compiled, end, err := cgi.Compiled(ctx, code, engine)
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(log, "serv: %d modules compiled in %d million steps\n", len(compiled), steps/1e6)
+	fmt.Fprintf(log, "serv: %s; %d modules compiled\n", end, len(compiled))
 	for name, data := range compiled {
 		files[name] = node{kind: tar.TypeReg, data: data}
+		above(files, name)
 	}
 	if code, err = write(files); err != nil {
 		return nil, err
@@ -186,8 +235,11 @@ func parts(blobs map[string][]byte) (about []byte, layers [][]byte, err error) {
 			next, have := "", []string{}
 			for _, m := range list.Manifests {
 				if m.Platform == nil || m.Platform.Architecture == Processor && m.Platform.OS == "linux" {
+					if next != "" && next != m.Digest {
+						return nil, nil, errors.New("the archive holds more than one image: save one")
+					}
 					next = m.Digest
-					break
+					continue
 				}
 				have = append(have, m.Platform.OS+"/"+m.Platform.Architecture)
 			}
@@ -224,9 +276,43 @@ func parts(blobs map[string][]byte) (about []byte, layers [][]byte, err error) {
 	return about, layers, nil
 }
 
+// real is the name that name stands for when a folder on its way, or with
+// last the name itself, is a link. It stays inside the image.
+func real(files map[string]node, name string, last bool) string {
+	for range 40 { // as many links as Linux follows
+		changed := false
+		for end := range len(name) + 1 {
+			if end < len(name) && name[end] != '/' || end == len(name) && !last {
+				continue
+			}
+			n, ok := files[name[:end]]
+			if !ok || n.kind != tar.TypeSymlink {
+				continue
+			}
+			to := n.target
+			if !strings.HasPrefix(to, "/") {
+				to = path.Dir("/"+name[:end]) + "/" + to
+			}
+			name, changed = strings.TrimPrefix(path.Clean(to+name[end:]), "/"), true
+			break
+		}
+		if !changed {
+			break
+		}
+	}
+	return name
+}
+
+// above makes a folder of everything on the way to name.
+func above(files map[string]node, name string) {
+	for dir := path.Dir(name); dir != "." && files[dir].kind != tar.TypeDir; dir = path.Dir(dir) {
+		files[dir] = node{kind: tar.TypeDir}
+	}
+}
+
 // lay puts a layer over files: what it holds takes the place of what was
-// there, and a name ".wh.x" takes x away.
-func lay(files map[string]node, layer []byte) error {
+// there, and a name ".wh.x" takes x of the layers below away.
+func lay(files map[string]node, layer []byte, left *budget) error {
 	var from io.Reader = bytes.NewReader(layer)
 	switch {
 	case bytes.HasPrefix(layer, []byte("\x1f\x8b")):
@@ -238,47 +324,48 @@ func lay(files map[string]node, layer []byte) error {
 	case bytes.HasPrefix(layer, []byte("\x28\xb5\x2f\xfd")):
 		return errors.New("a layer of the image is packed with zstd: build it with compression gzip")
 	}
-	remove := func(name string, itself bool) {
-		maps.DeleteFunc(files, func(n string, _ node) bool { return itself && n == name || strings.HasPrefix(n, name+"/") })
+	fresh := map[string]bool{} // what this layer brought
+	remove := func(gone func(name string) bool) error {
+		if left.looks -= int64(len(files)); left.looks < 0 {
+			return errors.New("a layer of the image takes too many files away")
+		}
+		maps.DeleteFunc(files, func(n string, _ node) bool { return gone(n) })
+		return nil
 	}
-	fresh := map[string]bool{} // what this layer brought: an opaque folder keeps it
-	limited := &io.LimitedReader{R: from, N: maxLayer}
-	r := tar.NewReader(limited)
+	// What is not a file, such as what pads a tar archive, counts too.
+	r := tar.NewReader(io.LimitReader(from, 2*maxBytes))
 	for {
-		h, err := r.Next()
+		h, data, err := left.next(r)
 		if err == io.EOF {
 			return nil
 		}
 		if err != nil {
-			if limited.N == 0 {
-				return fmt.Errorf("a layer of the image is larger than %d bytes", maxLayer)
-			}
 			return fmt.Errorf("a layer of the image: %w", err)
 		}
-		name := strings.TrimPrefix(path.Clean("/"+h.Name), "/")
+		name := real(files, strings.TrimPrefix(path.Clean("/"+h.Name), "/"), false)
 		dir, base := path.Split(name)
 		dir = strings.TrimSuffix(dir, "/")
 		switch {
-		case name == "":
+		case name == "" || strings.HasPrefix(base, "._"): // what the tar of macOS adds for itself
 			continue
 		case base == ".wh..wh..opq":
-			maps.DeleteFunc(files, func(n string, _ node) bool {
-				return !fresh[n] && (dir == "" || strings.HasPrefix(n, dir+"/"))
-			})
+			if err := remove(func(n string) bool { return !fresh[n] && (dir == "" || strings.HasPrefix(n, dir+"/")) }); err != nil {
+				return err
+			}
 			continue
 		case strings.HasPrefix(base, ".wh."):
-			remove(path.Join(dir, base[len(".wh."):]), true)
+			old := path.Join(dir, base[len(".wh."):])
+			if err := remove(func(n string) bool { return !fresh[n] && (n == old || strings.HasPrefix(n, old+"/")) }); err != nil {
+				return err
+			}
 			continue
 		}
 		var n node
 		switch h.Typeflag {
 		case tar.TypeReg:
-			n.kind = tar.TypeReg
-			if n.data, err = io.ReadAll(r); err != nil {
-				return fmt.Errorf("a layer of the image: %s: %w", name, err)
-			}
+			n = node{kind: tar.TypeReg, data: data}
 		case tar.TypeLink:
-			first, ok := files[strings.TrimPrefix(path.Clean("/"+h.Linkname), "/")]
+			first, ok := files[real(files, strings.TrimPrefix(path.Clean("/"+h.Linkname), "/"), false)]
 			if !ok || first.kind != tar.TypeReg {
 				return fmt.Errorf("a layer of the image has %q as another name of %q, which is not there", name, h.Linkname)
 			}
@@ -290,10 +377,16 @@ func lay(files map[string]node, layer []byte) error {
 		default: // a device, a pipe: a program in serv has none
 			continue
 		}
-		if n.kind != tar.TypeDir { // what was below it, if it was a folder
-			remove(name, false)
+		if files[name].kind == tar.TypeDir && n.kind != tar.TypeDir { // what was in the folder goes with it
+			if err := remove(func(n string) bool { return strings.HasPrefix(n, name+"/") }); err != nil {
+				return err
+			}
 		}
-		files[name], fresh[name] = n, true
+		above(files, name)
+		files[name] = n
+		for at := name; at != "." && !fresh[at]; at = path.Dir(at) { // the way to it is kept too
+			fresh[at] = true
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package rv
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -98,6 +99,23 @@ func BenchmarkPrice(b *testing.B) {
 			full(m)
 			return func(uint64) { sys(m, 64, w, scratch, 1); sys(m, 63, r, scratch+64, 1) }
 		},
+		"start a program with 16000 empty arguments": func(m *Machine) func(uint64) {
+			m.Files = cloning{shelf{"prog": tiny(0x6f), "text": make([]byte, MaxIO)}}
+			return func(uint64) { m.toStart("/prog", make([]string, 16000)); m.Step() }
+		},
+		"start what is not there, 16000 arguments": func(m *Machine) func(uint64) {
+			m.toStart("/none", make([]string, 16000))
+			return func(uint64) { m.PC, m.X[10] = 0x1000, nameAt; m.Step() }
+		},
+		"start a large file that is no program": func(m *Machine) func(uint64) {
+			m.Files = cloning{shelf{"text": make([]byte, MaxIO)}}
+			m.toStart("/text", nil)
+			return func(uint64) { m.PC, m.X[10] = 0x1000, nameAt; m.Step() }
+		},
+		"start a small program": func(m *Machine) func(uint64) {
+			m.Files = cloning{shelf{"prog": tiny(0x6f)}}
+			return func(uint64) { m.toStart("/prog", []string{"x"}); m.Step() }
+		},
 		"the name of the system": func(m *Machine) func(uint64) { return func(uint64) { sys(m, 160, scratch) } },
 		"yield among 1000 that sleep": func(m *Machine) func(uint64) {
 			for range 1000 {
@@ -120,4 +138,12 @@ func BenchmarkPrice(b *testing.B) {
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(m.Cycles-before), "ns/step")
 		})
 	}
+}
+
+// cloning gives copies of its files, as what an app stored is given.
+type cloning struct{ shelf }
+
+func (s cloning) Read(name string) ([]byte, bool) {
+	data, ok := s.shelf.Read(name)
+	return slices.Clone(data), ok
 }

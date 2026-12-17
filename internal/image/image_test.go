@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -127,15 +128,18 @@ func TestAnImageBecomesAPackage(t *testing.T) {
 		entry{name: "stay", data: "8"}, entry{name: "folder", data: "now a file"},
 	))
 	want := map[string]string{
-		"opt/": "", "opt/run": string(elf), "opt/walk": "= opt/run", "bin": "-> opt", "old/new": "7", "stay": "8", "folder": "now a file",
+		"opt/": "", "old/": "", "srv/": "", "opt/run": string(elf), "opt/walk": "= opt/run", "bin": "-> opt", "old/new": "7", "stay": "8", "folder": "now a file",
 		strings.Repeat("long/", 30) + "name": "6", "srv/app/": "",
 		cgi.StartName: "arg run\narg a b\narg c\nenv PATH=/opt\nenv X=1\\n2\nenv HOME=/root\nfolder /srv/app\n",
+	}
+	for dir := "long/"; len(dir) <= 150; dir += "long/" {
+		want[dir] = ""
 	}
 	for form, data := range map[string][]byte{"docker": saved(t, about, low, high), "oci": layout(t, about, low, high)} {
 		if !Is(data) {
 			t.Errorf("%s: not seen as an image", form)
 		}
-		code, err := Pack(data, io.Discard)
+		code, err := Pack(context.Background(), data, nil, io.Discard)
 		if err != nil {
 			t.Fatalf("%s: %v", form, err)
 		}
@@ -148,7 +152,7 @@ func TestAnImageBecomesAPackage(t *testing.T) {
 		if len(got) != len(want) {
 			t.Errorf("%s: %d names, want %d: %v", form, len(got), len(want), got)
 		}
-		if again, _ := Pack(data, io.Discard); !bytes.Equal(again, code) {
+		if again, _ := Pack(context.Background(), data, nil, io.Discard); !bytes.Equal(again, code) {
 			t.Errorf("%s: packed again, it is another package", form)
 		}
 	}
@@ -169,11 +173,53 @@ func TestImagesThatCannotRunAreRefused(t *testing.T) {
 		"damaged layer":  {saved(t, about, []byte(strings.Repeat("x", 2000))), "layer"},
 		"link to naught": {saved(t, about, archive(t, entry{name: "a", kind: tar.TypeLink, link: "b"})), "another name"},
 	} {
-		if _, err := Pack(c.data, io.Discard); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := Pack(context.Background(), c.data, nil, io.Discard); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	if Is(archive(t, entry{name: "app", data: string(elf)}, entry{name: "manifest.json", data: "[]"})) || Is(elf) || Is(nil) {
 		t.Error("a package or a program is seen as an image")
+	}
+}
+
+// Names below a linked folder are where the link leads, and what takes a
+// file away does so only to the layers below.
+func TestLinkedFoldersAndWhatIsTakenAway(t *testing.T) {
+	low := archive(t, entry{name: "usr/lib/a", data: "1"}, entry{name: "lib", kind: tar.TypeSymlink, link: "usr/lib"},
+		entry{name: "opt/run", data: string(elf)}, entry{name: "x", data: "old"}, entry{name: "up", kind: tar.TypeSymlink, link: "../../etc"})
+	high := archive(t, entry{name: "lib/b", data: "2"}, entry{name: "x", data: "new"}, entry{name: ".wh.x"}, entry{name: "up/c", data: "3"})
+	code, err := Pack(context.Background(), saved(t, strings.Replace(about, "/srv/app", "/lib/work", 1), low, high), nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := contents(t, code)
+	for name, want := range map[string]string{"usr/lib/a": "1", "usr/lib/b": "2", "x": "new", "etc/c": "3", "usr/lib/work/": "", "lib": "-> usr/lib"} {
+		if have, ok := got[name]; !ok || have != want {
+			t.Errorf("%s is %q, want %q", name, have, want)
+		}
+	}
+}
+
+// A small archive that holds very much is refused, not unpacked.
+func TestAnImageIsBounded(t *testing.T) {
+	var sparse bytes.Buffer
+	w := tar.NewWriter(&sparse)
+	_ = w.WriteHeader(&tar.Header{Name: "big", Typeflag: tar.TypeReg, Size: 1 << 40})
+	if _, err := Pack(context.Background(), saved(t, about, sparse.Bytes()), nil, io.Discard); err == nil || !strings.Contains(err.Error(), "bytes when it is unpacked") {
+		t.Errorf("a file of a terabyte: %v", err)
+	}
+	many := make([]entry, 30_000)
+	for i := range many {
+		many[i] = entry{name: fmt.Sprintf("%d", i)}
+	}
+	again := make([]entry, 5_000)
+	for i := range again {
+		again[i] = entry{name: fmt.Sprintf(".wh.%d", i+1_000_000)}
+	}
+	if _, err := Pack(context.Background(), saved(t, about, archive(t, many...), archive(t, again...)), nil, io.Discard); err == nil || !strings.Contains(err.Error(), "too many files away") {
+		t.Errorf("5000 files taken away from 30000: %v", err)
+	}
+	if !Is(saved(t, about)) || Is(archive(t, entry{name: "manifest.json", data: `{"name":"a web app"}`}, entry{name: "app", data: string(elf)})) {
+		t.Error("an image and a package with a manifest.json are taken for each other")
 	}
 }

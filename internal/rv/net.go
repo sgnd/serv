@@ -404,7 +404,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			ret = failed(eNOTTY)
 		}
 	case 80: // fstat
-		ret = m.stat(a1, "", 0, false)
+		ret = m.stat(a1, "", nil, false)
 		if ret == 0 {
 			mode := uint64(0o140777) // a socket
 			switch s.kind {

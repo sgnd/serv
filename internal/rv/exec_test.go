@@ -186,3 +186,56 @@ func TestAFileHasTwoNumbers(t *testing.T) {
 		t.Errorf("a number that is too high: %d", got)
 	}
 }
+
+// A file with two numbers that is renamed stays the file under its new name.
+func TestAFileWithTwoNumbersIsRenamed(t *testing.T) {
+	s := shelf{}
+	m := fileMachine(s)
+	m.Load(nameAt, []byte("tmp\x00"))
+	m.Load(nameAt+64, []byte("final\x00"))
+	m.Load(scratch, []byte("onetwo"))
+	fd := uint64(sys(m, 56, atHere, nameAt, 0x42))
+	sys(m, 23, fd)
+	sys(m, callPut, fd, scratch, 3)
+	sys(m, 276, atHere, nameAt, atHere, nameAt+64, 0)
+	sys(m, callPut, fd, scratch+3, 3)
+	if got := sys(m, 82, fd); got != 0 || string(s["final"]) != "onetwo" {
+		t.Errorf("fsync %d, the file holds %q", got, s["final"])
+	}
+	if m.OpenSize() != 6 {
+		t.Errorf("it counts for %d bytes", m.OpenSize())
+	}
+}
+
+// still is a shelf nothing can be written to.
+type still struct{ shelf }
+
+func (still) ReadOnly() bool { return true }
+
+func TestFilesThatCannotBeWritten(t *testing.T) {
+	m := fileMachine(still{shelf{"f": []byte("x")}})
+	m.Load(nameAt, []byte("f\x00"))
+	m.Load(nameAt+64, []byte("new\x00"))
+	for i, c := range [][3]uint64{{56, nameAt, 2}, {56, nameAt + 64, 0x42}, {34, nameAt + 64, 0}} {
+		if got := sys(m, c[0], atHere, c[1], c[2]); got != -eROFS {
+			t.Errorf("call %d: %d", i, got)
+		}
+	}
+	if got := sys(m, 56, atHere, nameAt, 0); got < firstFile || m.FilesLost != 0 {
+		t.Errorf("reading: %d", got)
+	}
+}
+
+// The time of a file differs when its content does, and only then.
+func TestTheTimeOfAFileFollowsItsContent(t *testing.T) {
+	m := fileMachine(shelf{"a": []byte("one"), "b": []byte("two"), "c": []byte("one")})
+	at := func(name string) uint64 {
+		m.Load(nameAt, []byte(name+"\x00"))
+		sys(m, 79, atHere, nameAt, scratch, 0)
+		v, _ := m.read(scratch+88, 8)
+		return v
+	}
+	if at("a") == at("b") || at("a") != at("c") || at("a") == 0 {
+		t.Errorf("times %d, %d, %d", at("a"), at("b"), at("c"))
+	}
+}

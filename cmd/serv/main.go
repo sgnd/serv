@@ -33,6 +33,7 @@ import (
 	"github.com/sgnd/serv/internal/evm"
 	"github.com/sgnd/serv/internal/image"
 	"github.com/sgnd/serv/internal/node"
+	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/state"
 	"github.com/sgnd/serv/internal/wasm"
 )
@@ -361,7 +362,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			}
 			if image.Is(code) {
 				size := len(code)
-				if code, err = image.Pack(code, stdout); err != nil {
+				if code, err = image.Pack(ctx, code, sqldb.Engine{}, stdout); err != nil {
 					return fmt.Errorf("%s: %s: %w", name, app.Code, err)
 				}
 				fmt.Fprintf(stdout, "serv: %s: container image of %d bytes made a package of %d\n", name, size, len(code))
@@ -570,7 +571,7 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		return err
 	}
 	if image.Is(code) {
-		if code, err = image.Pack(code, stdout); err != nil {
+		if code, err = image.Pack(ctx, code, sqldb.Engine{}, stdout); err != nil {
 			return fmt.Errorf("%s: %w", fs.Arg(0), err)
 		}
 	}

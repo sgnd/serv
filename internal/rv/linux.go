@@ -89,6 +89,7 @@ func (m *Machine) begin(program []byte, args, env []string) error {
 		found := false
 		if files != nil {
 			code, found = files.Read(strings.TrimPrefix(path.Clean("/"+main.loader), "/"))
+			m.charge(uint64(len(code)))
 		}
 		if !found {
 			return fmt.Errorf("the program is not statically linked and needs its loader %q, which is not among the files of the app", main.loader)
@@ -117,6 +118,8 @@ func (m *Machine) begin(program []byte, args, env []string) error {
 	}
 	at := uint64(stackTop)
 	push := func(s string) uint64 {
+		m.Cycles += textSteps
+		m.charge(uint64(len(s)))
 		at -= uint64(len(s) + 1)
 		m.Load(at, append([]byte(s), 0))
 		return at
@@ -525,7 +528,7 @@ func (m *Machine) syscall() bool {
 	case 80: // fstat of a standard file: a device
 		ret = fail(eBADF)
 		if a0 <= 2 {
-			ret = m.stat(a1, "", 0, false)
+			ret = m.stat(a1, "", nil, false)
 			m.write(a1+16, 4, 0o020666)
 		}
 	case 29: // ioctl: there is no terminal

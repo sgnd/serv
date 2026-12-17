@@ -32,8 +32,9 @@ func (r *Runner) Start(hash [32]byte, code []byte, store state.Store) {
 }
 
 // start runs the program, without a request, until it listens and has
-// nothing more to do: then it is a server and is kept. A program that ends,
-// fails, writes a file or takes too long is started for every request.
+// nothing more to do: then it is a server and is kept. It can read files and
+// not write any. A program that ends, fails or takes too long is started for
+// every request.
 func (r *Runner) start(hash [32]byte, code []byte, store state.Store) {
 	r.hash, r.started, r.server, r.sum = hash, true, nil, nil
 	r.pack, r.broken = nil, errors.New("the code could not be read") // stays so when reading it panics

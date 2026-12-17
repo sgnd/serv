@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/node"
@@ -411,5 +412,18 @@ func TestAPackageSaysHowItIsStarted(t *testing.T) {
 	}
 	if _, err := Pack(elf, map[string][]byte{StartName: []byte("arg srv/run\nfolder /\n"), "srv/run": elf}); err != nil {
 		t.Errorf("a program by its way: %v", err)
+	}
+}
+
+// Looking for the program of a package is bounded as its links are.
+func TestLookingForTheProgramIsBounded(t *testing.T) {
+	p := &pack{files: map[string][]byte{}, links: map[string]string{"s": "s/" + strings.Repeat("a/", 90)}, folders: map[string][]string{"": nil}}
+	p.files[StartName] = Start{Args: []string{"none"}, Env: []string{"PATH=" + strings.Repeat("s:", 30000)}}.Bytes()
+	begin := time.Now()
+	if err := p.start(0); err == nil {
+		t.Error("a program that is not there was found")
+	}
+	if took := time.Since(begin); took > 5*time.Second {
+		t.Errorf("it took %v", took)
 	}
 }

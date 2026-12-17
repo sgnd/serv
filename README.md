@@ -188,7 +188,7 @@ A request may take 250 million steps (about five to ten
 seconds; what system calls do counts too). A program that fails or runs longer changes nothing.
 
 A program that listens on a port instead is a server: serv starts it once
-and it stays running, with what it keeps in memory
+(it can read files and SQL then, and write neither) and it stays running, with what it keeps in memory
 (`examples/counter-server`, plain `http.ListenAndServe`). Every request is
 one connection to it.
 
@@ -225,7 +225,7 @@ build` or `docker save` writes, puts its layers together and makes a
 package of it, with its command, its environment and its folder. The
 server in it listens on the port in `PORT`. What is in an image goes to
 the chain, where anyone reads it. An app in Python is started once on your
-computer first, about half a minute, to bring the modules Python compiles:
+computer first, at every `serv up`, about half a minute, to bring the modules Python compiles:
 compiling them at every start takes longer than a start may.
 
 A program can start another in its place (`exec` in a shell script, or

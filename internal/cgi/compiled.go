@@ -1,10 +1,14 @@
 package cgi
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"path"
 	"strings"
 
 	"github.com/sgnd/serv/internal/rv"
+	"github.com/sgnd/serv/internal/state"
 )
 
 // compileLimit is the most steps Compiled takes: a few minutes.
@@ -31,29 +35,62 @@ func HoldsPython(code []byte) bool {
 	return false
 }
 
+// sqlScratch is a scratch with an empty database.
+type sqlScratch struct {
+	scratch
+	engine state.SQLEngine
+}
+
+func (s sqlScratch) SQLSize() int { return 0 }
+func (s sqlScratch) SQLExec(string, []byte) ([]byte, error) {
+	return nil, errors.New("a program that starts cannot write")
+}
+func (s sqlScratch) SQLQuery(sql string, args []byte) ([]byte, error) {
+	return s.engine.Query(nil, 0, sql, args)
+}
+
 // Compiled starts the program of a package once, here and not on the chain,
 // and returns the modules Python compiled for itself while it started. An
 // image of Python brings none, and compiling them takes many more steps
-// than a start on the nodes may: an app brings them along instead. It also
-// returns how many steps the start took.
-func Compiled(code []byte) (map[string][]byte, uint64, error) {
+// than a start on the nodes may: an app brings them along instead. The
+// start is like that on a node of an app without data: its database, of
+// this engine, is empty. end tells how the start went.
+func Compiled(ctx context.Context, code []byte, engine state.SQLEngine) (modules map[string][]byte, end string, err error) {
 	p, err := unpack(code)
 	if err != nil {
-		return nil, 0, err
+		return nil, "", err
 	}
 	kept := scratch{}
 	m, err := p.load(&tree{store: kept, pack: p})
 	if err != nil {
-		return nil, 0, err
+		return nil, "", err
 	}
-	m.RunUntil(compileLimit) // it may also end or fail: what it compiled until then is good
-	out := map[string][]byte{}
-	for key, data := range kept {
+	m.Room = DefaultPages
+	m.Service = services(sqlScratch{kept, engine}, true)
+	for m.Halt == rv.Running && m.Cycles < compileLimit {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		m.RunUntil(m.Cycles + 50_000_000)
+	}
+	steps := fmt.Sprintf("%d million steps", m.Cycles/1e6)
+	switch m.Halt {
+	case rv.Waiting:
+		end = "it listens after " + steps
+	case rv.Exited:
+		end = fmt.Sprintf("it ended with code %d after %s: %s", m.Exit, steps, tail(m.LinuxErrors()))
+	case rv.Running:
+		end = "it did not finish in " + steps
+	default:
+		end = fmt.Sprintf("it stopped with fault %d after %s: %s", m.Halt, steps, tail(m.LinuxErrors()))
+	}
+	modules = map[string][]byte{}
+	for key, data := range kept { // also when it failed: what it compiled until then is good
 		if path.Ext(key) == ".pyc" {
-			out[strings.TrimPrefix(key, filePrefix)] = data
+			modules[strings.TrimPrefix(key, filePrefix)] = data
 		}
 	}
-	return out, m.Cycles, nil
+	return modules, end, nil
 }
 
 // load is the program of the package, ready to start without a request.

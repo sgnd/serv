@@ -3,6 +3,7 @@ package rv
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"hash/crc32"
 	"hash/fnv"
 	"path"
 	"slices"
@@ -35,6 +36,14 @@ type Worker interface{ Work() uint64 }
 
 // Follower is a Files with links: Follow is the name of what name stands for.
 type Follower interface{ Follow(name string) string }
+
+// ReadOnly is a Files that can tell that nothing can be written now.
+type ReadOnly interface{ ReadOnly() bool }
+
+func (m *Machine) readOnly() bool {
+	f, ok := m.Files.(ReadOnly)
+	return ok && f.ReadOnly()
+}
 
 // openFile is a file a program has open. The program works on its own copy;
 // what it wrote goes to Files when it closes the file or exits.
@@ -85,8 +94,8 @@ func (m *Machine) sum(f *openFile) [32]byte {
 // memory: files it has open to write to, and what is in its sockets.
 func (m *Machine) OpenSize() uint64 {
 	var n uint64
-	for _, f := range m.files {
-		if f != nil && f.write {
+	for i, f := range m.files {
+		if f != nil && f.write && slices.Index(m.files, f) == i { // once, if it has two numbers
 			n += uint64(len(f.data))
 		}
 	}
@@ -269,7 +278,13 @@ func (m *Machine) flushAll() {
 
 // stat writes what Linux tells about a file: an ordinary file of a size, or
 // a folder.
-func (m *Machine) stat(addr uint64, name string, size uint64, folder bool) uint64 {
+//
+// Its time is made of its content, as a number of seconds: no time is kept,
+// and a program that remembers the time of a file to see whether it changed,
+// as Python does, must see that it did.
+func (m *Machine) stat(addr uint64, name string, data []byte, folder bool) uint64 {
+	size := uint64(len(data))
+	m.charge(size)
 	if !inMemory(addr, 128) {
 		return failed(eINVAL)
 	}
@@ -287,6 +302,11 @@ func (m *Machine) stat(addr uint64, name string, size uint64, folder bool) uint6
 	m.write(addr+20, 4, 1) // links
 	m.write(addr+48, 8, size)
 	m.write(addr+56, 4, PageSize)
+	if !folder {
+		for _, at := range []uint64{72, 88, 104} { // used, changed, its entry changed
+			m.write(addr+at, 8, uint64(crc32.ChecksumIEEE(data)))
+		}
+	}
 	m.write(addr+64, 8, (size+511)/512)
 	return 0
 }
@@ -336,6 +356,8 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eNOTDIR), true
 		case exists && a2&create != 0 && a2&exclusive != 0:
 			return failed(eEXIST), true
+		case a2&accessMask != 0 && m.readOnly():
+			return failed(eROFS), true
 		case len(data) > MaxIO && a2&accessMask != 0:
 			return failed(eFBIG), true
 		}
@@ -449,7 +471,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if f == nil {
 			return 0, false
 		}
-		return m.stat(a1, f.name, uint64(len(f.data)), f.folder), true
+		return m.stat(a1, f.name, f.data, f.folder), true
 	case 61: // getdents64(folder, buffer, length): entries of 19 bytes and a name, each a multiple of 8 long
 		f := m.file(a0)
 		switch {
@@ -503,7 +525,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case wrong != 0:
 			return failed(wrong), true
 		case name == "":
-			return m.stat(a2, name, 0, true), true
+			return m.stat(a2, name, nil, true), true
 		case m.Files == nil:
 			return failed(eNOENT), true
 		}
@@ -511,11 +533,11 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		m.charge(uint64(len(data)))
 		if !exists {
 			if _, ok := m.list(name); ok {
-				return m.stat(a2, name, 0, true), true
+				return m.stat(a2, name, nil, true), true
 			}
 			return failed(eNOENT), true
 		}
-		return m.stat(a2, name, uint64(len(data)), false), true
+		return m.stat(a2, name, data, false), true
 	case 49: // chdir(name)
 		name, wrong := m.fileName(atFolder, a0)
 		if wrong != 0 {
@@ -583,6 +605,8 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eEXIST), true
 		case m.belowFile(name):
 			return failed(eNOTDIR), true
+		case m.readOnly():
+			return failed(eROFS), true
 		}
 		return 0, true
 	case 38, 276: // renameat, renameat2(folder, path, folder, new path, flags): of a file
@@ -627,12 +651,13 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			m.FilesLost++
 			return failed(eIO), true
 		}
-		for _, f := range m.files { // what is open goes with it, and what was there is gone
-			switch {
-			case f == nil:
-			case f.name == to:
+		for _, f := range m.files { // what was there is gone
+			if f != nil && f.name == to {
 				f.gone = true
-			case f.name == from:
+			}
+		}
+		for _, f := range m.files { // what is open goes with it; a file can have two numbers
+			if f != nil && f.name == from {
 				f.name = to
 			}
 		}

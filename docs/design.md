@@ -161,6 +161,10 @@ have one form of an app to agree on. When a program starts another in its
 place, the machine is filled anew and keeps what was read and written; the
 other files and connections of the first program are closed.
 
+No time is kept with a file. The time a program is told is made of the
+content, so that a program that looks whether a file changed, as Python
+does for its compiled modules, sees that it did.
+
 Known limits of files: a program works on its own copy of a file, so two
 open copies of one file do not see each other and the last one closed
 wins; a folder is there only while a file is in it; a file a program
