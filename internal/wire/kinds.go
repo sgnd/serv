@@ -8,77 +8,126 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/sgnd/serv/internal/sqldb"
 )
 
 // SQLite lets a column hold anything and tells of a value only whether it is
 // a number or a text. What a Postgres client is told a column holds follows
 // from the kind it was declared with.
 
-// declared is the kind of Postgres for that of a column, in capitals as
-// SQLite has it; 0 when the values themselves tell.
+// pgKind is a kind of Postgres.
+type pgKind struct {
+	keep   string // what sqldb.Keep calls it
+	oid    uint32 // what a client is told
+	column string // what a column of it is declared as, when SQLite would change such values else
+}
+
+// pgKinds are the kinds there are, by each of their names.
+var pgKinds = func() map[string]pgKind {
+	kinds := map[string]pgKind{}
+	for names, kind := range map[string]pgKind{
+		"BOOL BOOLEAN":             {"bool", oidBool, ""},
+		"SMALLINT INT2":            {"int2", oidInt2, ""},
+		"INT INTEGER INT4":         {"int4", oidInt4, ""},
+		"BIGINT INT8 OID":          {"int8", oidInt8, ""},
+		"REAL FLOAT4":              {"float8", oidFloat8, ""},
+		"FLOAT FLOAT8 DOUBLE":      {"float8", oidFloat8, ""},
+		"NUMERIC DECIMAL":          {"numeric", oidNumeric, "NUMERIC REAL"},
+		"DATE":                     {"date", oidDate, "DATE TEXT"},
+		"TIMESTAMP DATETIME":       {"timestamp", oidTimestamp, "TIMESTAMP TEXT"},
+		"TIMESTAMPTZ":              {"timestamptz", oidTimestamptz, "TIMESTAMPTZ TEXT"},
+		"BYTEA":                    {"bytea", oidBytes, "BYTEA TEXT"},
+		"UUID":                     {"uuid", oidUUID, "UUID TEXT"},
+		"JSON":                     {"json", oidJSON, "JSON TEXT"},
+		"JSONB":                    {"json", oidJSONB, "JSONB TEXT"},
+		"TEXT VARCHAR CHAR BPCHAR": {"text", oidText, ""},
+		"CHARACTER NAME CITEXT":    {"text", oidText, "TEXT"},
+	} {
+		for _, name := range strings.Fields(names) {
+			kinds[name] = kind
+		}
+	}
+	return kinds
+}()
+
+// column is what a column was declared as.
+type column struct {
+	pgKind
+	size, scale int // how many signs or digits; -1: not said
+}
+
+// declaredAs reads what SQLite has as the kind of a column, in capitals.
+func declaredAs(kind string) column {
+	name, sizes, sized := strings.Cut(kind, "(")
+	words := strings.Fields(name)
+	if n := len(words); n > 1 && (words[n-1] == "TEXT" || words[n-1] == "REAL" || words[n-1] == "PRECISION" || words[n-1] == "VARYING") {
+		words = words[:n-1]
+	}
+	c := column{pgKind: pgKinds[strings.Join(words, " ")], size: -1}
+	if len(words) == 1 && words[0] == "INTEGER" {
+		c.keep = "int8" // it may have been a BIGSERIAL, see counts
+	}
+	if sized && (c.keep == "text" || c.keep == "numeric") {
+		size, scale, _ := strings.Cut(strings.TrimSuffix(strings.TrimSpace(sizes), ")"), ",")
+		if n, err := strconv.ParseInt(strings.TrimSpace(size), 10, 32); err == nil && n >= 0 {
+			c.size = int(n)
+		}
+		if n, err := strconv.ParseInt(strings.TrimSpace(scale), 10, 32); err == nil {
+			c.scale = int(n)
+		}
+	}
+	return c
+}
+
+// declared is the kind a client is told for such a column; 0 when the values
+// themselves tell.
 func declared(kind string) uint32 {
-	name, _, _ := strings.Cut(kind, "(")
-	switch strings.Join(strings.Fields(name), " ") {
-	case "BOOL", "BOOLEAN":
-		return oidBool
-	case "SMALLINT", "INT2":
-		return oidInt2
-	case "INT", "INTEGER", "INT4":
-		return oidInt4
-	case "BIGINT", "INT8":
-		return oidInt8
-	case "REAL", "FLOAT", "FLOAT4", "FLOAT8", "DOUBLE", "DOUBLE PRECISION":
-		return oidFloat8
-	case "NUMERIC", "DECIMAL":
-		return oidNumeric
-	case "DATE":
-		return oidDate
-	case "TIMESTAMP", "DATETIME":
-		return oidTimestamp
-	case "TIMESTAMPTZ":
-		return oidTimestamptz
-	case "BYTEA":
-		return oidBytes
-	case "UUID":
-		return oidUUID
-	case "JSON":
-		return oidJSON
-	case "JSONB":
-		return oidJSONB
+	if oid := declaredAs(kind).oid; oid != oidText {
+		return oid
 	}
 	return 0
 }
 
-// pgTimes are the ways a time is written that are understood, in this order.
-var pgTimes = []string{
-	"2006-01-02 15:04:05Z07:00", "2006-01-02 15:04:05Z07", "2006-01-02 15:04:05",
-	"2006-01-02 15:04Z07:00", "2006-01-02 15:04", "2006-01-02",
-}
-
-// pgTime reads a time or a date. ok is false when the text is none.
-func pgTime(text string) (at time.Time, ok bool) {
-	text = strings.TrimSpace(text)
-	if len(text) > 10 && (text[10] == 'T' || text[10] == 't') {
-		text = text[:10] + " " + text[11:]
-	}
-	for _, layout := range pgTimes {
-		if at, err := time.Parse(layout, text); err == nil && at.Year() > 0 {
-			return at, true
+// keeps is a value as the column keeps it: what is compared with the column,
+// or put in it, is then written in the one way that all of it is.
+func (c column) keeps(v any) (any, error) {
+	given := v
+	switch w := v.(type) {
+	case nil:
+		return nil, nil
+	case json.Number:
+		if n, err := strconv.ParseInt(w.String(), 10, 64); err == nil {
+			v = n
+		} else if v, err = w.Float64(); err != nil {
+			return nil, pgErr("22003", "a number out of range: %s", w)
 		}
 	}
-	return time.Time{}, false
-}
-
-// pgWritten is a time as Postgres writes one of this kind. One without a
-// zone is the time on the clock of whoever wrote it.
-func pgWritten(at time.Time, kind uint32) string {
-	switch kind {
-	case oidDate:
-		return at.Format(time.DateOnly)
-	case oidTimestamp:
-		return at.Format("2006-01-02 15:04:05.999999")
+	if _, isText := v.(string); c.keep == "" || c.keep == "text" && !isText {
+		return given, nil
 	}
-	return at.UTC().Format("2006-01-02 15:04:05.999999+00")
+	if c.keep == "text" {
+		if c.size >= 0 && utf8.RuneCountInString(strings.TrimRight(v.(string), " ")) > c.size {
+			return nil, pgErr("22001", "value too long for type character varying(%d)", c.size)
+		}
+		return given, nil
+	}
+	kept, err := sqldb.Keep(c.keep, v, c.size, c.scale)
+	if err != nil {
+		return nil, pgErr("22P02", "%v", err)
+	}
+	switch w := kept.(type) {
+	case int64:
+		return json.Number(strconv.FormatInt(w, 10)), nil
+	case float64:
+		number := strconv.FormatFloat(w, 'g', -1, 64)
+		if !strings.ContainsAny(number, ".e") {
+			number += ".0"
+		}
+		return json.Number(number), nil
+	}
+	return kept, nil
 }
 
 // pgValue is a value as one of this kind: its text, and its binary form when
@@ -109,23 +158,24 @@ func pgValue(v any, kind uint32) (text string, bin []byte, ok bool) {
 		return text, binary.BigEndian.AppendUint64(nil, uint64(n))[8-bits/8:], true
 	case oidFloat8:
 		f, err := strconv.ParseFloat(text, 64)
+		if digits, is := strings.CutSuffix(text, ".0"); is {
+			text = digits // as Postgres writes it
+		}
 		return text, binary.BigEndian.AppendUint64(nil, math.Float64bits(f)), err == nil
 	case oidNumeric:
+		text = strings.TrimSuffix(text, ".0")
 		bin, ok = pgNumeric(text)
 		return text, bin, ok
 	case oidDate, oidTimestamp, oidTimestamptz:
-		at, ok := pgTime(text)
-		if isNumber || !ok {
+		kept, err := sqldb.Keep(map[uint32]string{oidDate: "date", oidTimestamp: "timestamp", oidTimestamptz: "timestamptz"}[kind], text, -1, 0)
+		if isNumber || err != nil {
 			return "", nil, false
 		}
-		text = pgWritten(at, kind)
-		if kind == oidTimestamp { // the same numbers on the clock, without a zone
-			at, _ = pgTime(text)
-		}
+		text = kept.(string)
+		at, _ := sqldb.ParseTime(text)
 		since := at.Unix() - time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
 		if kind == oidDate {
-			day, _ := pgTime(text)
-			return text, binary.BigEndian.AppendUint32(nil, uint32(int32(day.Unix()/86400-10957))), true
+			return text, binary.BigEndian.AppendUint32(nil, uint32(int32(since/86400))), true // it is a whole number of days
 		}
 		return text, binary.BigEndian.AppendUint64(nil, uint64(since*1e6+int64(at.Nanosecond()/1000))), true
 	case oidBytes: // kept as the text Postgres writes
@@ -234,165 +284,25 @@ func are(rows [][]any, i int, kind uint32) bool {
 	return true
 }
 
-// wanted finds which column each parameter of a statement is for: by its
-// place in INSERT, and where a column is compared with it or set to it. It
-// looks at one table, the first. A count after LIMIT or OFFSET has no name.
-func wanted(sql string) (table string, columns map[int]string) {
-	var all []piece
-	for _, p := range pieces(sql) {
-		if p.kind != ' ' {
-			all = append(all, p)
-		}
+// fits is fit for a statement, when the database can be asked.
+func (p *Postgres) fits(st *pgStatement) (string, map[int]column, error) {
+	if noRows(st.sql) || p.failed || p.s.Unpaid() != "" {
+		return st.sql, nil, nil // why it is not run is told when it is
 	}
-	at := func(i int) piece {
-		if i >= 0 && i < len(all) {
-			return all[i]
-		}
-		return piece{}
-	}
-	name := func(p piece) string {
-		if p.kind == 'w' || p.kind == 'q' {
-			return columnName(p.text)
-		}
-		return ""
-	}
-	parameter := func(i int) int {
-		if p := at(i); p.kind == 'n' && p.text[0] == '?' {
-			n, _ := strconv.Atoi(p.text[1:])
-			return n
-		}
-		return 0
-	}
-	columns = map[int]string{}
-	alias, i := "", 0
-	for ; i < len(all) && table == ""; i++ {
-		if w := all[i].upper; w == "INTO" || w == "FROM" || w == "UPDATE" {
-			table = name(at(i + 1))
-		}
-	}
-	if next := at(i + 1); next.upper == "AS" {
-		alias = name(at(i + 2))
-	} else {
-		alias = name(next)
-	}
-	if i++; table != "" && at(i).text == "(" { // the columns of INSERT
-		var list []string
-		for i++; i < len(all) && all[i].text != ")"; i++ {
-			if n := name(all[i]); n != "" {
-				list = append(list, n)
-			}
-		}
-		for deep, place := 0, 0; i < len(all) && at(i).upper != "RETURNING" && at(i).upper != "ON" && at(i).upper != "SELECT"; i++ {
-			switch all[i].text {
-			case "(":
-				if deep++; deep == 1 {
-					place = 0
-				}
-			case ")":
-				deep = max(deep-1, 0)
-			case ",":
-				if deep == 1 {
-					place++
-				}
-			default:
-				if n := parameter(i); n > 0 && deep == 1 && place < len(list) && (at(i-1).text == "(" || at(i-1).text == ",") && (at(i+1).text == ")" || at(i+1).text == ",") {
-					columns[n] = list[place]
-				}
-			}
-		}
-	}
-	inList := "" // of which column it is the list
-	for i := range all {
-		if inList != "" && all[i].text == ")" {
-			inList = ""
-		}
-		n := parameter(i)
-		if n == 0 {
-			if all[i].text == "(" && at(i-1).upper == "IN" {
-				if inList = name(at(i - 2)); at(i-2).upper == "NOT" {
-					inList = name(at(i - 3))
-				}
-			}
-			continue
-		}
-		j := i - 1
-		for k := at(j).text; k == "=" || k == "<" || k == ">" || k == "!"; k = at(j).text {
-			j--
-		}
-		of := name(at(j))
-		switch {
-		case inList != "":
-			columns[n] = inList
-		case j == i-1 || of == "":
-			if u := at(i - 1).upper; u == "LIMIT" || u == "OFFSET" {
-				columns[n] = ""
-			}
-		case at(j-1).text != ".", name(at(j-2)) == table, name(at(j-2)) == alias:
-			columns[n] = of
-		}
-	}
-	return table, columns
+	return p.fit(st.sql)
 }
 
-// guess fills in the kinds of parameters the client did not name, from the
-// columns they are for: a client then sends, and the database keeps, what the
-// column should hold.
-func (p *Postgres) guess(st *pgStatement) {
-	if st.guessed || st.params == 0 {
-		return
-	}
-	st.guessed, st.kept = true, make([]uint32, st.params)
-	table, columns := wanted(st.sql)
-	kinds := map[string]uint32{}
-	if table != "" && len(columns) > 0 {
-		answer, err := p.query("SELECT lower(name), upper(type) FROM pragma_table_info('"+strings.ReplaceAll(table, "'", "''")+"')", nil)
-		if err != nil {
-			return // of no use: it stays as the client says it
-		}
-		res, err := pgRows(answer)
-		if err != nil {
-			return
-		}
-		for _, row := range res.rows {
-			name, _ := row[0].(string)
-			kind, _ := row[1].(string)
-			kinds[name] = declared(kind)
-		}
-	}
-	for n, column := range columns {
-		if n > st.params {
-			continue
-		}
-		kind := kinds[column]
-		if column == "" {
-			kind = oidInt8
-		}
-		st.kept[n-1] = kind
-	}
-}
-
-// kindOf is the kind of parameter i: what the client says, or the guess.
-func (st *pgStatement) kindOf(i int) uint32 {
+// kindOf is the kind parameter i is sent as: what the client says, what it
+// was told, or that of the column it is for.
+func (st *pgStatement) kindOf(i int, columns map[int]column) uint32 {
 	if i < len(st.types) && st.types[i] != 0 {
 		return st.types[i]
 	}
 	if i < len(st.kept) {
 		return st.kept[i]
 	}
+	if oid := columns[i+1].oid; oid != oidText {
+		return oid
+	}
 	return 0
-}
-
-// keeps is an argument as the column it is for keeps it: times of one
-// column are all written in one way, so that they can be compared.
-func (st *pgStatement) keeps(i int, arg any) any {
-	text, ok := arg.(string)
-	if !ok || i >= len(st.kept) {
-		return arg
-	}
-	if kind := st.kept[i]; kind == oidDate || kind == oidTimestamp || kind == oidTimestamptz {
-		if at, ok := pgTime(text); ok {
-			return pgWritten(at, kind)
-		}
-	}
-	return arg
 }

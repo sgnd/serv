@@ -9,7 +9,8 @@ import (
 
 // OpWork is what sqlite3_limit and sqlite3_db_status64 of this copy take
 // beside their own. As a limit it sets the work that may be done from then
-// on, in units of 1000; as a status it tells how much is left, in units of 1.
+// on, in units of 1000; -1 is no limit, and below that it counts -1-n units
+// of work that a function in Go did. As a status it tells how much is left, in units of 1.
 const OpWork = 1000
 
 // ErrSpent is what a call panics with when the work that was allowed is
@@ -53,8 +54,12 @@ func (m *Module) over() {
 	panic(ErrSpent)
 }
 
-// allow sets the limit; a negative one takes it away.
+// allow sets the limit, see OpWork.
 func (m *Module) allow(thousands int32) int32 {
+	if thousands < -1 {
+		m.left = max(m.left+int64(thousands)+1, 0) // the next turn of a loop ends it
+		return 0
+	}
 	if m.limit = thousands >= 0; m.limit {
 		m.left = int64(thousands) * 1000
 	} else {

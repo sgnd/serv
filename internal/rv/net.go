@@ -220,11 +220,12 @@ func (m *Machine) rest(alarm bool, at uint64) bool {
 	case listening && open == nil && m.arriving == nil && !(alarm && m.settling(socks)):
 		m.Halt, m.settle = Waiting, 0
 		return true
-	case open != nil && !open.noMore && !(alarm && at < m.patience):
+	case open != nil && !open.noMore && (!alarm || at >= m.patience || open.shut):
 		// The program sleeps with a connection open: it waits for more of
 		// a request that has no more. It is told so, as a client does that
 		// has sent everything. Not at once when it will wake up by itself:
-		// to some servers a client that ends has gone away.
+		// to some servers a client that ends has gone away. At once when it
+		// has said that its answer is whole.
 		open.noMore = true
 		m.happened(open)
 		return true
@@ -406,7 +407,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 				m.happened(s)
 			}
 		}
-		if (a1 == 1 || a1 == 2) && s.kind == sockPair {
+		if (a1 == 1 || a1 == 2) && (s.kind == sockPair || s.kind == sockConnection) {
 			s.shut = true
 			if s.other != nil {
 				s.other.noMore = true
@@ -465,6 +466,8 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			ret = failed(eNOTCONN)
 		case !inMemory(a1, a2):
 			ret = failed(eINVAL)
+		case s.shut:
+			ret = failed(ePIPE)
 		case s.kind == sockDialed && (m.Service == nil || s.noMore):
 			ret = failed(ePIPE) // whoever listened is gone, or ended the connection
 		case uint64(len(s.out))+a2 > MaxIO: // an answer has a size

@@ -1,7 +1,9 @@
 package wire
 
 import (
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // The SQL service is SQLite. Most of what people write for Postgres means
@@ -90,9 +92,31 @@ type dialect struct {
 	ends  []int // for each bracket that opens: where it closes; 0: nowhere
 	head  string
 	// Of CREATE TABLE: the columns SERIAL, and the ones that are a key.
-	serial map[string]bool
-	key    map[string]bool
-	column int // where the definition of the column began, in words
+	serial  map[string]bool
+	key     map[string]bool
+	column  int      // where the definition of the column began, in words
+	kindIs  string   // of that column, as sqldb.Keep calls it
+	cases   []int    // the CASE that are open, in words
+	item    int      // where what a SELECT answers with began, in words; 0: not in there
+	outside []around // what goes around a DEFAULT, when its casts are written
+	named   string   // what that is called in Postgres, when a cast made it
+}
+
+// around is text to put before a piece and behind another.
+type around struct {
+	first, last   *piece
+	before, after string
+}
+
+// written puts the pieces together.
+func written(all []piece) string {
+	var out strings.Builder
+	for _, p := range all {
+		out.WriteString(p.front)
+		out.WriteString(p.text)
+		out.WriteString(p.after)
+	}
+	return out.String()
 }
 
 // get is the n-th piece from here that is no space.
@@ -149,6 +173,9 @@ func translate(sql string) (string, error) {
 	if first == "TRUNCATE" {
 		d.truncate()
 	}
+	if first == "SELECT" {
+		d.item = 1
+	}
 	for d.at = 0; d.at < len(d.words); d.at++ {
 		p := d.get(0)
 		d.start[d.at] = d.at
@@ -166,13 +193,20 @@ func translate(sql string) (string, error) {
 			}
 		case ',':
 			if len(d.open) == 1 {
-				d.column = d.at + 1
+				d.column, d.kindIs = d.at+1, ""
+			} else if len(d.open) == 0 && d.item > 0 {
+				d.called()
+				d.item = d.at + 1
 			}
 		case ')':
 			if n := len(d.open); n > 0 {
 				from := d.open[n-1]
 				d.open = d.open[:n-1]
-				if before := d.before(from); from > 0 && (before.kind == 'q' || before.kind == 'w' && !noFunction[before.upper]) {
+				if before := d.before(from); from > 1 && (before.upper == "FILTER" || before.upper == "OVER") {
+					from = d.start[from-2] // count(*) FILTER (..)
+				} else if from > 0 && before.upper == "EXISTS" {
+					from--
+				} else if from > 0 && (before.kind == 'q' || before.kind == 'w' && !noFunction[before.upper]) {
 					from = d.start[from-1]
 				}
 				d.start[d.at] = from
@@ -191,13 +225,12 @@ func translate(sql string) (string, error) {
 			return "", pgErr("0A000", "serv counts by itself only for a column that is the primary key alone; %s is not", name)
 		}
 	}
-	var out strings.Builder
-	for _, p := range d.all {
-		out.WriteString(p.front)
-		out.WriteString(p.text)
-		out.WriteString(p.after)
+	d.called()
+	for _, a := range d.outside {
+		a.first.front = a.before + a.first.front
+		a.last.after += a.after
 	}
-	return out.String(), nil
+	return written(d.all), nil
 }
 
 // closes is the piece that closes the bracket which is the n-th from here;
@@ -222,19 +255,76 @@ func (d *dialect) word(p *piece) error {
 	if d.get(-1).text == "." {
 		return nil // a column, whatever it is called
 	}
+	if p.text == `"information_schema"` && d.get(1).text == "." {
+		name = "INFORMATION_SCHEMA"
+	}
+	if b := d.get(-1); p.kind == 'q' && p.text[0] == '[' && (b.kind == 'q' || b.kind == 'n' || b.kind == ')' || b.upper == "ARRAY" || b.kind == 'w' && !noFunction[b.upper]) {
+		return pgErr("0A000", "serv has no arrays")
+	}
 	if (name == "PUBLIC" || p.text == `"public"`) && d.get(1).text == "." {
 		d.drop(2)
 		return nil
 	}
-	if p.kind == 'q' {
+	if len(d.open) == 1 && d.at == d.column+1 && d.head == "CREATE TABLE" || d.head == "ALTER TABLE" && d.adds() {
+		return d.declares()
+	}
+	if p.kind == 'q' && name == "" {
 		return nil
 	}
 	called := d.get(1).text == "("
 	none := called && d.get(2).text == ")"
 	table := d.head == "CREATE TABLE" || d.head == "ALTER TABLE"
 	switch name {
+	case "FROM", "WHERE", "GROUP", "ORDER", "LIMIT", "UNION", "EXCEPT", "INTERSECT", "HAVING", "WINDOW", "FOR":
+		if len(d.open) == 0 && d.item > 0 && !(name == "FROM" && d.get(-1).upper == "DISTINCT") {
+			d.called()
+			d.item = 0
+		}
+		if name == "FOR" {
+			d.locks()
+		}
+	case "DISTINCT", "ALL":
+		if d.item > 0 && d.at == d.item {
+			d.item++
+		}
+	case "CASE":
+		d.cases = append(d.cases, d.at)
+	case "END":
+		if n := len(d.cases); n > 0 {
+			d.start[d.at], d.cases = d.cases[n-1], d.cases[:n-1]
+		}
+	case "LIKE":
+		if !table {
+			p.text = "MATCH" // see sqldb/postgres.go
+		}
 	case "ILIKE":
-		p.text = "LIKE"
+		p.text = "REGEXP"
+	case "INTERVAL":
+		if d.get(1).kind == 's' || d.get(1).kind == 'n' && d.get(1).text[0] == '?' {
+			d.at++
+			d.drop(0)
+			d.get(-1).text = ""
+			return d.interval(d.at - 1)
+		}
+	case "EXTRACT":
+		if called && d.get(3).upper == "FROM" {
+			if what := d.get(2); what.kind == 'w' {
+				p.text, what.text, d.get(3).text = "pg_part", "'"+what.text+"'", ","
+				d.at += 3
+				d.open = append(d.open, d.at-2)
+			}
+		}
+	case "DATE_TRUNC", "DATE_PART":
+		if called {
+			p.text = "pg_" + strings.ToLower(name[5:])
+		}
+	case "DATE", "TIMESTAMPTZ", "TIMESTAMP": // date '2025-01-02'
+		if s := d.get(1); s.kind == 's' {
+			p.text = ""
+			s.text = "pg_cast('" + pgKinds[name].keep + "', " + s.text + ")"
+			d.at++
+			d.start[d.at] = d.at - 1
+		}
 	case "NOW", "TRANSACTION_TIMESTAMP", "STATEMENT_TIMESTAMP", "CLOCK_TIMESTAMP":
 		if none {
 			p.text = "pg_now"
@@ -245,6 +335,7 @@ func (d *dialect) word(p *piece) error {
 			d.at++
 			d.drop(3)
 			d.at += 2
+			d.start[d.at] = d.at - 3
 		}
 	case "CURRENT_DATE":
 		p.text = "pg_today()"
@@ -269,18 +360,29 @@ func (d *dialect) word(p *piece) error {
 		if s := &d.all[min(d.words[d.at]+1, len(d.all)-1)]; s.kind == 's' {
 			p.text, s.text = "", unescape(s.text)
 		}
-	case "FOR":
-		d.locks()
+	case "CAST":
+		if called {
+			p.text = "pg_cast" // its first argument is told at AS
+		}
 	case "AS":
-		if n := len(d.open); n > 0 && d.before(d.open[n-1]).upper == "CAST" {
+		if n := len(d.open); n > 0 && d.before(d.open[n-1]).text == "pg_cast" {
+			p.text = ""
+			open, value := d.open[n-1], d.at
 			d.at++
 			kind, size, err := d.kind()
 			if err != nil {
 				return err
 			}
-			first := d.get(0)
+			if n == 1 && open-1 == d.item && d.start[value-1] == open+1 {
+				d.named = d.calls(open+1, value, kind.name)
+			}
 			d.drop(size)
-			first.text = kind
+			bracket := &d.all[d.words[d.open[n-1]]]
+			bracket.after = "'" + kind.keep + "', " + bracket.after
+			d.get(0).text = strings.TrimPrefix(kind.sizes(), ",")
+			if d.get(0).text != "" {
+				d.get(0).text = "," + d.get(0).text
+			}
 			d.at += size - 1
 		}
 	case "INFORMATION_SCHEMA":
@@ -310,30 +412,15 @@ func (d *dialect) word(p *piece) error {
 			if d.is("PRIMARY", "KEY", "(") && d.get(4).text == ")" {
 				d.key[columnName(d.get(3).text)] = true
 			} else if d.get(2).text != "(" && d.column < len(d.words) {
-				d.key[columnName(d.all[d.words[d.column]].text)] = true
+				name := columnName(d.all[d.words[d.column]].text)
+				if d.key[name] = true; d.serial[name] { // a number is not used again
+					d.get(1).after = " AUTOINCREMENT"
+				}
 			}
 		}
 	case "GENERATED":
 		if table {
 			d.identity()
-		}
-	case "SERIAL", "BIGSERIAL", "SMALLSERIAL", "SERIAL2", "SERIAL4", "SERIAL8":
-		if table && d.at == d.column+1 || d.head == "ALTER TABLE" && d.get(-1).kind != '(' && d.at > 3 {
-			d.counts(d.at)
-		}
-	case "TIMESTAMP", "TIME":
-		if table && d.at == d.column+1 {
-			kind := p.upper
-			_, size, err := d.kind()
-			if err != nil {
-				return err
-			}
-			if size > 1 && d.get(size-1).upper == "ZONE" && d.is(kind, "WITH") || d.get(size-3).upper == "WITH" && size > 3 {
-				kind += "TZ"
-			}
-			d.drop(size)
-			p.text = kind
-			d.at += size - 1
 		}
 	}
 	return nil
@@ -369,7 +456,9 @@ func (d *dialect) identity() {
 	}
 	d.drop(n)
 	d.counts(d.column + 1)
-	d.at += n - 1
+	if d.at += n - 1; d.key[columnName(d.all[d.words[d.column]].text)] { // PRIMARY KEY came before
+		d.get(0).text = "AUTOINCREMENT"
+	}
 }
 
 // fallback puts brackets around a DEFAULT that is more than a value, which
@@ -397,9 +486,17 @@ func (d *dialect) fallback() {
 		}
 		n += 1 + size
 	}
+	before, after := "(", ")"
+	switch d.kindIs {
+	case "date", "timestamp", "timestamptz", "bool", "bytea", "uuid":
+		if d.get(1).upper == "NULL" {
+			return
+		}
+		before, after = "(pg_cast('"+d.kindIs+"', ", "))"
+		more = true
+	}
 	if more {
-		d.get(1).front = "(" + d.get(1).front
-		d.get(n).after += ")"
+		d.outside = append(d.outside, around{d.get(1), d.get(n), before, after})
 	}
 }
 
@@ -440,81 +537,241 @@ func (d *dialect) truncate() {
 	}
 }
 
-// kinds are the kinds of Postgres, and what a value becomes that is made
-// one of them.
-var kinds = map[string]string{
-	"INT": "INTEGER", "INT2": "INTEGER", "INT4": "INTEGER", "INT8": "INTEGER", "INTEGER": "INTEGER", "BIGINT": "INTEGER", "SMALLINT": "INTEGER", "OID": "INTEGER",
-	"BOOL": "INTEGER", "BOOLEAN": "INTEGER",
-	"REAL": "REAL", "FLOAT": "REAL", "FLOAT4": "REAL", "FLOAT8": "REAL", "DOUBLE": "REAL",
-	"NUMERIC": "NUMERIC", "DECIMAL": "NUMERIC",
-	"BYTEA": "BLOB", "BLOB": "BLOB",
-	"REGCLASS": "", "REGTYPE": "", "REGPROC": "", "INTERVAL": "", "POINT": "", "INET": "TEXT",
+// typed is the name of a kind as it is written in a statement.
+type typed struct {
+	pgKind
+	name string // as it is written
+	size string // what is in its brackets
 }
 
-// kind reads the name of a kind that is next. It returns what SQLite calls
-// it, and of how many pieces the name is.
-func (d *dialect) kind() (string, int, error) {
+// sizes are the arguments of pg_cast for how long or how exact it is.
+func (t typed) sizes() string {
+	if t.size == "" || t.keep != "text" && t.keep != "numeric" {
+		return ""
+	}
+	return ", " + t.size
+}
+
+// kind reads the name of a kind that is next, and of how many pieces it is.
+func (d *dialect) kind() (typed, int, error) {
 	n := 1
-	if d.get(0).upper == "PG_CATALOG" && d.get(1).text == "." {
+	for s := strings.ToLower(strings.Trim(d.get(0).text, `"`)); (s == "pg_catalog" || s == "public") && d.get(1).text == "." && n == 1; {
 		n = 3
 	}
 	last := d.get(n - 1)
-	if last.kind != 'w' && last.kind != 'q' {
-		return "", 0, pgErr("42601", "the name of a type is missing")
+	if last.kind != 'w' && last.kind != 'q' || last.text == "" {
+		return typed{}, 0, pgErr("42601", "the name of a type is missing")
 	}
-	kind, known := kinds[strings.ToUpper(strings.Trim(last.text, `"`))]
-	if !known {
-		kind = "TEXT" // a text, a date, or a kind of one's own with names for values
+	name := strings.ToUpper(strings.Trim(last.text, `"`))
+	kind, known := pgKinds[name]
+	switch {
+	case name == "TIME" || name == "TIMETZ":
+		kind, known = pgKinds["TEXT"], true // the time of a day, as it is written
+	case !known && last.kind == 'q' && last.text[0] == '"':
+		kind, known = pgKind{"text", oidText, "TEXT"}, true // of one's own, with names for values
+	case !known:
+		return typed{}, 0, pgErr("42704", "serv has no type %s", strings.ToLower(last.text))
 	}
-	if kind == "" {
-		return "", 0, pgErr("0A000", "serv has no type %s", strings.ToLower(last.text))
-	}
-	if next := d.get(n).upper; last.upper == "DOUBLE" && next == "PRECISION" || last.upper == "CHARACTER" && next == "VARYING" {
+	t := typed{pgKind: kind, name: strings.ToLower(name)}
+	if next := d.get(n).upper; name == "DOUBLE" && next == "PRECISION" || name == "CHARACTER" && next == "VARYING" {
 		n++
 	}
 	if d.get(n).text == "(" { // how long, how exact
 		end := d.closes(n)
 		if end < 0 {
-			return "", 0, pgErr("42601", "a bracket is not closed")
+			return typed{}, 0, pgErr("42601", "a bracket is not closed")
+		}
+		for i := n + 1; i < end; i++ {
+			p := d.get(i)
+			if p.kind != 'n' && p.text != "," || p.text[0] == '?' || i > n+3 {
+				return typed{}, 0, pgErr("42601", "how long a type is has to be a number")
+			}
+			t.size += p.text
 		}
 		n = end + 1
 	}
-	if next := d.get(n).upper; strings.HasPrefix(last.upper, "TIME") && (next == "WITH" || next == "WITHOUT") && d.get(n+2).upper == "ZONE" {
+	if next := d.get(n).upper; strings.HasPrefix(name, "TIME") && (next == "WITH" || next == "WITHOUT") && d.get(n+1).upper == "TIME" && d.get(n+2).upper == "ZONE" {
+		if next == "WITH" && name == "TIMESTAMP" {
+			t.pgKind = pgKinds["TIMESTAMPTZ"]
+		}
 		n += 3
 	}
-	if p := d.get(n); p.kind == 'q' && p.text[0] == '[' {
-		return "", 0, pgErr("0A000", "serv has no arrays")
+	if p := d.get(n); p.kind == 'q' && p.text[0] == '[' || p.upper == "ARRAY" {
+		return typed{}, 0, pgErr("0A000", "serv has no arrays")
 	}
-	return kind, n, nil
+	return t, n, nil
 }
 
-// cast writes "value::kind" as CAST(value AS kind).
+// adds reports whether this is the kind of the column that ALTER TABLE adds:
+// the word behind the first name behind ADD.
+func (d *dialect) adds() bool {
+	n := d.at - 1
+	name := d.before(n + 1)
+	if n < 3 || name.kind != 'w' && name.kind != 'q' || name.upper == "COLUMN" || constraints[name.upper] {
+		return false
+	}
+	before := d.before(n).upper
+	if d.before(n).upper == "EXISTS" && n > 5 { // ADD COLUMN IF NOT EXISTS
+		before = d.before(n - 3).upper
+	}
+	if before == "ADD" || before == "COLUMN" && d.headAdds() {
+		d.column = n
+		return true
+	}
+	return false
+}
+
+// headAdds reports whether the ALTER TABLE adds: it can also drop or rename.
+func (d *dialect) headAdds() bool {
+	for _, w := range d.words[:d.at] {
+		if d.all[w].upper == "ADD" {
+			return true
+		}
+	}
+	return false
+}
+
+// constraints are the words a line of CREATE TABLE begins with that is no
+// column.
+var constraints = map[string]bool{"CONSTRAINT": true, "PRIMARY": true, "UNIQUE": true, "CHECK": true, "FOREIGN": true, "EXCLUDE": true, "LIKE": true}
+
+// declares writes the kind of a column, which is next.
+func (d *dialect) declares() error {
+	p := d.get(0)
+	if constraints[d.get(-1).upper] || p.kind != 'w' && p.kind != 'q' {
+		return nil
+	}
+	switch p.upper {
+	case "SERIAL", "BIGSERIAL", "SMALLSERIAL", "SERIAL2", "SERIAL4", "SERIAL8":
+		d.counts(d.at)
+		return nil
+	case "INTERVAL", "INET", "CIDR", "XML", "MONEY", "POINT":
+		return pgErr("0A000", "serv has no type %s", strings.ToLower(p.upper))
+	}
+	if _, known := pgKinds[p.upper]; !known && p.kind == 'w' && p.upper != "TIME" && p.upper != "PG_CATALOG" {
+		if d.get(1).kind == 'q' && d.get(1).text[0] == '[' {
+			return pgErr("0A000", "serv has no arrays")
+		}
+		return nil // one of SQLite, or no kind at all
+	}
+	kind, size, err := d.kind()
+	if err != nil {
+		return err
+	}
+	if d.kindIs = kind.keep; kind.column != "" {
+		d.drop(size)
+		p.text = kind.column
+		if kind.sizes() != "" {
+			p.text += "(" + kind.size + ")"
+		}
+	}
+	d.at += size - 1
+	return nil
+}
+
+// cast writes "value::kind" as pg_cast('kind', value).
 func (d *dialect) cast() error {
 	if d.at == 0 {
 		return pgErr("42601", "a type without a value")
 	}
 	at, from := d.at, d.start[d.at-1]
 	d.at++
+	if d.get(0).upper == "INTERVAL" {
+		d.drop(1)
+		d.all[d.words[at]].text = ""
+		return d.interval(from)
+	}
 	kind, size, err := d.kind()
 	if err != nil {
 		return err
 	}
-	name := strings.ToUpper(d.get(0).text)
-	for i := range size {
-		d.get(i).text = ""
-	}
-	value := &d.all[d.words[at-1]]
+	d.drop(size)
 	d.at += size - 1
 	d.start[d.at] = from
 	d.all[d.words[at]].text = ""
-	if truth, ok := map[string]string{"'t'": "1", "'true'": "1", "'f'": "0", "'false'": "0"}[strings.ToLower(value.text)]; ok && strings.HasPrefix(name, "BOOL") {
-		value.text = truth
-		return nil
+	first, end := &d.all[d.words[from]], &d.all[d.words[d.at]]
+	if len(first.front) > 4000 {
+		return pgErr("54001", "too many casts of one value")
 	}
-	first := &d.all[d.words[from]]
-	first.front += "CAST("
-	d.all[d.words[d.at]].after = " AS " + kind + ")" + d.all[d.words[d.at]].after
+	first.front = "pg_cast('" + kind.keep + "', " + first.front
+	end.after = kind.sizes() + ")" + end.after
+	if len(d.open) == 0 && d.item > 0 && from == d.item {
+		d.named = d.calls(from, at, kind.name)
+	} else {
+		d.named = ""
+	}
 	return nil
+}
+
+// calls is what Postgres calls an answer that is a cast of the words from..at.
+func (d *dialect) calls(from, at int, kind string) string {
+	if d.named != "" {
+		return d.named
+	}
+	switch p := d.all[d.words[at-1]]; {
+	case p.kind == 'w' && p.upper != "END" && p.upper != "NULL" && p.upper != "TRUE" && p.upper != "FALSE" && p.text != "", p.kind == 'q':
+		return strings.Trim(p.text, "\"")
+	case p.kind == ')' && d.all[d.words[from]].kind == 'w' && d.all[d.words[from]].text != "":
+		return strings.ToLower(d.all[d.words[from]].text)
+	}
+	if pg := map[string]string{"integer": "int4", "int": "int4", "bigint": "int8", "smallint": "int2", "boolean": "bool", "double": "float8", "real": "float4", "decimal": "numeric", "character": "varchar"}[kind]; pg != "" {
+		return pg
+	}
+	return kind
+}
+
+// called gives what ends here the name it has in Postgres, when it has no
+// other and is written in another way now: SQLite names it as it is written.
+func (d *dialect) called() {
+	named := d.named
+	d.named = ""
+	last := d.at - 1
+	if d.item < 1 || last < d.item {
+		return
+	}
+	word := func(i int) piece { return d.all[d.words[i]] }
+	changed := false
+	for i := d.item; i <= last; i++ {
+		p := word(i)
+		changed = changed || p.front != "" || p.kind == 'w' && p.upper != strings.ToUpper(p.text)
+	}
+	end, before := word(last), piece{}
+	if last > d.item {
+		before = word(last - 1)
+	}
+	isName := end.kind == 'q' || end.kind == 'w' && end.front == "" && end.after == "" && end.upper != "END"
+	if !changed || before.upper == "AS" || isName && (before.text == "" || before.kind == ')' || before.kind == 'q' || before.kind == 's' || before.kind == 'n' || before.kind == 'w' && (!noFunction[before.upper] || before.upper == "END")) {
+		return
+	}
+	if d.start[last] != d.item {
+		named = "?column?"
+	} else if named == "" {
+		if named = "?column?"; word(d.item).kind == 'w' {
+			named = strings.ToLower(word(d.item).upper)
+		}
+	}
+	d.before(d.at).after += ` AS "` + strings.ReplaceAll(named, `"`, `""`) + `"`
+}
+
+// interval writes "time + interval", of which the interval began at from and
+// ends here, as pg_shift(time, '+', interval).
+func (d *dialect) interval(from int) error {
+	d.start[d.at] = from
+	sign := d.before(from)
+	if d.get(1).text == "*" || d.get(1).text == "/" || from < 2 || sign.text != "+" && sign.text != "-" {
+		return pgErr("0A000", "serv has an interval only where it is added to a time or taken from one: time + interval '1 day'")
+	}
+	value := d.start[from-2]
+	d.shift(value, from-1, sign.text)
+	d.get(0).after += ")"
+	d.start[d.at] = value
+	return nil
+}
+
+func (d *dialect) shift(value, sign int, how string) {
+	first := &d.all[d.words[value]]
+	first.front = "pg_shift(" + first.front
+	d.all[d.words[sign]].text = ", '" + how + "',"
 }
 
 // unescape is the text of E'..' in quotes.
@@ -535,6 +792,29 @@ func unescape(text string) string {
 				c = '\b'
 			case 'f':
 				c = '\f'
+			case 'x', 'u', 'U', '0', '1', '2', '3', '4', '5', '6', '7':
+				base, most, from := 16, map[byte]int{'x': 2, 'u': 4, 'U': 8}[c], i+1
+				if most == 0 {
+					base, most, from = 8, 3, i
+				}
+				end := from
+				for end < min(from+most, len(text)-1) {
+					if _, err := strconv.ParseUint(text[end:end+1], base, 8); err != nil {
+						break
+					}
+					end++
+				}
+				if n, err := strconv.ParseUint(text[from:end], base, 32); err == nil && n > 0 && n <= unicode.MaxRune {
+					if c == 'u' || c == 'U' {
+						out.WriteRune(rune(n))
+					} else {
+						out.WriteByte(byte(n))
+					}
+					i = end - 1
+					continue
+				}
+			case '\'':
+				out.WriteByte('\'') // a quote in the text is two
 			}
 		}
 		out.WriteByte(c)
@@ -547,7 +827,7 @@ var informationSchema = map[string]string{
 	"TABLES": `(SELECT 'app' table_catalog, 'public' table_schema, name table_name, CASE type WHEN 'view' THEN 'VIEW' ELSE 'BASE TABLE' END table_type
  FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*')`,
 	"COLUMNS": `(SELECT 'app' table_catalog, 'public' table_schema, m.name table_name, c.name column_name, c.cid + 1 ordinal_position, c.dflt_value column_default,
- CASE WHEN c."notnull" OR c.pk THEN 'NO' ELSE 'YES' END is_nullable, lower(c.type) data_type, lower(c.type) udt_name
+ CASE WHEN c."notnull" OR c.pk THEN 'NO' ELSE 'YES' END is_nullable, replace(replace(lower(c.type), ' text', ''), ' real', '') data_type, replace(replace(lower(c.type), ' text', ''), ' real', '') udt_name
  FROM sqlite_schema m, pragma_table_info(m.name) c WHERE m.type IN ('table', 'view') AND m.name NOT GLOB 'sqlite_*')`,
 	"SCHEMATA": `(SELECT 'app' catalog_name, 'public' schema_name)`,
 }

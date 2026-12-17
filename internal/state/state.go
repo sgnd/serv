@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/sgnd/serv/internal/chain"
 )
@@ -518,11 +519,22 @@ func (m *Machine) AppHash() ([32]byte, bool) {
 	return [32]byte(h), true
 }
 
+// ofThisComputer panics again when a panic says that this computer failed,
+// such as for want of memory: another node goes on, so this one must stop
+// and not answer something else.
+func ofThisComputer(p any) {
+	var system syscall.Errno
+	if err, ok := p.(error); ok && errors.As(err, &system) {
+		panic(p)
+	}
+}
+
 // run runs the app's code. Code that makes the runner panic is a failed
 // call like any other: it must not take the node down.
 func run(r Runner, hash [32]byte, code []byte, req Request, store Store) (out []byte, err error) {
 	defer func() {
 		if p := recover(); p != nil {
+			ofThisComputer(p)
 			out, err = nil, errors.New("the app's code broke the runner")
 		}
 	}()
@@ -708,7 +720,8 @@ func (r *reader) fail() error { return fmt.Errorf("%w: %s", ErrBadEntry, r.err) 
 // not started it; the calls that follow say so.
 func start(s Starter, hash [32]byte, code []byte, now uint64, store Store) (keep bool) {
 	defer func() {
-		if recover() != nil {
+		if p := recover(); p != nil {
+			ofThisComputer(p)
 			keep = false
 		}
 	}()

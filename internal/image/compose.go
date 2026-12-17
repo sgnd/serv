@@ -43,17 +43,18 @@ type Mount struct {
 }
 
 // Compose makes one package of containers. Requests from outside go to the
-// first. inside are the names of the services serv has itself; secret is a
-// text that must not be in the package, or empty. The app is
+// first. inside are the names of the services serv has itself; secrets
+// are texts that must not be in the package, in small letters or capitals. The app is
 // started here once: one that does not come to listen is not worth paying for.
-func Compose(ctx context.Context, containers []Container, inside []string, secret string, engine state.SQLEngine, log io.Writer) ([]byte, error) {
+func Compose(ctx context.Context, containers []Container, inside []string, secrets []string, engine state.SQLEngine, log io.Writer) ([]byte, error) {
 	files, variables, err := together(ctx, containers, inside)
 	if err != nil {
 		return nil, err
 	}
-	if secret = strings.TrimPrefix(secret, "0x"); secret != "" {
+	for _, secret := range secrets {
+		secret = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(secret)), "0x")
 		for name, n := range files {
-			if bytes.Contains(n.data, []byte(secret)) {
+			if secret != "" && bytes.Contains(bytes.ToLower(n.data), []byte(secret)) {
 				return nil, fmt.Errorf("the key of your account is in %q, and all of that goes to the chain where anyone reads it: take it out", name)
 			}
 		}
@@ -77,7 +78,7 @@ func together(ctx context.Context, containers []Container, inside []string) (all
 	}
 	all = map[string]node{}
 	var starts []cgi.Start
-	public := map[string]bool{}
+	public, placed := map[string]bool{}, map[string]node{}
 	for _, c := range containers {
 		files, start, err := read(ctx, c.Archive)
 		if err != nil {
@@ -89,6 +90,9 @@ func together(ctx context.Context, containers []Container, inside []string) (all
 		}
 		for _, e := range s.Env {
 			name, _, _ := strings.Cut(e, "=")
+			if name == "SERV_KEY" {
+				return nil, nil, fmt.Errorf("%s: SERV_KEY is the key of your account and all variables go to the chain: take it out", c.Name)
+			}
 			public[name] = true
 		}
 		s.Folder = folder(files, s.Folder)
@@ -102,14 +106,26 @@ func together(ctx context.Context, containers []Container, inside []string) (all
 		mounts := slices.SortedStableFunc(slices.Values(c.Mounts), func(a, b Mount) int {
 			return strings.Count(a.Target, "/") - strings.Count(b.Target, "/")
 		})
+		mine := map[string]bool{}
 		for _, m := range mounts {
-			if err := c.mount(files, all, m); err != nil {
+			if err := c.mount(files, all, mine, m); err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", c.Name, err)
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(placed)) {
+			if was, is := placed[name], all[name]; was.kind != is.kind || was.target != is.target || !bytes.Equal(was.data, is.data) {
+				return nil, nil, fmt.Errorf("%s: another container has the same volume and puts something else at %q in it", c.Name, strings.TrimPrefix(name, rv.Shared+"/"))
+			}
+		}
+		for name := range mine {
+			if n, there := all[name]; there {
+				placed[name] = n
 			}
 		}
 		at, file := real(files, "etc/hosts", true), node{kind: tar.TypeReg, data: []byte(hosts)}
 		if at, out := strings.CutPrefix(at, outside); out {
 			put(all, at, file)
+			delete(placed, at) // it is serv's own, whoever mounts something there
 		} else {
 			put(files, at, file)
 		}
@@ -165,20 +181,37 @@ func begin(files, all map[string]node, m Mount) {
 }
 
 // mount puts m in the files of the container, or in those of the volume that
-// is at that place.
-func (c Container) mount(files, all map[string]node, m Mount) error {
+// is at that place. mine gets the names that are put in volumes.
+func (c Container) mount(files, all map[string]node, mine map[string]bool, m Mount) error {
 	at := real(files, m.Target, true)
 	if at == "" || at == rv.Shared || strings.HasPrefix(at, rv.Shared+"/") {
 		return fmt.Errorf("nothing can be put at %q", "/"+m.Target)
 	}
-	link := outside
+	own, link := files, outside
 	if in, out := strings.CutPrefix(at, outside); out {
-		at, files, link = in, all, "/"
+		at, files, link = real(all, in, false), all, "/" // a link there is replaced, not followed
 	}
-	kept := func(name string) bool { // what the image has under a mount of its own stays
-		return slices.ContainsFunc(c.Mounts, func(o Mount) bool {
-			return o.Volume == "" && o.File == nil && o.Files == nil && (name == o.Target || strings.HasPrefix(name, o.Target+"/"))
-		})
+	var keeps []string // what the image has under a mount of its own stays
+	for _, o := range c.Mounts {
+		if o.Volume == "" && o.File == nil && o.Files == nil {
+			keep := real(own, o.Target, true)
+			in, out := strings.CutPrefix(keep, outside)
+			if out {
+				keep = real(all, in, false)
+			}
+			if out == (link == "/") {
+				keeps = append(keeps, keep)
+			}
+		}
+	}
+	place := func(name string, n node) {
+		if link == "/" {
+			mine[name] = true
+		}
+		put(files, name, n)
+	}
+	kept := func(name string) bool {
+		return slices.ContainsFunc(keeps, func(keep string) bool { return name == keep || strings.HasPrefix(name, keep+"/") })
 	}
 	under := func(name string) bool { return name == at || strings.HasPrefix(name, at+"/") }
 	switch {
@@ -187,16 +220,16 @@ func (c Container) mount(files, all map[string]node, m Mount) error {
 			return fmt.Errorf("the volume %q has no good name", m.Volume)
 		}
 		maps.DeleteFunc(files, func(name string, _ node) bool { return under(name) })
-		put(files, at, node{kind: tar.TypeSymlink, target: link + rv.Shared + "/" + m.Volume})
+		place(at, node{kind: tar.TypeSymlink, target: link + rv.Shared + "/" + m.Volume})
 	case m.File != nil:
 		maps.DeleteFunc(files, func(name string, _ node) bool { return under(name) })
-		put(files, at, node{kind: tar.TypeReg, data: m.File})
+		place(at, node{kind: tar.TypeReg, data: m.File})
 	case m.Files != nil:
 		maps.DeleteFunc(files, func(name string, _ node) bool { return under(name) && !kept(name) })
 		put(files, at, node{kind: tar.TypeDir})
 		for name, data := range m.Files {
 			if name = at + "/" + name; !kept(name) {
-				put(files, name, node{kind: tar.TypeReg, data: data})
+				place(name, node{kind: tar.TypeReg, data: data})
 			}
 		}
 	}

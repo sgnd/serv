@@ -4,6 +4,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -37,6 +38,27 @@ func main() {
 			}
 			_, _ = io.Copy(w, res.Body)
 		})))
+	case "last": // waits for the client to go before it closes, while something ticks
+		go func() {
+			for range time.Tick(time.Millisecond) {
+			}
+		}()
+		l, err := net.Listen("tcp", ":80")
+		for err == nil {
+			var c net.Conn
+			if c, err = l.Accept(); err == nil {
+				_, _ = c.Read(make([]byte, 4096))
+				fmt.Fprint(c, "HTTP/1.0 200 OK\r\n\r\nlast")
+				_ = c.(*net.TCPConn).CloseWrite()
+				_, late := c.Write([]byte("more"))
+				_, _ = io.Copy(io.Discard, c)
+				if late == nil {
+					panic("it writes after the end")
+				}
+				_ = c.Close()
+			}
+		}
+		panic(err)
 	case "fail":
 		fmt.Fprintln(os.Stderr, "no such table")
 		os.Exit(1)

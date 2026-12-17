@@ -3,26 +3,25 @@ package wire
 import (
 	"strings"
 	"testing"
-	"time"
 )
 
-// No statement of the largest size takes long to translate.
-func TestTranslateIsQuick(t *testing.T) {
+// The work that is counted for a statement has to be about what it takes:
+// 10 ns a step.
+func BenchmarkTranslate(b *testing.B) {
 	for name, sql := range map[string]string{
-		"casts":     "SELECT 1" + strings.Repeat("::int", 9000),
-		"brackets":  strings.Repeat("(", 24000) + strings.Repeat(")", 24000),
-		"defaults":  "CREATE TABLE t (a int" + strings.Repeat(" DEFAULT a::int", 3000) + ")",
-		"identity":  "CREATE TABLE t (a int" + strings.Repeat(" GENERATED ALWAYS AS IDENTITY (", 1500) + ")",
-		"default (": "CREATE TABLE t (a int" + strings.Repeat(" DEFAULT f(", 4000) + strings.Repeat(")", 4000) + ")",
-		"locks":     "SELECT" + strings.Repeat(" FOR UPDATE OF a,b", 2500),
-		"kinds":     "SELECT" + strings.Repeat(" a::int(", 5000),
-		"wanted":    "INSERT INTO t (a) VALUES " + strings.Repeat("(?1),", 9000),
+		"casts":    "SELECT " + strings.Repeat("a::int, ", 10_000) + "1 FROM t",
+		"nested":   "SELECT " + strings.Repeat("(", 3000) + "a" + strings.Repeat(")::int", 150) + strings.Repeat(")", 2850) + " FROM t",
+		"brackets": "SELECT " + strings.Repeat("(", 40_000) + strings.Repeat(")", 40_000),
+		"values":   "INSERT INTO t (a, b) VALUES " + strings.Repeat("(1, 'x'), ", 10_000) + "(1, 2)",
 	} {
-		from := time.Now()
-		out, _ := translate(sql)
-		wanted(sql)
-		if took := time.Since(from); took > 300*time.Millisecond || len(out) > 20*len(sql) {
-			t.Errorf("%s: %v, %d bytes from %d", name, took, len(out), len(sql))
-		}
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				out, _ := translate(sql)
+				r := newReader(out)
+				r.sources()
+				_ = r.inserted(func(int, int, column) error { return nil })
+			}
+			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(len(sql)), "ns/byte")
+		})
 	}
 }

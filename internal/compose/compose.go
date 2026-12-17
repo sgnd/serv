@@ -56,6 +56,7 @@ type Service struct {
 	Mounts     []Mount
 	After      []string // the services that have to end well before it starts
 	healthy    []string // those that should be ready; they start together
+	optional   []string // those of After that may be left out of the file
 }
 
 // Build is how the image of a service is made.
@@ -194,7 +195,11 @@ func (p *Project) check() error {
 			fronts = append(fronts, i)
 		}
 		s.After = slices.DeleteFunc(s.After, func(name string) bool { // a database never ends
-			return slices.ContainsFunc(p.Services, func(o Service) bool { return o.Name == name && o.Kind != App })
+			there := slices.IndexFunc(p.Services, func(o Service) bool { return o.Name == name })
+			if there < 0 {
+				return slices.Contains(s.optional, name)
+			}
+			return p.Services[there].Kind != App
 		})
 		p.Services[i].After = s.After
 	}
@@ -204,7 +209,15 @@ func (p *Project) check() error {
 	case count[Postgres] > 1 || count[Redis] > 1:
 		return errors.New("an app has one Postgres and one Redis; the file has more")
 	}
-	for _, s := range p.Services {
+	for i, s := range p.Services {
+		p.Services[i].Names = slices.DeleteFunc(s.Names, func(name string) bool { // a service goes first
+			return slices.ContainsFunc(p.Services, func(o Service) bool { return o.Name == name })
+		})
+		for _, name := range s.After {
+			if !slices.ContainsFunc(p.Services, func(o Service) bool { return o.Name == name }) {
+				return fmt.Errorf("the service %s waits for %q, which is not there or is left out", s.Name, name)
+			}
+		}
 		for _, o := range p.Services {
 			if o.Kind == App && slices.Contains(s.healthy, o.Name) {
 				p.Notes = append(p.Notes, fmt.Sprintf("%s: it does not wait until %s is healthy, both start together", s.Name, o.Name))
@@ -352,7 +365,7 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 			}
 			return s, nil, fmt.Errorf("env_file: %w", err)
 		}
-		values, err := EnvFile(text, env.get)
+		values, err := env.file(text)
 		if err != nil {
 			return s, nil, fmt.Errorf("%s: %w", f.Path, err)
 		}
@@ -371,6 +384,7 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 	if in.DependsOn.Kind == yaml.MappingNode {
 		var on map[string]struct {
 			Condition string `yaml:"condition"`
+			Required  *bool  `yaml:"required"`
 		}
 		if err := in.DependsOn.Decode(&on); err != nil {
 			return s, nil, fmt.Errorf("depends_on: %w", err)
@@ -378,6 +392,9 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 		for _, other := range slices.Sorted(maps.Keys(on)) {
 			if on[other].Condition == "service_completed_successfully" {
 				s.After = append(s.After, other)
+				if r := on[other].Required; r != nil && !*r {
+					s.optional = append(s.optional, other)
+				}
 			} else if on[other].Condition == "service_healthy" {
 				s.healthy = append(s.healthy, other)
 			}
@@ -555,15 +572,22 @@ func envFiles(n *yaml.Node) ([]envFile, error) {
 
 // EnvFile reads a file of lines NAME=value, such as ".env". A variable in a
 // value, unless that is in single quotes, is one of a line before it or of env.
-func EnvFile(text []byte, env func(string) (string, bool)) ([]string, error) {
+// unset are the variables that neither has.
+func EnvFile(text []byte, env func(string) (string, bool)) (values, unset []string, err error) {
+	v := &variables{get: env, unset: map[string]bool{}}
+	values, err = v.file(text)
+	return values, slices.Sorted(maps.Keys(v.unset)), err
+}
+
+func (v *variables) file(text []byte) ([]string, error) {
 	var out []string
-	known := &variables{get: func(name string) (string, bool) {
+	known := &variables{unset: v.unset, get: func(name string) (string, bool) {
 		for _, e := range slices.Backward(out) {
 			if n, value, _ := strings.Cut(e, "="); n == name {
 				return value, true
 			}
 		}
-		return env(name)
+		return v.get(name)
 	}}
 	for i, line := range strings.Split(string(text), "\n") {
 		line = strings.TrimSpace(line)
@@ -717,6 +741,9 @@ func (v *variables) plain(name string) string {
 	value, set := v.get(name)
 	if !set && v.unset != nil {
 		v.unset[name] = true
+	}
+	if !set {
+		return ""
 	}
 	return value
 }

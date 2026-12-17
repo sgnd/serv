@@ -38,6 +38,7 @@ func TestImagesBecomeOneApp(t *testing.T) {
 		}},
 		{Name: "bare", Names: []string{"b.local"}, Archive: img, Entrypoint: []string{"/opt/run"}, Mounts: []Mount{
 			{Target: "var", Volume: "code"}, {Target: "var/conf/x", File: []byte("x")}, {Target: "var/deep", Volume: "deep"}, {Target: "etc", Volume: "settings"},
+			{Target: "var/deep/x/conf", File: []byte("y")}, {Target: "var/data", Files: map[string][]byte{"new": []byte("n")}}, {Target: "var/data/seed"},
 		}},
 	}
 	all, variables, err := together(ctx, list, []string{"db", "cache"})
@@ -68,6 +69,8 @@ func TestImagesBecomeOneApp(t *testing.T) {
 		".volumes/code/data/seed":      "s",
 		".volumes/code/conf/x":         "x", // below a volume
 		".volumes/code/deep":           "-> /.volumes/deep",
+		".volumes/deep/x/conf":         "y",
+		".volumes/code/data/new":       "n",
 		".volumes/settings/hosts":      "127.0.0.1 localhost\n127.0.1.1 web\n127.0.1.2 jobs\n127.0.1.3 bare b.local\n127.0.0.1 db cache\n",
 		"bare/srv/app/old.py":          "old",
 		"web/etc/hosts":                "127.0.0.1 localhost\n127.0.1.1 web\n127.0.1.2 jobs\n127.0.1.3 bare b.local\n127.0.0.1 db cache\n",
@@ -93,10 +96,11 @@ func TestImagesBecomeOneApp(t *testing.T) {
 }
 
 func TestTheKeyDoesNotGoToTheChain(t *testing.T) {
-	const key = "0xabcdef0123456789"
+	const key = "0xABCDEF0123456789"
 	img := saved(t, about, archive(t, entry{name: "opt/run", data: string(elf)}))
 	for name, c := range map[string]Container{
-		"a variable": {Env: []string{"K=" + key[2:]}},
+		"a variable": {Env: []string{"K=" + strings.ToLower(key[2:])}},
+		"its name":   {Env: []string{"SERV_KEY=x"}},
 		"a file":     {Mounts: []Mount{{Target: "x", File: []byte("SERV_KEY=" + key)}}},
 		"the image":  {Archive: saved(t, about, archive(t, entry{name: "opt/run", data: string(elf)}, entry{name: "app/config", data: key}))},
 	} {
@@ -104,7 +108,7 @@ func TestTheKeyDoesNotGoToTheChain(t *testing.T) {
 		if c.Archive == nil {
 			c.Archive = img
 		}
-		if _, err := Compose(context.Background(), []Container{c}, nil, key, sqldb.Engine{}, io.Discard); err == nil || !strings.Contains(err.Error(), "the key of your account") {
+		if _, err := Compose(context.Background(), []Container{c}, nil, []string{"0x99", key + " "}, sqldb.Engine{}, io.Discard); err == nil || !strings.Contains(err.Error(), "the key of your account") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -116,12 +120,58 @@ func TestImagesThatMakeNoApp(t *testing.T) {
 		"nothing to start": {{Name: "a", Archive: img, Entrypoint: []string{}}},
 		"all of it":        {{Name: "a", Archive: img, Mounts: []Mount{{Target: "", Volume: "v"}}}},
 		"a volume's name":  {{Name: "a", Archive: img, Mounts: []Mount{{Target: "x", Volume: "../v"}}}},
-		"no image":         {{Name: "a", Archive: []byte("no")}},
-		"it does not run":  {{Name: "a", Archive: img, Front: 80}},
-		"too many":         make([]Container, 40),
+		"two in a volume": {
+			{Name: "a", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", File: []byte("1")}}},
+			{Name: "b", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", File: []byte("2")}}},
+		},
+		"another folder in it": {
+			{Name: "a", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", Files: map[string][]byte{"one": nil}}}},
+			{Name: "b", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", Files: map[string][]byte{"two": nil}}}},
+		},
+		"another volume in it": {
+			{Name: "a", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", Volume: "w"}}},
+			{Name: "b", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", Volume: "u"}}},
+		},
+		"a file over a volume in it": {
+			{Name: "a", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", Volume: "w"}}},
+			{Name: "b", Archive: img, Mounts: []Mount{{Target: "x", Volume: "v"}, {Target: "x/c", File: []byte("1")}}},
+		},
+		"no image":        {{Name: "a", Archive: []byte("no")}},
+		"it does not run": {{Name: "a", Archive: img, Front: 80}},
+		"too many":        make([]Container, 40),
 	} {
-		if _, err := Compose(context.Background(), list, nil, "", sqldb.Engine{}, io.Discard); err == nil {
+		if _, err := Compose(context.Background(), list, nil, nil, sqldb.Engine{}, io.Discard); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// A service and its worker often have the very same mounts, one in another.
+func TestTwoContainersWithTheSameMounts(t *testing.T) {
+	img := saved(t, about, archive(t, entry{name: "opt/run", data: string(elf)}, entry{name: "app/src/a", data: "1"}, entry{name: "app/b", data: "2"}))
+	settings := []Mount{{Target: "etc", Volume: "e"}}
+	if _, _, err := together(context.Background(), []Container{{Name: "web", Archive: img, Mounts: append(settings, Mount{Target: "etc/hosts", File: []byte("x")})}, {Name: "worker", Archive: img, Mounts: settings}}, nil); err != nil {
+		t.Error(err) // etc/hosts is serv's own
+	}
+	mounts := []Mount{
+		{Target: "app", Volume: "code"}, {Target: "app/src", Volume: "src"}, {Target: "app/src/deep", Volume: "deep"},
+		{Target: "app/conf", Files: map[string][]byte{"c": []byte("3"), "d": []byte("4")}}, {Target: "app/conf/c", File: []byte("5")},
+	}
+	all, _, err := together(context.Background(), []Container{{Name: "web", Archive: img, Mounts: mounts}, {Name: "worker", Archive: img, Mounts: mounts}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		".volumes/src/a": "1", ".volumes/code/b": "2", ".volumes/code/conf/c": "5", ".volumes/code/conf/d": "4",
+		"web/app": "-> /.volumes/code", "worker/app": "-> /.volumes/code", ".volumes/code/src": "-> /.volumes/src", ".volumes/src/deep": "-> /.volumes/deep",
+	} {
+		n, there := all[name]
+		have := string(n.data)
+		if n.target != "" {
+			have = "-> " + n.target
+		}
+		if !there || have != want {
+			t.Errorf("%s: %q, want %q", name, have, want)
 		}
 	}
 }

@@ -61,7 +61,7 @@ func (p *Postgres) measure() uint64 {
 		n += each + uint64(len(name)+len(st.sql)+4*(len(st.types)+len(st.kept)+len(st.told)))
 	}
 	for name, po := range p.portals {
-		n += each + uint64(len(name)+len(po.stmt.sql)+2*len(po.formats)) + po.res.size
+		n += each + uint64(len(name)+len(po.stmt.sql)+len(po.sql)+2*len(po.formats)) + po.res.size
 		for _, a := range po.args {
 			n += 32
 			if s, ok := a.(string); ok {
@@ -118,7 +118,6 @@ func (p *Postgres) Hash() [32]byte {
 	}
 	statement := func(st *pgStatement) {
 		text(st.sql)
-		flag(st.guessed)
 		num(st.params)
 		for _, kinds := range [][]uint32{st.types, st.kept, st.told} {
 			num(len(kinds))
@@ -145,6 +144,7 @@ func (p *Postgres) Hash() [32]byte {
 	}
 	portal := func(po *pgPortal) {
 		statement(po.stmt)
+		text(po.sql)
 		num(len(po.args))
 		for _, a := range po.args {
 			value(a)

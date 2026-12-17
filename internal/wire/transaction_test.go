@@ -75,7 +75,7 @@ func TestTransactions(t *testing.T) {
 
 		// An error ends what can be done but ROLLBACK, and COMMIT is one then.
 		{a, "BEGIN; INSERT INTO t VALUES (2)", "BEGIN, INSERT 0 1"},
-		{a, "INSERT INTO none VALUES (2)", "error 42601"},
+		{a, "INSERT INTO none VALUES (2)", "error 42P01"},
 		{a, "SELECT 1", "error 25P02"},
 		{a, "COMMIT", "ROLLBACK"},
 		{a, "SELECT count(*) FROM t", "1, SELECT 1"},
@@ -101,9 +101,9 @@ func TestTransactions(t *testing.T) {
 		{a, "SELECT count(*) FROM t", "3, SELECT 1"},
 
 		// The statements of one message are kept together, or not at all.
-		{a, "INSERT INTO t VALUES (8); INSERT INTO none VALUES (8)", "INSERT 0 1, error 42601"},
+		{a, "INSERT INTO t VALUES (8); INSERT INTO none VALUES (8)", "INSERT 0 1, error 42P01"},
 		{a, "SELECT count(*) FROM t", "3, SELECT 1"},
-		{a, "INSERT INTO t VALUES (8); COMMIT; INSERT INTO none VALUES (8)", "INSERT 0 1, COMMIT, error 42601"},
+		{a, "INSERT INTO t VALUES (8); COMMIT; INSERT INTO none VALUES (8)", "INSERT 0 1, COMMIT, error 42P01"},
 		{a, "SELECT count(*) FROM t", "4, SELECT 1"},
 		{a, "INSERT INTO t VALUES (9); BEGIN; INSERT INTO t VALUES (9)", "INSERT 0 1, BEGIN, INSERT 0 1"},
 		{b, "SELECT count(*) FROM t", "4, SELECT 1"},

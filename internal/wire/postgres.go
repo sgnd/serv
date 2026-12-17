@@ -77,14 +77,14 @@ type pgStatement struct {
 	params int      // how many parameters it has
 	types  []uint32 // what the client said they are; 0: not said
 
-	guessed bool
-	kept    []uint32 // the kinds of the columns they are for; 0: not known
-	told    []uint32 // the kinds of the answer's columns the client was told
+	kept []uint32 // what the client was told they are; nil: it did not ask
+	told []uint32 // the kinds of the answer's columns the client was told
 }
 
 // pgPortal is a statement with its arguments, and its answer once it ran.
 type pgPortal struct {
 	stmt *pgStatement
+	sql  string // the statement with its values as the columns keep them
 	args []any
 	ran  bool
 	res  pgResult
@@ -275,6 +275,14 @@ func (p *Postgres) ready() {
 	p.send('Z', []byte{status})
 }
 
+// sqlStates are the errors of the SQL service that programs look for, and
+// the code Postgres has for each.
+var sqlStates = [][2]string{
+	{sqldb.NotOfKind, "22P02"}, {"numeric field overflow", "22003"},
+	{"UNIQUE constraint failed", "23505"}, {"NOT NULL constraint failed", "23502"}, {"FOREIGN KEY constraint failed", "23503"}, {"CHECK constraint failed", "23514"},
+	{"no such table", "42P01"}, {"no such column", "42703"}, {"no such function", "42883"},
+}
+
 // fail tells the client an error. What is not a pgError is the SQL
 // service's own.
 func (p *Postgres) fail(err error, severity string) {
@@ -286,6 +294,12 @@ func (p *Postgres) fail(err error, severity string) {
 		code = pe.code
 	case errors.Is(err, state.ErrSQL):
 		code = "42601"
+		for _, known := range sqlStates {
+			if at := strings.Index(text, known[0]); at >= 0 {
+				code, text = known[1], text[at:]
+				break
+			}
+		}
 	}
 	if p.inTx && severity == "ERROR" {
 		p.failed = true
@@ -342,6 +356,7 @@ func (p *Postgres) simple(ctx context.Context, body []byte) {
 		p.fail(pgErr("08P01", "a query without its end"), "ERROR")
 		return
 	}
+	p.work += 60 * uint64(len(text))
 	statements, err := splitSQL(string(text))
 	if err != nil {
 		p.fail(err, "ERROR")
@@ -358,7 +373,11 @@ func (p *Postgres) simple(ctx context.Context, body []byte) {
 			p.fail(pgErr("08P01", "a simple query has no parameters; $%d has no value", s.params), "ERROR")
 			return
 		}
-		res, err := p.run(ctx, s.sql, nil)
+		sql, _, err := p.fits(&pgStatement{sql: s.sql})
+		res := pgResult{}
+		if err == nil {
+			res, err = p.run(ctx, sql, nil)
+		}
 		if err != nil {
 			p.fail(err, "ERROR")
 			return
@@ -450,9 +469,9 @@ func (p *Postgres) run(ctx context.Context, sql string, args []any) (pgResult, e
 		return pgShow(sql)
 	case "COMMENT":
 		return pgResult{tag: word}, nil
-	case "CREATE", "DROP":
-		if second == "EXTENSION" || second == "SCHEMA" {
-			return pgResult{tag: word + " " + second, notice: "serv has no extensions, and one schema; nothing was done"}, nil
+	case "CREATE", "DROP", "ALTER":
+		if notice := notHere[second]; notice != "" {
+			return pgResult{tag: word + " " + second, notice: notice}, nil
 		}
 	}
 	if why := p.s.Unpaid(); why != "" {
@@ -627,6 +646,7 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 		if r.bad {
 			return pgErr("08P01", "a Parse message that is cut short")
 		}
+		p.work += 60 * uint64(len(text))
 		statements, err := splitSQL(text)
 		if err != nil {
 			return err
@@ -663,7 +683,10 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 		if count != st.params || (len(formats) > 1 && len(formats) != count) {
 			return pgErr("08P01", "the statement has %d parameters, %d were bound", st.params, count)
 		}
-		p.guess(st)
+		sql, columns, err := p.fits(st)
+		if err != nil {
+			return err
+		}
 		args := make([]any, count)
 		for i := range args {
 			size := r.u32()
@@ -680,12 +703,11 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 			if size == 0xffffffff {
 				continue // NULL
 			}
-			kind := st.kindOf(i)
+			kind := st.kindOf(i, columns)
 			value := r.bytes(size)
 			if r.bad {
 				return pgErr("08P01", "a Bind message that is cut short")
 			}
-			var err error
 			text := string(value)
 			if format == 1 {
 				if text, err = pgBinary(value, kind, i+1); err != nil {
@@ -695,11 +717,13 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 			if args[i], err = pgArgument(text, kind, i+1); err != nil {
 				return err
 			}
-			args[i] = st.keeps(i, args[i])
+			if args[i], err = columns[i+1].keeps(args[i]); err != nil {
+				return err
+			}
 		}
-		columns := make([]uint16, r.u16())
-		for i := range columns {
-			if columns[i] = r.u16(); columns[i] > 1 {
+		wants := make([]uint16, r.u16())
+		for i := range wants {
+			if wants[i] = r.u16(); wants[i] > 1 {
 				return pgErr("08P01", "an answer was asked for in a form that is not known")
 			}
 		}
@@ -709,7 +733,7 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 		if _, taken := p.portals[portal]; !taken && len(p.portals) >= pgMaxNamed {
 			return pgErr("53000", "at most %d portals on one connection", pgMaxNamed)
 		}
-		p.portals[portal] = &pgPortal{stmt: st, args: args, formats: columns}
+		p.portals[portal] = &pgPortal{stmt: st, sql: sql, args: args, formats: wants}
 		p.send('2', nil)
 	case 'D': // Describe
 		what, name := r.byte(), r.text()
@@ -721,10 +745,18 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 			if st == nil {
 				return pgErr("26000", "prepared statement %q does not exist", name)
 			}
-			p.guess(st)
+			_, columns, err := p.fits(st)
+			if err != nil {
+				return err
+			}
+			kinds := make([]uint32, st.params)
+			for i := range kinds {
+				kinds[i] = st.kindOf(i, columns)
+			}
+			st.kept = kinds
 			b := binary.BigEndian.AppendUint16(nil, uint16(st.params))
-			for i := range st.params {
-				b = binary.BigEndian.AppendUint32(b, st.kindOf(i)) // 0: a driver then sends the kind its own value has
+			for _, kind := range kinds {
+				b = binary.BigEndian.AppendUint32(b, kind) // 0: a driver then sends the kind its own value has
 			}
 			p.send('t', b)
 			// The statement is not run for this: its columns are told as
@@ -746,7 +778,7 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 			return pgErr("34000", "portal %q does not exist", name)
 		}
 		if !po.ran {
-			res, err := p.peek(po.stmt, po.args)
+			res, err := p.peek(po.sql, po.args)
 			if err != nil {
 				return err
 			}
@@ -805,6 +837,9 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 		}
 		if told := po.stmt.told; !po.typed && po.res.isRows && len(told) == len(po.res.types) && po.sent == 0 {
 			for i, kind := range told {
+				if len(po.formats) == 0 || po.formats[min(i, len(po.formats)-1)] == 0 {
+					continue // as text it goes out as it is
+				}
 				if !are(po.res.rows, i, kind) {
 					return pgErr("22P02", "the column %q holds something that is not of the kind it was declared with", po.res.columns[i])
 				}
@@ -861,7 +896,7 @@ func (p *Postgres) execute(ctx context.Context, po *pgPortal) error {
 	if err := p.room(po); err != nil {
 		return err
 	}
-	res, err := p.run(ctx, po.stmt.sql, po.args)
+	res, err := p.run(ctx, po.sql, po.args)
 	if err != nil {
 		return err
 	}
@@ -884,14 +919,33 @@ func (p *Postgres) room(po *pgPortal) error {
 	return nil
 }
 
+// noRows reports whether a statement is one that the database never sees.
+func noRows(sql string) bool {
+	switch word, second := firstWords(sql); word {
+	case "", "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE", "SET", "RESET", "DISCARD", "DEALLOCATE", "COMMENT":
+		return true
+	case "CREATE", "DROP", "ALTER":
+		return notHere[second] != ""
+	}
+	return false
+}
+
+// notHere are things that are made in Postgres and that serv does not have,
+// and what is told of them.
+var notHere = map[string]string{
+	"EXTENSION": "serv has no extensions; nothing was done",
+	"SCHEMA":    "serv has one schema; nothing was done",
+	"TYPE":      "serv has no types of one's own: a column of one holds any text; nothing was done",
+}
+
 // columns tells whether a statement answers with rows and names its
 // columns, without running it: one that is no column of a table is told as
 // text.
 func (p *Postgres) columns(st *pgStatement) (pgResult, error) {
-	switch word, _ := firstWords(st.sql); word {
-	case "SHOW":
+	if word, _ := firstWords(st.sql); word == "SHOW" {
 		return pgShow(st.sql)
-	case "", "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE", "SET", "RESET", "DISCARD", "DEALLOCATE":
+	}
+	if noRows(st.sql) {
 		return pgResult{}, nil
 	}
 	if why := p.s.Unpaid(); why != "" {
@@ -912,11 +966,11 @@ func (p *Postgres) columns(st *pgStatement) (pgResult, error) {
 
 // peek tells whether a statement answers with rows, and gives them,
 // without writing anything: it runs it with args when it only reads.
-func (p *Postgres) peek(st *pgStatement, args []any) (pgResult, error) {
-	switch word, _ := firstWords(st.sql); word {
-	case "SHOW":
-		return pgShow(st.sql)
-	case "", "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE", "SET", "RESET", "DISCARD", "DEALLOCATE":
+func (p *Postgres) peek(sql string, args []any) (pgResult, error) {
+	if word, _ := firstWords(sql); word == "SHOW" {
+		return pgShow(sql)
+	}
+	if noRows(sql) {
 		return pgResult{}, nil
 	}
 	if why := p.s.Unpaid(); why != "" {
@@ -929,7 +983,7 @@ func (p *Postgres) peek(st *pgStatement, args []any) (pgResult, error) {
 			return pgResult{}, pgErr("22023", "the arguments cannot be passed on: %v", err)
 		}
 	}
-	answer, err := p.query(st.sql, raw)
+	answer, err := p.query(sql, raw)
 	switch {
 	case errors.Is(err, sqldb.ErrWrites):
 		return pgResult{}, nil
