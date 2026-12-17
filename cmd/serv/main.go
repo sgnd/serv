@@ -311,6 +311,7 @@ func openHosted(ctx context.Context, client *evm.Client, app, rent string) (*nod
 	if owner == (chain.Address{}) {
 		return nil, nil, errors.New("nobody created this app on the chain yet")
 	}
+	client.Forget(appID(app))
 	rt, err := wasm.New(context.Background())
 	if err != nil {
 		return nil, nil, err

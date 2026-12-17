@@ -287,3 +287,56 @@ func TestPreparingWaitsForItsTurn(t *testing.T) {
 		t.Errorf("%d databases open at the same time, want %d", engine.most, perApp)
 	}
 }
+
+// The turn that is free for the first question of an app goes to one of its
+// questions that wait, not only to a new one.
+func TestAWaitingQuestionBecomesTheFirst(t *testing.T) {
+	n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{1}, nil)
+	n.shared, n.host = make(chan struct{}, 1), make(chan struct{}, 2)
+	n.shared <- struct{}{} // another app has it, for good
+	n.host <- struct{}{}
+	in, out := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	for range perApp {
+		wg.Go(func() {
+			if err := n.Ask(t.Context(), func(*state.Machine) { in <- struct{}{}; <-out }); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	within(t, "one question after the other", func() {
+		for range perApp {
+			<-in
+			out <- struct{}{}
+		}
+	})
+	wg.Wait()
+}
+
+// Who has the answer to a write reads what it did, also while others
+// follow the same log.
+func TestAReadAfterAWriteSeesIt(t *testing.T) {
+	n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{1}, nil)
+	ctx, stop := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				_ = n.Sync(ctx)
+			}
+		})
+	}
+	for i := range 3000 {
+		want := fmt.Sprint(i)
+		if _, err := n.Write(ctx, state.EncodeKVSet("a", []byte(want))); err != nil {
+			t.Fatal(err)
+		}
+		n.View(func(m *state.Machine) {
+			if v, _ := m.KV("a"); string(v) != want {
+				t.Errorf("read %q after %q was written", v, want)
+			}
+		})
+	}
+	stop()
+	wg.Wait()
+}

@@ -204,8 +204,13 @@ func TestHostStopsWhileTheChainDoesNotAnswer(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // until it stands before the chain; sooner only makes the test easier
 	h.Set(t.Context(), nil)
 	gone(t, h)
-	if got := <-code; got < 500 && got != http.StatusNotFound {
-		t.Errorf("a write that was not kept: %d", got)
+	select {
+	case got := <-code:
+		if got < 500 && got != http.StatusNotFound {
+			t.Errorf("a write that was not kept: %d", got)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the write still waits for the chain")
 	}
 }
 

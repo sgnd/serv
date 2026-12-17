@@ -269,23 +269,26 @@ func (n *Node) apply(entries []chain.Entry) error {
 			return fmt.Errorf("%w: got entry %d, want %d", ErrDiverged, e.Seq, was.next)
 		}
 		res, err := n.machine.Apply(e) // a bad entry is a no-op on every node
-		if e.Sender == n.sender {
-			n.told(e.Seq, applied{res, err})
-		}
-		n.now.Store(&moment{
+		now := &moment{
 			machine: n.machine.Picture(),
 			next:    e.Seq + 1,
 			head:    chain.Link(was.head, e),
 			clock:   max(was.clock, e.Time),
-		})
+		}
+		// Both at once: who has the result of an entry also reads what it
+		// did, and a writer that comes later does not wait for its result.
+		n.mu.Lock()
+		if e.Sender == n.sender {
+			n.told(e.Seq, applied{res, err})
+		}
+		n.now.Store(now)
+		n.mu.Unlock()
 	}
 	return nil
 }
 
-// told keeps what an entry gave back for the writers it may be of.
+// told keeps what an entry gave back for the writers it may be of. n.mu is held.
 func (n *Node) told(seq uint64, a applied) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	for w := range n.writers {
 		if seq == w.since || seq > w.since && !w.known {
 			w.results[seq] = a
@@ -364,20 +367,22 @@ func (n *Node) View(read func(m *state.Machine)) { read(n.now.Load().machine) }
 // end of ctx. In a Host an app that has no question in work gets its turn
 // before those that have some: half of the turns are for such apps only.
 func (n *Node) Ask(ctx context.Context, read func(m *state.Machine)) error {
-	turns := []chan struct{}{n.slots, n.shared, n.host}
-	select {
-	case n.first <- struct{}{}:
-		defer func() { <-n.first }()
-		turns[1] = nil
-	default:
-	}
-	for _, s := range turns {
-		if s == nil {
+	for _, turn := range [][2]chan struct{}{{n.slots}, {n.first, n.shared}, {n.host}} {
+		either, or := turn[0], turn[1]
+		if either == nil || either == n.first && n.host == nil {
+			continue // the node is alone
+		}
+		select { // the first one when it is free
+		case either <- struct{}{}:
+			defer func() { <-either }()
 			continue
+		default:
 		}
 		select {
-		case s <- struct{}{}:
-			defer func() { <-s }()
+		case either <- struct{}{}:
+			defer func() { <-either }()
+		case or <- struct{}{}:
+			defer func() { <-or }()
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for other questions: %w", ctx.Err())
 		}

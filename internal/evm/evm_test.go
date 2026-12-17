@@ -362,7 +362,11 @@ func TestTheReadCursorOnlyGoesForward(t *testing.T) {
 	if _, err := c.Read(t.Context(), app, 3, 10); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"0x0", "0x0", "0x66"}; !slices.Equal(from, want) {
+	c.Forget(app)
+	if _, err := c.Read(t.Context(), app, 1, 10); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"0x0", "0x0", "0x66", "0x0"}; !slices.Equal(from, want) {
 		t.Errorf("asked from blocks %q, want %q", from, want)
 	}
 }
