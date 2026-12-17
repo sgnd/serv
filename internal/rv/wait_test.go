@@ -515,7 +515,7 @@ func TestOneRunKeepsALimitedAmount(t *testing.T) {
 			t.Fatalf("close: %d", got)
 		}
 	}
-	if kept != MaxKept/MaxIO || len(s) != kept || m.FilesLost != uint64(100-kept) {
+	if kept != MaxKept/(MaxIO+fileSize) || len(s) != kept || m.FilesLost != uint64(100-kept) {
 		t.Errorf("%d files of 1 MiB were kept, %d lost", kept, m.FilesLost)
 	}
 }

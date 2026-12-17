@@ -464,6 +464,7 @@ func (t *tree) Write(name string, data []byte) error {
 		return err
 	}
 	if at, there := slices.BinarySearch(t.names, name); t.listed && !there {
+		t.work += uint64(len(t.names)-at) / 4 // the names after it are moved
 		t.names = slices.Insert(t.names, at, name)
 	}
 	return nil
@@ -481,6 +482,7 @@ func (t *tree) Remove(name string) bool {
 		return false
 	}
 	if at, there := slices.BinarySearch(t.names, name); there {
+		t.work += uint64(len(t.names)-at) / 4
 		t.names = slices.Delete(t.names, at, at+1)
 	}
 	return t.store.Del(filePrefix+name) == nil
@@ -499,7 +501,7 @@ func (t *tree) List(folder string) (entries []string, ok bool, work uint64) {
 					t.names = append(t.names, name)
 				}
 			}
-			work = uint64(looked)
+			work = uint64(looked) + 25*uint64(len(keys)) // put in order too
 		}
 		t.listed = true
 	}

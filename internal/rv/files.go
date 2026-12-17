@@ -110,6 +110,9 @@ const (
 	// MaxKept is the most bytes of files one run, or one request to a
 	// server, may have kept, every time a file is kept counted.
 	MaxKept = 64 << 20
+	// fileSize is what a file counts for in MaxKept beside its bytes, so
+	// that the number of files one run makes is limited too.
+	fileSize = 4 << 10
 
 	eIO          = 5
 	eFAULT       = 14
@@ -223,13 +226,18 @@ func (m *Machine) flush(f *openFile) bool {
 		return true
 	}
 	m.charge(2 * uint64(len(f.data)))
-	m.kept += uint64(len(f.data))
-	if m.Files == nil || m.kept > MaxKept || m.Files.Write(f.name, f.data) != nil {
+	if !m.keep(f.name, f.data) {
 		m.FilesLost++
 		return false
 	}
 	f.dirty = false
 	return true
+}
+
+// keep gives a file to Files, as long as the run may keep more.
+func (m *Machine) keep(name string, data []byte) bool {
+	m.kept += fileSize + uint64(len(data))
+	return m.Files != nil && m.kept <= MaxKept && m.Files.Write(name, data) == nil
 }
 
 // flushAll is for the end of the program: files it left open are kept too.
@@ -574,7 +582,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case !m.Files.Remove(from): // it came with the program
 			return failed(eROFS), true
 		}
-		if m.kept += uint64(len(data)); m.kept > MaxKept || m.Files.Write(to, data) != nil {
+		if !m.keep(to, data) {
 			m.FilesLost++
 			return failed(eIO), true
 		}

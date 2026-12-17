@@ -814,7 +814,9 @@ func (m *Machine) drop(addr, length uint64) {
 const bytesAStep = 16
 
 // What a program pays in steps for work that is not an instruction of its
-// own: every system call, and every page of memory it did not have.
+// own: every system call, and every page of memory it did not have. The hash
+// does not tell a page of zeros from one that is not there, so a machine is
+// only ever made by running the same steps, never from its memory alone.
 const (
 	callSteps = 50
 	pageSteps = 128

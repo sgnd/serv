@@ -340,6 +340,20 @@ func TestTheFilesOfAProgram(t *testing.T) {
 	}
 }
 
+// A name that is put before many others costs what moving them takes.
+func TestMakingFilesAmongManyIsCharged(t *testing.T) {
+	f := &tree{store: shelf{}, pack: &pack{}, listed: true}
+	for i := range 10_000 {
+		f.names = append(f.names, fmt.Sprintf("z%05d", i))
+	}
+	if err := f.Write("a", nil); err != nil || f.Work() < 2000 {
+		t.Errorf("a file before 10000 others was made for little: %v", err)
+	}
+	if !f.Remove("a") || f.Work() < 2000 {
+		t.Error("it was removed for little")
+	}
+}
+
 // Links that lead on and on, or to very long names, are refused soon.
 func TestLinksAreBounded(t *testing.T) {
 	build := func(links [][2]string) []byte {

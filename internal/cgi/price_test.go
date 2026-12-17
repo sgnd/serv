@@ -38,7 +38,17 @@ func BenchmarkPrice(b *testing.B) {
 			return cost + 1000 + min(uint64(len(sent)), 16<<10) + uint64(len(sent))/16 // what rv adds
 		}
 	}
+	made := &tree{store: shelf{}, pack: p, listed: true}
+	for i := range 200_000 {
+		made.names = append(made.names, fmt.Sprintf("z%06d", i))
+	}
 	for name, work := range map[string]func() uint64{
+		"make and remove a file": func() uint64 {
+			if made.Write("a", nil) != nil || !made.Remove("a") {
+				b.Fatal("not made or not removed")
+			}
+			return made.Work()
+		},
 		"a link to itself":      func() uint64 { f.Follow("l/" + strings.Repeat("a/", 90)); return f.Work() },
 		"a link that grows":     func() uint64 { f.Follow("up"); return f.Work() },
 		"list a large folder":   func() uint64 { _, _, n := f.List("many"); return n },
