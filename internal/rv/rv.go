@@ -113,6 +113,8 @@ type Machine struct {
 	looks     uint64     // counts calls of objects
 	grown     uint64     // see grew
 	settle    uint64     // until when the containers may take to start; see settling
+	exits     []exit     // how containers ended, for Containers only; never changed in place
+	patience  uint64     // until when the client waits before it ends its request; see rest
 	dialed    uint64     // connections that were given a port
 	epoch     uint64     // nanoseconds the wall clock is ahead of the clock that counts
 

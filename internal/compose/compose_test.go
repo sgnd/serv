@@ -70,8 +70,8 @@ volumes: {pg: {}, media: {}}
 		}
 		fmt.Fprintf(&got, "%s %d %q %q %q %q %q %v %v %v\n", s.Name, s.Kind, s.Image, b, s.Entrypoint, s.Command, s.Env, s.Ports, s.Mounts, s.After)
 	}
-	want := `myshop [admin: left out, it is only for a profile worker: "mem_limit" does nothing here]
-web 0 "" {"." "" "" []} [] ["gunicorn" "my app" "-b" "0.0.0.0:8000"] ["DATABASE_URL=postgres://u:p@db/shop" "DEBUG=false" "PORT=8000" "MODE=prod" "QUOTED=a b" "BARE=1"] [{80 8000}] [{media  srv/media} { conf/app.ini etc/app.ini} {  srv/node_modules}] [migrate]
+	want := `myshop [admin: left out, it is only for a profile worker: "mem_limit" does nothing here web: "restart" does nothing here, a program that ends stays ended]
+web 0 "" {"." "" "" []} [] ["gunicorn" "my app" "-b" "0.0.0.0:8000"] ["DATABASE_URL=postgres://u:p@db/shop" "DEBUG=false" "PORT=8000" "MODE=prod" "QUOTED=a b" "BARE=1"] [{80 8000}] [{media  srv/media false} { conf/app.ini etc/app.ini false} {  srv/node_modules false}] [migrate]
 cache 2 "redis:7" {"" "" "" []} [] [] [] [] [] []
 db 1 "postgres:16-alpine" {"" "" "" []} [] [] [] [{5432 5432}] [] []
 migrate 0 "" {"." "Dockerfile.dev" "tools" ["V=3"]} ["python" "manage.py"] ["migrate"] ["A=b=c" "FROM_HERE=yes"] [] [] []
@@ -100,10 +100,56 @@ func TestWhatIsRefused(t *testing.T) {
 		"needed":             `services: {a: {image: "x:${NONE:?give it}", ports: ["1:1"]}}`,
 		"a name":             `services: {"a.b": {image: x, ports: ["1:1"]}}`,
 		"no env file":        `services: {a: {image: x, ports: ["1:1"], env_file: none.env}}`,
+		"a circle":           `services: {a: {image: x, ports: ["1:1"]}, b: {image: x, depends_on: {c: {condition: service_completed_successfully}}}, c: {image: x, depends_on: {b: {condition: service_completed_successfully}}}}`,
+		"waits for itself":   `services: {a: {image: x, ports: ["1:1"], depends_on: {a: {condition: service_completed_successfully}}}}`,
+		"no source":          `services: {a: {image: x, ports: ["1:1"], volumes: [{type: bind, target: /x}]}}`,
+		"another type":       `services: {a: {image: x, ports: ["1:1"], volumes: [{type: image, source: y, target: /x}]}}`,
+		"a bad name":         `services: {a: {image: x, ports: ["1:1"], hostname: "a b"}}`,
 		"a quote":            `services: {a: {image: x, ports: ["1:1"], command: "a 'b"}}`,
 	} {
 		if p, err := read(t, text); err == nil {
 			t.Errorf("%s: accepted as %v", name, p.Services)
+		}
+	}
+}
+
+func TestWhatIsSaid(t *testing.T) {
+	p, err := read(t, `services:
+  a:
+    image: x:${NONE}
+    ports: ["1:1"]
+    container_name: shop_a
+    hostname: a.local
+    networks: {back: {aliases: [front, www]}}
+    volumes: ["v:/data:ro"]
+    depends_on: {b: {condition: service_healthy}, d: {condition: service_healthy}}
+  b: {image: "y:${NONE:-1}"}
+  d: {image: postgres, container_name: pg, command: "-p 5433", volumes: ["./init.sql:/docker-entrypoint-initdb.d/1.sql", "d:/var/lib/postgresql/data"]}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Services[0].Names; !slices.Equal(got, []string{"shop_a", "a.local", "front", "www"}) {
+		t.Errorf("names: %q", got)
+	}
+	want := `a: /data can be written, also where the file says it is read only
+d: its "command" does nothing here, serv has this service itself
+d: the files in /docker-entrypoint-initdb.d are not run: make the tables in a container that runs before the others
+the variable NONE is not set: it stands for nothing
+a: it does not wait until b is healthy, both start together`
+	if got := strings.Join(p.Notes, "\n"); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestEnvFile(t *testing.T) {
+	got, err := EnvFile([]byte("U=me\nURL=pg://${U}@$HOST/x # note\nQ=\"a\\\"b ${U}\\n\"\nS='${U}'\nP=pa$$\nW=a$ b\n"), func(name string) (string, bool) { return "db", name == "HOST" })
+	if want := []string{"U=me", "URL=pg://me@db/x", "Q=a\"b me\n", "S=${U}", "P=pa$", "W=a$ b"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("%q, %v, want %q", got, err, want)
+	}
+	for _, text := range []string{"no value", "A=\"b"} {
+		if got, err := EnvFile([]byte(text), os.LookupEnv); err == nil {
+			t.Errorf("%q: %q", text, got)
 		}
 	}
 }
@@ -116,12 +162,12 @@ func TestVariables(t *testing.T) {
 	for text, want := range map[string]string{
 		"$A-${A}": "1-1", "$$A": "$A", "${N:-x${A}}": "x1", "${E:-x}": "x", "${E-x}": "", "${A:+y}": "y", "${N+y}": "", "${A:?no}": "1", "$N": "",
 	} {
-		if got, err := expand(text, env); got != want || err != nil {
+		if got, err := expand(text, &variables{get: env}); got != want || err != nil {
 			t.Errorf("%s: %q, %v", text, got, err)
 		}
 	}
 	for _, text := range []string{"${A", "$", "${}", "${A!b}", "${N?no}", "$1"} {
-		if got, err := expand(text, env); err == nil {
+		if got, err := expand(text, &variables{get: env}); err == nil {
 			t.Errorf("%s: %q", text, got)
 		}
 	}

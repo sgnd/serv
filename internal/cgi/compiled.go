@@ -2,6 +2,7 @@ package cgi
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"path"
@@ -42,11 +43,10 @@ func Compiled(ctx context.Context, code []byte, engine state.SQLEngine) (modules
 		return nil, false, "", err
 	}
 	kept := state.Scratch(engine, 0)
-	m, err := p.load(&tree{store: kept, pack: p, starts: true, modules: true})
+	m, err := p.load(&tree{store: kept, pack: p, starts: true, modules: true}, DefaultPages)
 	if err != nil {
 		return nil, false, "", err
 	}
-	m.Room = p.room(DefaultPages)
 	m.Service = services(kept)
 	for m.Halt == rv.Running && m.Cycles < compileLimit {
 		if err := ctx.Err(); err != nil {
@@ -65,6 +65,17 @@ func Compiled(ctx context.Context, code []byte, engine state.SQLEngine) (modules
 	default:
 		end = fmt.Sprintf("after %s %v: %s", steps, stopped(m), tail(m.LinuxErrors()))
 	}
+	for i, c := range m.Containers() {
+		name := p.runs[i].Container
+		switch {
+		case c.Ended && c.Code != 0:
+			return nil, false, fmt.Sprintf("the container %s ended with code %d: %s", name, c.Code, tail(m.LinuxErrors())), nil
+		case c.Held:
+			end += fmt.Sprintf("; %s was not started: what it waits for did not end", name)
+		case !c.Ended && !c.Listens:
+			end += fmt.Sprintf("; %s runs and listens nowhere", name)
+		}
+	}
 	modules = map[string][]byte{}
 	keys, _ := kept.(state.Lister).Keys(filePrefix)
 	for _, key := range keys { // also when it failed: what it compiled until then is good
@@ -75,8 +86,15 @@ func Compiled(ctx context.Context, code []byte, engine state.SQLEngine) (modules
 	return modules, m.Halt == rv.Waiting, end, nil
 }
 
-// load is the programs of the package, ready to start without a request.
-func (p *pack) load(files *tree) (*rv.Machine, error) {
+// Starts reports whether a package is a server on a node, within the limits
+// nodes have.
+func Starts(code []byte, engine state.SQLEngine) bool {
+	return new(Runner).Start(sha256.Sum256(code), code, 0, state.Scratch(engine, 0))
+}
+
+// load is the programs of the package, ready to start without a request,
+// when one may take each pages of memory.
+func (p *pack) load(files *tree, each int) (*rv.Machine, error) {
 	var programs []rv.Program
 	for _, r := range p.runs {
 		env := r.environment([]string{"SERVER_SOFTWARE=serv", "SERV_URL=" + InsideURL})
@@ -85,7 +103,7 @@ func (p *pack) load(files *tree) (*rv.Machine, error) {
 		}
 		programs = append(programs, rv.Program{Code: r.program, Args: r.args, Env: env, Folder: r.folder, Root: r.Container, After: r.after})
 	}
-	m, err := rv.Start(programs, files)
+	m, err := rv.Start(programs, files, p.room(each))
 	if err != nil {
 		return nil, err
 	}
@@ -112,5 +130,6 @@ func stopped(m *rv.Machine) error {
 	return fmt.Errorf("the program stopped with fault %d at %#x", m.Halt, m.PC)
 }
 
-// startLimit is the most steps the programs may take until they listen.
-func (p *pack) startLimit() uint64 { return StartLimit * uint64(len(p.runs)) }
+// startLimit is the most steps the programs may take until they listen: as
+// with memory, those of one app share what they get.
+func (p *pack) startLimit() uint64 { return StartLimit * uint64(min(len(p.runs), maxRooms)) }
