@@ -479,10 +479,12 @@ func (p *pack) start(looked int) error {
 			if i < 0 || name == s.Container {
 				return fmt.Errorf("the container %q waits for %q, which is no other container of the package", s.Container, name)
 			}
+			list := &r.ready
 			if n < len(s.After) {
-				r.after = append(r.after, i+1)
-			} else {
-				r.ready = append(r.ready, i+1)
+				list = &r.after
+			}
+			if !slices.Contains(*list, i+1) { // named twice it is waited for once
+				*list = append(*list, i+1)
 			}
 		}
 		root := ""
@@ -700,6 +702,9 @@ func (t *tree) ReadBlocks(name string) (size uint64, blocks [][]byte, ok bool) {
 	t.work += blockWork * uint64(len(blocks))
 	for i := range blocks {
 		b, _ := get(blockKey(name, i))
+		if len(b) > rv.BlockSize { // no program made it
+			b = nil
+		}
 		room := min(rv.BlockSize, size-uint64(i)*rv.BlockSize)
 		blocks[i] = b[:min(room, uint64(len(b)))] // others can store a value under this name
 	}
@@ -738,14 +743,21 @@ func (t *tree) dropBlock(name string, i int) {
 	}
 }
 
-// blockSize is the size of a file that is kept in blocks.
+// blockSize is the size of a file that is kept in blocks. Others than a
+// program can store a value under its name: one that is no size is as a file
+// that is not there, with blocks up to the most a file has.
 func (t *tree) blockSize(name string) (size uint64, ok bool) {
 	v, ok := t.store.Get(blockPrefix + name)
-	if !ok || len(v) != 8 {
+	if !ok {
 		return 0, false
 	}
-	size = binary.BigEndian.Uint64(v)
-	return size, size <= rv.MaxFile
+	if len(v) == 8 {
+		size = binary.BigEndian.Uint64(v)
+	}
+	if len(v) != 8 || size > rv.MaxFile {
+		return rv.MaxFile, false
+	}
+	return size, true
 }
 
 // WriteBlocks implements rv.Blocks.
@@ -781,10 +793,10 @@ func (t *tree) WriteBlocks(name string, size uint64, blocks [][]byte, changed []
 
 // dropBlocks removes a file that is kept in blocks.
 func (t *tree) dropBlocks(name string) bool {
-	size, had := t.blockSize(name)
-	if !had {
+	if _, had := t.store.Get(blockPrefix + name); !had {
 		return false
 	}
+	size, _ := t.blockSize(name) // also when it is none, see there
 	for i := range countBlocks(size) {
 		t.dropBlock(name, i)
 	}

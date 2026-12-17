@@ -577,6 +577,15 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 	return ret, true
 }
 
+// tail is what comes from a place on, in memory of its own: cut off, what is
+// before it would stay, and nothing tells how much that is.
+func tail(b []byte, from uint64) []byte {
+	if from == 0 {
+		return b
+	}
+	return append(make([]byte, 0, uint64(len(b))-from), b[from:]...)
+}
+
 // answer hands what the program sent on a dialed socket to the Service,
 // request by request, and puts the answers where the program reads them.
 // It reports false when an answer does not fit.
@@ -598,9 +607,12 @@ func (m *Machine) answer(s *socket) bool {
 				m.grew(now - held)
 			}
 		}
-		s.out = s.out[used:]
+		s.out = tail(s.out, uint64(used))
 		m.Cycles += cost
-		s.in = s.in[min(s.pos, uint64(len(s.in))):]
+		if s.pos > 0 {
+			m.charge(s.left())
+		}
+		s.in = tail(s.in, min(s.pos, uint64(len(s.in))))
 		s.pos = 0
 		if len(s.in)+len(reply) > MaxIO { // the program does not read: the connection ends after what it has
 			s.noMore, s.out, s.talk = true, nil, nil
@@ -781,7 +793,7 @@ func (m *Machine) closed(s *socket) {
 		for _, p := range socks {
 			if p.kind == sockPoller {
 				m.Cycles += uint64(len(p.watch))
-				p.watch = slices.DeleteFunc(p.watch, func(w watch) bool { return w.sock == s })
+				p.watch = fit(slices.DeleteFunc(p.watch, func(w watch) bool { return w.sock == s }))
 			}
 		}
 	}
@@ -821,7 +833,7 @@ func (m *Machine) pollerWatch(p *socket, operation, fd, event uint64) uint64 {
 	case operation != add && i < 0:
 		return failed(eNOENT)
 	case operation == remove:
-		p.watch = slices.Delete(p.watch, i, i+1)
+		p.watch = fit(slices.Delete(p.watch, i, i+1))
 		return 0
 	case operation != add && operation != change:
 		return failed(eINVAL)
@@ -963,7 +975,7 @@ func (m *Machine) pipeCall(s *socket, reads bool) uint64 {
 		m.charge(n)
 		if s.pos += n; 2*s.pos >= uint64(len(s.in)) { // what was read goes when it is most of it
 			m.charge(s.left())
-			s.in, s.pos = slices.Clone(s.in[s.pos:]), 0
+			s.in, s.pos = tail(s.in, s.pos), 0
 		}
 		if s.other != nil { // there is room again
 			m.happened(s.other)

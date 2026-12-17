@@ -4,9 +4,17 @@ import (
 	"bytes"
 	"fmt"
 	"runtime"
+	"runtime/debug"
+	"slices"
 	"testing"
 	"time"
 )
+
+// withRace tells whether the race detector is in this program.
+func withRace() bool {
+	info, _ := debug.ReadBuildInfo()
+	return info != nil && slices.Contains(info.Settings, debug.BuildSetting{Key: "-race", Value: "true"})
+}
 
 func newCabinet() *cabinet {
 	return &cabinet{shelf: shelf{}, sizes: map[string]uint64{}, blocks: map[string][]byte{}}
@@ -27,6 +35,11 @@ func TestHostileCalls(t *testing.T) {
 		fd := uint64(open(m, name, create))
 		sys(m, 46, fd, size)
 		return fd
+	}
+	must := func(n int64) { // else the series tests nothing
+		if n < 0 {
+			t.Errorf("a call fails with %d", n)
+		}
 	}
 	for name, start := range map[string]func(m *Machine) func(i uint64){
 		"one byte at the end of each block": func(m *Machine) func(uint64) {
@@ -62,6 +75,42 @@ func TestHostileCalls(t *testing.T) {
 			m.Load(0x3100, []byte("a\x00b\x00"))
 			return func(i uint64) { sys(m, 38, atHere, 0x3100+i%2*2, atHere, 0x3102-i%2*2) }
 		},
+		"a byte is left of each block": func(m *Machine) func(uint64) {
+			fd := file(m, "f", 0)
+			return func(i uint64) {
+				end := (i%4095 + 1) * BlockSize
+				if i%4095 == 0 {
+					fd = file(m, fmt.Sprint("f", i), 0)
+				}
+				sys(m, 68, fd, 0x9000, 1, end-1)
+				sys(m, 46, fd, end-BlockSize+1)
+			}
+		},
+		"long files that are cut": func(m *Machine) func(uint64) {
+			return func(i uint64) { sys(m, 46, file(m, fmt.Sprint("f", i), MaxFile), 1) }
+		},
+		"a large read": func(m *Machine) func(uint64) {
+			fd := file(m, "f", MaxFile)
+			return func(uint64) { sys(m, 62, fd, 0, 0); must(sys(m, 63, fd, mmapBase, MaxFile)) }
+		},
+		"many large reads in one call": func(m *Machine) func(uint64) {
+			for i := range uint64(1024) {
+				m.write(0x200000+16*i, 8, mmapBase+i<<20)
+				m.write(0x200008+16*i, 8, 1<<20)
+			}
+			m.Load(0x3100, []byte("dev/zero\x00"))
+			fd := uint64(sys(m, 56, atHere, 0x3100, 0))
+			return func(uint64) { must(sys(m, 65, fd, 0x200000, 1024)) }
+		},
+		"pipes that were full": func(m *Machine) func(uint64) {
+			return func(uint64) {
+				sys(m, 59, 0x6000, 0)
+				r, _ := m.read(0x6000, 4)
+				w, _ := m.read(0x6004, 4)
+				sys(m, 64, w, 0x100000, pipeSize)
+				sys(m, 63, r, 0x100000, pipeSize)
+			}
+		},
 		"shared memory taken again and again": func(m *Machine) func(uint64) {
 			id := uint64(sys(m, 194, 0, PageSize, 0o1600))
 			return func(uint64) { sys(m, 196, id, 0, 0) }
@@ -74,12 +123,14 @@ func TestHostileCalls(t *testing.T) {
 			return func(uint64) { sys(m, 215, uint64(sys(m, 222, 0, PageSize, 3, 0x21, 0, 0)), PageSize) }
 		},
 		"an alarm every microsecond": func(m *Machine) func(uint64) {
+			m.write(0x6000, 8, bit(sigALRM)) // held back: the first one would end the program
+			sys(m, 135, 0, 0x6000, 0)
 			alarm(m, 1, 1)
 			return func(uint64) { sys(m, 124) }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			m := fileMachine(newCabinet())
+			m := fileMachine(drawers{newCabinet()})
 			m.Room = 128 << 20 / PageSize
 			m.write(0x9000, 1, 1)
 			turn := start(m)
@@ -88,12 +139,18 @@ func TestHostileCalls(t *testing.T) {
 				turn(calls)
 			}
 			took, steps := time.Since(began), m.Cycles-steps
+			if m.Halt != FaultRoom && steps < 30_000_000 {
+				t.Errorf("it ends early, with %d after %d calls and %d steps", m.Halt, calls, steps)
+			}
 			if held := int64(heap()) - int64(before); held > 2*128<<20 {
 				t.Errorf("it holds %d MiB, with room for 128", held>>20)
 			}
 			runtime.KeepAlive(m)
-			// A step is 10 ns; this is also right on a slow and busy computer.
-			if ns := took.Nanoseconds() / int64(steps+100_000); ns > 100 {
+			// A step is 10 ns; this is also right on a slow and busy computer,
+			// that needs a while for the first memory of a program.
+			// The race detector makes memory many times slower, and says nothing
+			// about what a node needs.
+			if ns := took.Nanoseconds() / int64(steps+2_000_000); ns > 100 && !withRace() {
 				t.Errorf("a step takes %d ns: %d calls, %d steps, %v", ns, calls, steps, took)
 			}
 		})
@@ -209,6 +266,16 @@ func TestSharedMemoryBeginsEmpty(t *testing.T) {
 	}
 }
 
+func TestNewSharedMemoryIsEmpty(t *testing.T) {
+	m := fileMachine(nil)
+	one := uint64(sys(m, 222, 0, PageSize, 3, 0x21, 0, 0))
+	m.write(one+PageSize, 8, 42) // no piece is there yet
+	two := uint64(sys(m, 222, 0, PageSize, 3, 0x21, 0, 0))
+	if v, _ := m.read(two, 8); two != one+PageSize || v != 0 {
+		t.Errorf("the piece at %x after %x reads %d", two, one, v)
+	}
+}
+
 // A poller that tells changes only tells every signal.
 func TestAPollerTellsEverySignal(t *testing.T) {
 	m := fileMachine(nil)
@@ -262,5 +329,59 @@ func TestALargeFileGetsAnotherName(t *testing.T) {
 	}
 	if _, _, ok := d.ReadBlocks("b"); !ok {
 		t.Error("it is gone")
+	}
+}
+
+// What is left of a cut holds at most about twice its length.
+func TestCutsLetGo(t *testing.T) {
+	for left := range 101 {
+		b := make([]byte, 100)
+		for i := range b {
+			b[i] = byte(i)
+		}
+		if got := fit(b[:left]); !bytes.Equal(got, b[:left]) || cap(got) > 2*left {
+			t.Errorf("the first %d: %d of %d", left, len(got), cap(got))
+		}
+		// The tail of a slice holds what is before it too.
+		if got := tail(b, uint64(100-left)); !bytes.Equal(got, b[100-left:]) || left > 0 && left < 100 && &got[0] == &b[100-left] {
+			t.Errorf("the last %d: %d, in the old memory", left, len(got))
+		}
+	}
+}
+
+// At the limit of locks a program can still give one back.
+func TestALockIsGivenBackAtTheLimit(t *testing.T) {
+	m := fileMachine(shelf{})
+	fd := uint64(open(m, "f", 0x42))
+	lockAt := func(kind, from, length uint64) int64 {
+		m.write(0x6000, 8, kind)
+		m.write(0x6008, 8, from)
+		m.write(0x6010, 8, length)
+		return sys(m, 25, fd, 6, 0x6000)
+	}
+	for i := range uint64(maxLocks) {
+		if n := lockAt(1, 10*i, 5); n != 0 {
+			t.Fatalf("lock %d: %d", i, n)
+		}
+	}
+	for _, c := range []struct {
+		kind, from, length uint64
+		want               int64
+	}{{1, 9000, 1, -eNOLCK}, {2, 11, 1, -eNOLCK}, {2, 10, 5, 0}, {1, 9000, 1, 0}} {
+		if n := lockAt(c.kind, c.from, c.length); n != c.want {
+			t.Errorf("%+v answers %d", c, n)
+		}
+	}
+}
+
+// Once there is no more room nothing makes a page, whatever still writes.
+func TestNoPageWithoutRoom(t *testing.T) {
+	m := fileMachine(nil)
+	m.Room = m.Pages() + 1
+	for i := range uint64(100) {
+		m.write(mmapBase+i*PageSize, 8, 1)
+	}
+	if m.Halt != FaultRoom || m.Pages() > m.Room+1 {
+		t.Errorf("halt %d, %d pages with room for %d", m.Halt, m.Pages(), m.Room)
 	}
 }

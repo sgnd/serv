@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Every node must come to the same state, whatever its processor. The tests
+  # TestTheSameOnEveryComputer and TestOneStateOnEveryComputer compare with
+  # fixed values, so they fail when the two kinds do not agree.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Format
+        run: |
+          files=$(gofmt -l cmd internal sdk examples)
+          echo "$files"
+          test -z "$files"
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -timeout 80m ./...
+      # Not run here: the tests that want a chain (see the job for it), those
+      # that compare with a real Redis, and on x86-64 the one that measures
+      # how deep the code of an app can call.
+
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      # The full run with the race detector takes about an hour: it belongs to
+      # a release. Here the packages where things happen at the same time.
+      - run: go test -race -timeout 50m ./cmd/... ./internal/node ./internal/evm ./internal/wasm ./internal/state ./internal/wire
+
+  chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      FOUNDRY: ghcr.io/foundry-rs/foundry@sha256:043752653d5be351c71709091b3db97c4421c907eb40ea294195e7f532aadf46
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Contracts
+        run: docker run --rm --user root -v "$PWD:/serv" -w /serv --entrypoint forge "$FOUNDRY" test
+      - name: A local chain
+        run: |
+          docker run -d --rm -p 127.0.0.1:8545:8545 --entrypoint anvil "$FOUNDRY" --host 0.0.0.0
+          for _ in $(seq 30); do
+            curl -sf -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' http://127.0.0.1:8545 && exit 0
+            sleep 1
+          done
+          exit 1
+      # One package after the other: they share the accounts of the chain.
+      - name: Test on it
+        run: go test -p 1 -timeout 35m ./cmd/... ./internal/evm ./internal/court ./internal/rv
+        env:
+          SERV_TEST_RPC: http://127.0.0.1:8545
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Every fuzz test for 20 seconds
+        run: |
+          packages=$(grep -rl --include='*_test.go' '^func Fuzz' internal | xargs -n1 dirname | sort -u)
+          test -n "$packages"
+          for package in $packages; do
+            for name in $(grep -h '^func Fuzz' "$package"/*_test.go | sed 's/^func \(Fuzz[A-Za-z0-9_]*\).*/\1/'); do
+              echo "$package $name"
+              go test -run '^$' -fuzz "^$name$" -fuzztime 20s -fuzzminimizetime 10x "./$package"
+            done
+          done

@@ -62,7 +62,7 @@ func (m *Machine) datagram(s *socket) uint64 {
 		}
 		size := int(binary.BigEndian.Uint16(s.in))
 		answer := s.in[2 : 2+size]
-		s.in = slices.Clone(s.in[2+size:])
+		s.in = append([]byte{}, s.in[2+size:]...)
 		m.charge(uint64(size + len(s.in)))
 		var got uint64
 		for _, p := range pieces { // what does not fit is lost, as on Linux

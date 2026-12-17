@@ -174,6 +174,8 @@ SERV_TEST_RPC=http://127.0.0.1:8545 go test ./internal/evm
 
 After a change to `contracts/ServLog.sol`, run `forge build` and copy the new bytecode into `internal/evm/servlog.hex`; `TestBytecodeMatchesTheBuild` fails until you do. The same holds for `contracts/ServRent.sol` and `internal/evm/servrent.hex`.
 
+CI runs the tests for every change on two kinds of processors, and on one of them the contracts, the tests on a chain, the race detector for the packages where it matters most, and the fuzz tests. The full run with the race detector belongs to a release. [AGENTS.md](AGENTS.md) has the rules of the code; [skills/serv/SKILL.md](skills/serv/SKILL.md) teaches an AI agent to use serv (copy the folder to where your agent keeps its skills).
+
 ## License
 
 AGPL-3.0. See [LICENSE](LICENSE).
