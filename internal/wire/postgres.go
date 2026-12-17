@@ -147,7 +147,7 @@ func (p *Postgres) Answer(ctx context.Context, s Store, out Writer, sent []byte)
 			p.tx, p.alone = nil, false
 		}
 		p.size = p.measure()
-		p.work += uint64(used)/2 + 100*uint64(len(p.stmts)+len(p.portals))
+		p.work += 4*uint64(used) + 100*uint64(len(p.stmts)+len(p.portals))
 	}
 	work = p.work
 	p.s, p.out, p.work = nil, nil, 0
@@ -444,6 +444,12 @@ func (p *Postgres) run(ctx context.Context, sql string, args []any) (pgResult, e
 		return pgResult{tag: word}, nil // of the connection: nothing of it is kept here
 	case "SHOW":
 		return pgShow(sql)
+	case "COMMENT":
+		return pgResult{tag: word}, nil
+	case "CREATE", "DROP":
+		if second == "EXTENSION" || second == "SCHEMA" {
+			return pgResult{tag: word + " " + second, notice: "serv has no extensions, and one schema; nothing was done"}, nil
+		}
 	}
 	if why := p.s.Unpaid(); why != "" {
 		return pgResult{}, pgErr("53400", "%s", why)
@@ -1087,12 +1093,17 @@ func splitSQL(text string) ([]sqlStatement, error) {
 		return len(head) >= 2 && head[0] == "CREATE" && (head[1] == "TRIGGER" ||
 			len(head) == 3 && (head[1] == "TEMP" || head[1] == "TEMPORARY") && head[2] == "TRIGGER")
 	}
-	end := func() {
+	end := func() error {
 		if sql := strings.TrimSpace(cur.String()); content && sql != "" { // some space is more than one byte
+			sql, err := translate(sql)
+			if err != nil {
+				return err
+			}
 			out = append(out, sqlStatement{sql: sql, params: params})
 		}
 		cur.Reset()
 		params, content, head, last, before = 0, false, nil, "", ""
+		return nil
 	}
 	for i := 0; i < len(text); {
 		c := text[i]
@@ -1143,7 +1154,9 @@ func splitSQL(text string) ([]sqlStatement, error) {
 				cur.WriteByte(c)
 				token(";")
 			} else {
-				end()
+				if err := end(); err != nil {
+					return nil, err
+				}
 			}
 			i++
 		case c == '$' && word < 0 && i+1 < len(text) && text[i+1] >= '0' && text[i+1] <= '9' && (i == 0 || !identifier(text[i-1])):
@@ -1179,7 +1192,9 @@ func splitSQL(text string) ([]sqlStatement, error) {
 		}
 	}
 	flush(len(text))
-	end()
+	if err := end(); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 

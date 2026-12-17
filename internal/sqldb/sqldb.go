@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/ncruces/go-sqlite3"
 	sqlite3_wasm "github.com/ncruces/go-sqlite3-wasm/v6"
@@ -94,6 +95,11 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 		case err != nil:
 		case stmt.ColumnCount() > 0 && !stmt.ReadOnly(): // RETURNING
 			said["columns"] = columnNames(stmt)
+			if kinds := columnKinds(stmt); kinds != nil {
+				said["types"] = kinds
+			} else {
+				delete(said, "types") // of a statement before it
+			}
 			said["rows"], err = collect(stmt)
 		default:
 			for stmt.Step() {
@@ -164,7 +170,11 @@ func (Engine) Query(image []byte, now uint64, sql string, args []byte) (answer [
 	if err := errors.Join(err, stmt.Err()); err != nil {
 		return nil, 0, err
 	}
-	answer, err = json.Marshal(map[string]any{"columns": columns, "rows": rows})
+	said := map[string]any{"columns": columns, "rows": rows}
+	if kinds := columnKinds(stmt); kinds != nil {
+		said["types"] = kinds
+	}
+	answer, err = json.Marshal(said)
 	return answer, 0, err // done tells the work
 }
 
@@ -174,6 +184,26 @@ func columnNames(stmt *sqlite3.Stmt) []string {
 		names[i] = stmt.ColumnName(i)
 	}
 	return names
+}
+
+// columnKinds are the kinds the columns were declared with, in capitals and
+// empty for one that is no column of a table; nil when none is of a kind that
+// SQLite does not tell by the value itself.
+func columnKinds(stmt *sqlite3.Stmt) []string {
+	kinds := make([]string, stmt.ColumnCount())
+	told := false
+	for i := range kinds {
+		kinds[i] = strings.ToUpper(stmt.ColumnDeclType(i))
+		switch kind, _, _ := strings.Cut(kinds[i], "("); strings.TrimSpace(kind) {
+		case "", "TEXT", "VARCHAR", "CHAR", "INTEGER", "REAL", "BLOB":
+		default:
+			told = true
+		}
+	}
+	if !told {
+		return nil
+	}
+	return kinds
 }
 
 // collect runs stmt to its end and returns its rows. Whether it ended well
@@ -288,13 +318,25 @@ func open(image []byte, now uint64) (db *sqlite3.Conn, unlock func(bool), err er
 	if err := db.Exec(heap); err != nil {
 		return fail(err)
 	}
+	// The time of the block as Postgres writes it, for its now() and the like.
+	at := time.Unix(int64(min(now, 253402300799)), 0).UTC()
+	for name, layout := range map[string]string{"pg_now": "2006-01-02 15:04:05+00", "pg_today": time.DateOnly} {
+		text := at.Format(layout)
+		if err := db.CreateFunction(name, 0, sqlite3.INNOCUOUS, func(ctx sqlite3.Context, _ ...sqlite3.Value) { ctx.ResultText(text) }); err != nil {
+			return fail(err)
+		}
+	}
 	db.Limit(sqlite3.LIMIT_LENGTH, MaxText)
 	allow(db, MaxWork)
 	own := false
-	err = db.SetAuthorizer(func(action sqlite3.AuthorizerActionCode, _, name, _, _ string) sqlite3.AuthorizerReturnCode {
+	err = db.SetAuthorizer(func(action sqlite3.AuthorizerActionCode, first, name, _, _ string) sqlite3.AuthorizerReturnCode {
 		switch action {
-		case sqlite3.AUTH_ATTACH, sqlite3.AUTH_DETACH, sqlite3.AUTH_PRAGMA:
+		case sqlite3.AUTH_ATTACH, sqlite3.AUTH_DETACH:
 			return sqlite3.AUTH_DENY
+		case sqlite3.AUTH_PRAGMA:
+			if first = strings.ToLower(first); first != "table_info" && first != "table_xinfo" && first != "index_list" && first != "index_info" && first != "foreign_key_list" {
+				return sqlite3.AUTH_DENY // those that only tell how a table is made
+			}
 		case sqlite3.AUTH_TRANSACTION, sqlite3.AUTH_SAVEPOINT:
 			if !own {
 				return sqlite3.AUTH_DENY
