@@ -364,9 +364,7 @@ func (m *Machine) syscall() bool {
 			from := min(m.X[15], content.size())
 			n := min(a1, content.size()-from)
 			m.charge(n)
-			for at := uint64(0); at < n && m.Halt == Running; at += BlockSize { // it can be more than there is room for
-				m.Load(ret+at, content.piece(from+at, min(BlockSize, n-at))) // fits: checked above
-			}
+			m.loadFile(ret, content, from, n) // fits: checked above
 		}
 	case 215: // munmap(address, length): the memory is gone, and reads as zero when handed out again
 		length := (a1 + PageSize - 1) &^ (PageSize - 1)

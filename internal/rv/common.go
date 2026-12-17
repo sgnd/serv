@@ -79,6 +79,7 @@ func (m *Machine) newPiece(size uint64) (*piece, uint64) {
 	if length > commonEnd-from {
 		return nil, eNOMEM
 	}
+	m.empty(from, length) // a program can write where no piece is
 	c.ids++
 	c.pieces = slices.Insert(c.pieces, at, piece{from: from, length: length, size: size, id: c.ids, place: m.self().place})
 	return &c.pieces[at], 0
@@ -127,7 +128,16 @@ func (m *Machine) gone(i int) {
 	if p.has > 0 || p.named {
 		return
 	}
-	first, count := p.from/PageSize, p.length/PageSize
+	m.empty(p.from, p.length)
+	m.common.pieces = slices.Delete(m.common.pieces, i, i+1)
+}
+
+// empty takes the pages of shared memory in a range away.
+func (m *Machine) empty(from, length uint64) {
+	if len(m.common.pages) == 0 {
+		return
+	}
+	first, count := from/PageSize, length/PageSize
 	m.Cycles += 4 * min(count, uint64(len(m.common.pages)))
 	if count < uint64(len(m.common.pages)) {
 		for n := first; n < first+count; n++ {
@@ -139,7 +149,6 @@ func (m *Machine) gone(i int) {
 		maps.DeleteFunc(m.common.mine, func(n uint64, _ bool) bool { return n-first < count })
 	}
 	clear(m.near[:])
-	m.common.pieces = slices.Delete(m.common.pieces, i, i+1)
 }
 
 // takeCommon gives a process that was started the shared memory of the one

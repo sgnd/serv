@@ -738,14 +738,21 @@ func (t *tree) dropBlock(name string, i int) {
 	}
 }
 
-// blockSize is the size of a file that is kept in blocks.
+// blockSize is the size of a file that is kept in blocks. Others than a
+// program can store a value under its name: one that is no size is as a file
+// that is not there, with blocks up to the most a file has.
 func (t *tree) blockSize(name string) (size uint64, ok bool) {
 	v, ok := t.store.Get(blockPrefix + name)
-	if !ok || len(v) != 8 {
+	if !ok {
 		return 0, false
 	}
-	size = binary.BigEndian.Uint64(v)
-	return size, size <= rv.MaxFile
+	if len(v) == 8 {
+		size = binary.BigEndian.Uint64(v)
+	}
+	if len(v) != 8 || size > rv.MaxFile {
+		return rv.MaxFile, false
+	}
+	return size, true
 }
 
 // WriteBlocks implements rv.Blocks.

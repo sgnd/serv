@@ -70,6 +70,33 @@ func TestHostileCalls(t *testing.T) {
 			m.Load(0x3100, []byte("a\x00b\x00"))
 			return func(i uint64) { sys(m, 38, atHere, 0x3100+i%2*2, atHere, 0x3102-i%2*2) }
 		},
+		"a byte is left of each block": func(m *Machine) func(uint64) {
+			fd := file(m, "f", 0)
+			return func(i uint64) {
+				end := (i%4095 + 1) * BlockSize
+				if i%4095 == 0 {
+					fd = file(m, fmt.Sprint("f", i), 0)
+				}
+				sys(m, 68, fd, 0x9000, 1, end-1)
+				sys(m, 46, fd, end-BlockSize+1)
+			}
+		},
+		"long files that are cut": func(m *Machine) func(uint64) {
+			return func(i uint64) { sys(m, 46, file(m, fmt.Sprint("f", i), MaxFile), 1) }
+		},
+		"a large read": func(m *Machine) func(uint64) {
+			fd := file(m, "f", MaxFile)
+			return func(uint64) { sys(m, 62, fd, 0, 0); sys(m, 63, fd, 1<<32, MaxFile) }
+		},
+		"pipes that were full": func(m *Machine) func(uint64) {
+			return func(uint64) {
+				sys(m, 59, 0x6000, 0)
+				r, _ := m.read(0x6000, 4)
+				w, _ := m.read(0x6004, 4)
+				sys(m, 64, w, 0x100000, pipeSize)
+				sys(m, 63, r, 0x100000, pipeSize)
+			}
+		},
 		"shared memory taken again and again": func(m *Machine) func(uint64) {
 			id := uint64(sys(m, 194, 0, PageSize, 0o1600))
 			return func(uint64) { sys(m, 196, id, 0, 0) }
@@ -82,12 +109,14 @@ func TestHostileCalls(t *testing.T) {
 			return func(uint64) { sys(m, 215, uint64(sys(m, 222, 0, PageSize, 3, 0x21, 0, 0)), PageSize) }
 		},
 		"an alarm every microsecond": func(m *Machine) func(uint64) {
+			m.write(0x6000, 8, bit(sigALRM)) // held back: the first one would end the program
+			sys(m, 135, 0, 0x6000, 0)
 			alarm(m, 1, 1)
 			return func(uint64) { sys(m, 124) }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			m := fileMachine(newCabinet())
+			m := fileMachine(drawers{newCabinet()})
 			m.Room = 128 << 20 / PageSize
 			m.write(0x9000, 1, 1)
 			turn := start(m)
@@ -96,14 +125,18 @@ func TestHostileCalls(t *testing.T) {
 				turn(calls)
 			}
 			took, steps := time.Since(began), m.Cycles-steps
+			if m.Halt != FaultRoom && steps < 30_000_000 {
+				t.Errorf("it ends early, with %d after %d calls and %d steps", m.Halt, calls, steps)
+			}
 			if held := int64(heap()) - int64(before); held > 2*128<<20 {
 				t.Errorf("it holds %d MiB, with room for 128", held>>20)
 			}
 			runtime.KeepAlive(m)
-			// A step is 10 ns; this is also right on a slow and busy computer.
+			// A step is 10 ns; this is also right on a slow and busy computer,
+			// that needs a while for the first memory of a program.
 			// The race detector makes memory many times slower, and says nothing
 			// about what a node needs.
-			if ns := took.Nanoseconds() / int64(steps+100_000); ns > 100 && !withRace() {
+			if ns := took.Nanoseconds() / int64(steps+2_000_000); ns > 100 && !withRace() {
 				t.Errorf("a step takes %d ns: %d calls, %d steps, %v", ns, calls, steps, took)
 			}
 		})
@@ -219,6 +252,16 @@ func TestSharedMemoryBeginsEmpty(t *testing.T) {
 	}
 }
 
+func TestNewSharedMemoryIsEmpty(t *testing.T) {
+	m := fileMachine(nil)
+	one := uint64(sys(m, 222, 0, PageSize, 3, 0x21, 0, 0))
+	m.write(one+PageSize, 8, 42) // no piece is there yet
+	two := uint64(sys(m, 222, 0, PageSize, 3, 0x21, 0, 0))
+	if v, _ := m.read(two, 8); two != one+PageSize || v != 0 {
+		t.Errorf("the piece at %x after %x reads %d", two, one, v)
+	}
+}
+
 // A poller that tells changes only tells every signal.
 func TestAPollerTellsEverySignal(t *testing.T) {
 	m := fileMachine(nil)
@@ -272,5 +315,22 @@ func TestALargeFileGetsAnotherName(t *testing.T) {
 	}
 	if _, _, ok := d.ReadBlocks("b"); !ok {
 		t.Error("it is gone")
+	}
+}
+
+// What is left of a cut holds at most about twice its length.
+func TestCutsLetGo(t *testing.T) {
+	for left := range 101 {
+		b := make([]byte, 100)
+		for i := range b {
+			b[i] = byte(i)
+		}
+		if got := fit(b[:left]); !bytes.Equal(got, b[:left]) || cap(got) > 2*left {
+			t.Errorf("the first %d: %d of %d", left, len(got), cap(got))
+		}
+		// The tail of a slice holds what is before it too.
+		if got := tail(b, uint64(100-left)); !bytes.Equal(got, b[100-left:]) || 2*left < 100 && left > 0 && &got[0] == &b[100-left] {
+			t.Errorf("the last %d: %d, in the old memory", left, len(got))
+		}
 	}
 }

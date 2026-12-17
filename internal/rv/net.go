@@ -577,6 +577,14 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 	return ret, true
 }
 
+// tail is what comes from a place on, see fit.
+func tail(b []byte, from uint64) []byte {
+	if uint64(len(b)) > 2*(uint64(len(b))-from) {
+		return append(make([]byte, 0, uint64(len(b))-from), b[from:]...)
+	}
+	return b[from:]
+}
+
 // answer hands what the program sent on a dialed socket to the Service,
 // request by request, and puts the answers where the program reads them.
 // It reports false when an answer does not fit.
@@ -598,9 +606,9 @@ func (m *Machine) answer(s *socket) bool {
 				m.grew(now - held)
 			}
 		}
-		s.out = s.out[used:]
+		s.out = tail(s.out, uint64(used))
 		m.Cycles += cost
-		s.in = s.in[min(s.pos, uint64(len(s.in))):]
+		s.in = tail(s.in, min(s.pos, uint64(len(s.in))))
 		s.pos = 0
 		if len(s.in)+len(reply) > MaxIO { // the program does not read: the connection ends after what it has
 			s.noMore, s.out, s.talk = true, nil, nil
@@ -963,7 +971,7 @@ func (m *Machine) pipeCall(s *socket, reads bool) uint64 {
 		m.charge(n)
 		if s.pos += n; 2*s.pos >= uint64(len(s.in)) { // what was read goes when it is most of it
 			m.charge(s.left())
-			s.in, s.pos = slices.Clone(s.in[s.pos:]), 0
+			s.in, s.pos = tail(s.in, s.pos), 0
 		}
 		if s.other != nil { // there is room again
 			m.happened(s.other)

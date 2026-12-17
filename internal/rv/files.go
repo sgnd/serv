@@ -605,11 +605,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if !inMemory(a1, n) {
 			return failed(eINVAL), true
 		}
-		if n > 0 { // pos can be past the end
-			m.Load(a1, f.piece(f.pos, n))
-		}
-		f.pos += n
 		m.charge(n)
+		m.loadFile(a1, f.stored, f.pos, n)
+		f.pos += n
 		return n, true
 	case 64: // write(file, buffer, length)
 		f := m.file(a0)

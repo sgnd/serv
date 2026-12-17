@@ -172,15 +172,27 @@ func (p *parts) resize(size uint64) {
 		p.made += slotSize * (count - have)
 	} else {
 		clear(p.slots[count:])
-		p.slots = p.slots[:count]
+		p.slots = fit(p.slots[:count])
 	}
 	if at := size % BlockSize; size < p.size && at > 0 {
 		if s := p.slots[count-1]; s.block != nil && uint64(len(s.data)) > at {
 			b := p.change(count-1, 0)
-			b.data = b.data[:at]
+			b.data = fit(b.data[:at])
 		}
 	}
 	p.size = size
+}
+
+// fit gives what was cut to s memory of its own when it is the smaller part
+// of what it was cut from: memory counts by its length. So a series of cuts
+// copies no more than what is cut off.
+func fit[T any](s []T) []T {
+	if 2*len(s) >= cap(s) {
+		return s
+	}
+	own := make([]T, len(s)) // slices.Clone can hold on to the old memory when s is empty
+	copy(own, s)
+	return own
 }
 
 // bytes is the whole content, as a copy.
@@ -254,6 +266,14 @@ func (s *stored) piece(pos, n uint64) []byte {
 	return out
 }
 
+// loadFile puts n bytes of a file, from pos on, in memory at addr. Both must
+// have them. It can be more than there is room for: then it stops.
+func (m *Machine) loadFile(addr uint64, s *stored, pos, n uint64) {
+	for at := uint64(0); at < n && m.Halt == Running; at += BlockSize {
+		m.Load(addr+at, s.piece(pos+at, min(BlockSize, n-at)))
+	}
+}
+
 func (s *stored) crc() uint32 {
 	if s.parts != nil {
 		return s.parts.crc()
@@ -274,9 +294,11 @@ func (m *Machine) resize(s *stored, size uint64) {
 	m.grewFile(s.parts)
 }
 
-// grewFile counts what was made for a file since it was counted last.
+// grewFile counts what was made for a file since it was counted last. New
+// memory has its price beside that of writing to it: the system clears it.
 func (m *Machine) grewFile(p *parts) {
 	n := p.made
+	m.Cycles += n / 64
 	p.made = 0
 	m.grew(n)
 }
