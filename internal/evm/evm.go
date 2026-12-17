@@ -170,6 +170,15 @@ func (c *Client) Append(ctx context.Context, app chain.AppID, _ chain.Address, d
 	return chain.Entry{}, errors.New("transaction succeeded without an Appended event")
 }
 
+// Forget has the next read of an app begin anew: for a node that starts
+// with its first entry again. Else every part of the log it reads is looked
+// for from the first block.
+func (c *Client) Forget(app chain.AppID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.cursors, app)
+}
+
 // Read implements chain.Chain.
 func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
 	if limit <= 0 {
@@ -180,7 +189,7 @@ func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit i
 	cur := c.cursors[app]
 	c.mu.Unlock()
 	fromBlock := uint64(0)
-	if cur.next == from {
+	if cur.next <= from {
 		fromBlock = cur.block
 	}
 	seqs := make([]string, limit)
@@ -221,7 +230,9 @@ func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit i
 	if n > 0 {
 		last := entries[n-1].Seq
 		c.mu.Lock()
-		c.cursors[app] = cursor{next: last + 1, block: blocks[last]}
+		if last >= c.cursors[app].next { // else another read got further in the meantime
+			c.cursors[app] = cursor{next: last + 1, block: blocks[last]}
+		}
 		c.mu.Unlock()
 	}
 	return entries, nil

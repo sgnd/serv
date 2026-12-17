@@ -120,7 +120,7 @@ func (n *Node) Handler() http.Handler {
 		var err error
 		var out []byte
 		if busy := n.Ask(r.Context(), func(m *state.Machine) {
-			out, err = m.SQLQuery(req.SQL, req.Args, uint64(time.Now().Unix()))
+			out, err = m.SQLQuery(req.SQL, req.Args, n.Now())
 		}); busy != nil {
 			http.Error(w, busy.Error(), http.StatusServiceUnavailable)
 			return
@@ -167,6 +167,7 @@ func Guard(next http.Handler) http.Handler {
 		if h, _, err := net.SplitHostPort(r.Host); err == nil {
 			host = h
 		}
+		host = strings.ToLower(host)
 		if local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok && local.IP.IsLoopback() {
 			if ip := net.ParseIP(host); host != "localhost" && !strings.HasSuffix(host, ".localhost") && (ip == nil || !ip.IsLoopback()) {
 				http.Error(w, "this node listens on a local address and answers only to localhost", http.StatusForbidden)
@@ -247,7 +248,7 @@ func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 	})
 	if !found && fits { // a file of the site is served whatever the headers; only the app is given them
 		if busy := n.Ask(r.Context(), func(m *state.Machine) {
-			out, err = m.Query([]byte(http.MethodGet+" "+target+"\n"), headers, uint64(time.Now().Unix()))
+			out, err = m.Query([]byte(http.MethodGet+" "+target+"\n"), headers, n.Now())
 		}); busy != nil {
 			http.Error(w, busy.Error(), http.StatusServiceUnavailable)
 			return

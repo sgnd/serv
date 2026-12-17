@@ -26,8 +26,11 @@ const (
 	pgTimeout    = 2 * time.Minute
 )
 
-// served is a node as a client works on it.
-type served struct{ *Node }
+// served is a node as a client works on it, for one message.
+type served struct {
+	*Node
+	ctx context.Context // of the message
+}
 
 func (n served) Unpaid() string {
 	if until, paid := n.Paid(); !paid {
@@ -39,8 +42,8 @@ func (n served) Unpaid() string {
 // Redis implements wire.Store. Commands that change nothing are answered
 // from the state; others are an entry of the log.
 func (n served) Redis(ctx context.Context, commands [][][]byte) (reply []byte, _ uint64, err error) {
-	now, writes := n.Now(), false
-	if busy := n.Ask(ctx, func(m *state.Machine) { reply, writes, err = m.TryRedis(now, commands) }); busy != nil {
+	writes := false
+	if busy := n.Ask(ctx, func(m *state.Machine) { reply, writes, err = m.TryRedis(n.Now(), commands) }); busy != nil {
 		return nil, 0, busy
 	}
 	if err != nil || !writes {
@@ -54,17 +57,16 @@ func (n served) Redis(ctx context.Context, commands [][][]byte) (reply []byte, _
 }
 
 func (n served) SQLQuery(sql string, args []byte) (answer []byte, err error) {
-	now := n.Now()
-	// The turn comes: what others ask ends after a set amount of work.
-	if busy := n.Ask(context.Background(), func(m *state.Machine) { answer, err = m.SQLQuery(sql, args, now) }); busy != nil {
+	if busy := n.Ask(n.ctx, func(m *state.Machine) { answer, err = m.SQLQuery(sql, args, n.Now()) }); busy != nil {
 		return nil, busy
 	}
 	return answer, err
 }
 
 func (n served) SQLColumns(sql string) (columns []string, reads bool, err error) {
-	now := n.Now()
-	n.View(func(m *state.Machine) { columns, reads, err = m.SQLColumns(sql, now) })
+	if busy := n.Ask(n.ctx, func(m *state.Machine) { columns, reads, err = m.SQLColumns(sql, n.Now()) }); busy != nil {
+		return nil, false, busy
+	}
 	return columns, reads, err
 }
 
@@ -157,7 +159,7 @@ func (n *Node) redis(ctx context.Context, c net.Conn) {
 		// Set for every command: an answer larger than the buffer is sent while it is written.
 		_ = c.SetWriteDeadline(time.Now().Add(2 * redisTimeout))
 		cmdCtx, cancel := context.WithTimeout(ctx, redisTimeout)
-		quit := talk.Answer(cmdCtx, served{n}, out, args)
+		quit := talk.Answer(cmdCtx, served{n, cmdCtx}, out, args)
 		cancel()
 		if in.Buffered() == 0 || quit { // answers of commands sent together go out together
 			if out.Flush() != nil || quit {
@@ -177,7 +179,7 @@ func (n *Node) postgres(ctx context.Context, c net.Conn) {
 		for {
 			_ = c.SetWriteDeadline(time.Now().Add(2 * pgTimeout))
 			msgCtx, cancel := context.WithTimeout(ctx, pgTimeout)
-			used, _, last := p.Answer(msgCtx, served{n}, out, sent) // an error of out shows at the flush
+			used, _, last := p.Answer(msgCtx, served{n, msgCtx}, out, sent) // an error of out shows at the flush
 			cancel()
 			if last {
 				_ = out.Flush()

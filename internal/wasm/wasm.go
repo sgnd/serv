@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -24,8 +25,22 @@ const (
 	notFound    = -1      // kv_get: no such key
 )
 
+// queryTime is how long an app may take for a question. Only this node
+// answers it, so a clock may end it. What changes the state has no such
+// limit: every node has to come to the same end.
+var queryTime = 10 * time.Second
+
 // Runtime is a state.Runner. It is safe for concurrent use.
 type Runtime struct {
+	entries *engine
+	// Questions have an engine of their own: what lets a clock end the code
+	// also makes it take more of the stack, and at which depth a call of an
+	// entry fails is part of its outcome.
+	questions *engine
+}
+
+// engine compiles code and runs it.
+type engine struct {
 	rt wazero.Runtime
 
 	mu       sync.Mutex
@@ -43,8 +58,21 @@ type call struct {
 type callKey struct{}
 
 func New(ctx context.Context) (*Runtime, error) {
-	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithMemoryLimitPages(memoryPages))
-	r := &Runtime{rt: rt, compiled: make(map[[32]byte]wazero.CompiledModule)}
+	config := wazero.NewRuntimeConfig().WithMemoryLimitPages(memoryPages)
+	entries, err := newEngine(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+	questions, err := newEngine(ctx, config.WithCloseOnContextDone(true))
+	if err != nil {
+		return nil, errors.Join(err, entries.rt.Close(ctx))
+	}
+	return &Runtime{entries, questions}, nil
+}
+
+func newEngine(ctx context.Context, config wazero.RuntimeConfig) (*engine, error) {
+	rt := wazero.NewRuntimeWithConfig(ctx, config)
+	r := &engine{rt: rt, compiled: make(map[[32]byte]wazero.CompiledModule)}
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
 		return nil, errors.Join(fmt.Errorf("setting up WASI: %w", err), rt.Close(ctx))
 	}
@@ -65,19 +93,30 @@ func New(ctx context.Context) (*Runtime, error) {
 	return r, nil
 }
 
-func (r *Runtime) Close(ctx context.Context) error { return r.rt.Close(ctx) }
+func (r *Runtime) Close(ctx context.Context) error {
+	return errors.Join(r.entries.rt.Close(ctx), r.questions.rt.Close(ctx))
+}
 
 // Run implements state.Runner.
 func (r *Runtime) Run(codeHash [32]byte, code []byte, req state.Request, store state.Store) (out []byte, err error) {
-	compiled, err := r.compile(codeHash, code)
+	e := r.entries
+	if req.Query {
+		e = r.questions
+	}
+	compiled, err := e.compile(codeHash, code)
 	if err != nil {
 		return nil, err
 	}
 	c := &call{req: req, store: store}
 	ctx := context.WithValue(context.Background(), callKey{}, c)
+	if req.Query {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, queryTime)
+		defer cancel()
+	}
 	// No name: instances of one module may run side by side. _initialize is
 	// the start function of a WASI reactor; a module without one is fine.
-	mod, err := r.rt.InstantiateModule(ctx, compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions("_initialize"))
+	mod, err := e.rt.InstantiateModule(ctx, compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions("_initialize"))
 	if err != nil {
 		return nil, fmt.Errorf("starting the app: %w", err)
 	}
@@ -92,7 +131,7 @@ func (r *Runtime) Run(codeHash [32]byte, code []byte, req state.Request, store s
 	return c.response, nil
 }
 
-func (r *Runtime) compile(hash [32]byte, code []byte) (wazero.CompiledModule, error) {
+func (r *engine) compile(hash [32]byte, code []byte) (wazero.CompiledModule, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if m, ok := r.compiled[hash]; ok {

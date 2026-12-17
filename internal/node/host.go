@@ -29,12 +29,15 @@ type Host struct {
 
 	mu      sync.Mutex
 	copies  map[string]*hosted
-	slots   chan struct{} // the questions the whole node works on at the same time
-	opening chan struct{} // the logs it replays at the same time
+	leaving map[string]*hosted // the newest copy of each name that was stopped and is not gone yet
+	slots   chan struct{}      // the questions the whole node works on at the same time
+	shared  chan struct{}      // of those, the ones an app has beside its first; the rest is for apps that have none
+	opening chan struct{}      // the logs it replays at the same time
 }
 
 // hosted is a copy of one app in a Host.
 type hosted struct {
+	ctx  context.Context // ends when the copy is told to stop
 	stop context.CancelFunc
 	done chan struct{} // closed when the copy is gone
 
@@ -43,20 +46,23 @@ type hosted struct {
 	h  http.Handler
 }
 
-// Set makes apps the ones that run. It does not wait for them to start, but
-// for those that are stopped. It must not be called by two at a time.
+// Set makes apps the ones that run. It waits neither for those that start nor
+// for those that stop; Wait does that. An app that is asked for again while
+// its old copy is still there starts when that is gone. What runs ends with
+// ctx too, requests included.
 func (h *Host) Set(ctx context.Context, apps []string) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.copies == nil {
-		h.copies = map[string]*hosted{}
-		h.slots = make(chan struct{}, max(perApp+1, runtime.NumCPU()))
+		h.copies, h.leaving = map[string]*hosted{}, map[string]*hosted{}
+		slots := max(2*perApp, runtime.NumCPU())
+		h.slots, h.shared = make(chan struct{}, slots), make(chan struct{}, slots/2)
 		h.opening = make(chan struct{}, max(1, runtime.NumCPU()/2))
 	}
-	var gone []*hosted
 	for name, c := range h.copies {
 		if !slices.Contains(apps, name) {
 			c.stop()
-			gone = append(gone, c)
+			h.leaving[name] = c
 			delete(h.copies, name)
 		}
 	}
@@ -65,18 +71,43 @@ func (h *Host) Set(ctx context.Context, apps []string) {
 			continue
 		}
 		ctx, stop := context.WithCancel(ctx)
-		c := &hosted{stop: stop, done: make(chan struct{})}
+		c := &hosted{ctx: ctx, stop: stop, done: make(chan struct{})}
 		h.copies[name] = c
+		before := h.leaving[name]
 		go func() {
-			defer close(c.done)
+			defer h.left(name, c)
 			defer stop()
+			if before != nil {
+				<-before.done
+			}
 			h.run(ctx, name, c)
 		}()
 	}
-	h.mu.Unlock()
-	for _, c := range gone {
-		<-c.done
+}
+
+// left notes that a copy is gone.
+func (h *Host) left(name string, c *hosted) {
+	close(c.done)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.leaving[name] == c {
+		delete(h.leaving, name)
 	}
+}
+
+// Wait waits until every copy that was stopped is gone, or ctx ends.
+func (h *Host) Wait(ctx context.Context) error {
+	h.mu.Lock()
+	leaving := maps.Clone(h.leaving)
+	h.mu.Unlock()
+	for name, c := range leaving {
+		select {
+		case <-c.done:
+		case <-ctx.Done():
+			return fmt.Errorf("app %s does not stop: %w", name, ctx.Err())
+		}
+	}
+	return nil
 }
 
 // Apps tells the apps that were asked for, and whether each serves by now.
@@ -100,7 +131,7 @@ func (h *Host) run(ctx context.Context, name string, c *hosted) {
 		return // ctx ended
 	}
 	defer free()
-	n.slots = append(n.slots, h.slots)
+	n.shared, n.host = h.shared, h.slots
 	c.mu.Lock()
 	c.n, c.h = n, n.Handler()
 	c.mu.Unlock()
@@ -177,7 +208,11 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the app is starting", http.StatusServiceUnavailable)
 		return
 	}
-	c.h.ServeHTTP(w, r)
+	// What the request waits for, the chain or its turn, ends with the copy.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	defer context.AfterFunc(c.ctx, cancel)()
+	c.h.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // ReadApps reads a list of apps: one name on a line; an empty line and one

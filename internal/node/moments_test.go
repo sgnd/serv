@@ -210,3 +210,133 @@ func TestQuestionsWaitForTheirTurn(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// endless is a chain to which somebody writes whenever it is read.
+type endless struct {
+	chain.Chain
+	away bool // after the first read nothing can be read
+	read bool
+}
+
+func (e *endless) Read(ctx context.Context, app chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
+	if e.away && e.read {
+		return nil, errors.New("the chain is away")
+	}
+	e.read = true
+	entries, err := e.Chain.Read(ctx, app, from, limit)
+	if err == nil && !e.away {
+		_, err = e.Chain.Append(ctx, app, chain.Address{9}, state.EncodeKVSet("b", nil))
+	}
+	return entries, err
+}
+
+func (e *endless) Head(ctx context.Context, app chain.AppID) (uint64, chain.Hash, error) {
+	if e.away {
+		return 0, chain.Hash{}, errors.New("the chain is away")
+	}
+	return e.Chain.Head(ctx, app)
+}
+
+// A write is answered after its own entry, however much others write and
+// also when the chain goes away right after it.
+func TestAWriteEndsWithItsEntry(t *testing.T) {
+	for _, away := range []bool{false, true} {
+		n := New(&endless{Chain: &chain.Mem{}, away: away}, chain.AppID{1}, chain.Address{1}, nil)
+		within(t, "a write", func() {
+			if _, err := n.Write(t.Context(), state.EncodeKVSet("a", []byte("1"))); err != nil {
+				t.Errorf("away %v: %v", away, err)
+			}
+		})
+	}
+}
+
+// counting counts the databases that are open at the same time.
+type counting struct {
+	state.SQLEngine
+	mu       sync.Mutex
+	in, most int
+}
+
+func (c *counting) Columns(image []byte, now uint64, sql string) ([]string, bool, uint64, error) {
+	c.mu.Lock()
+	c.in++
+	c.most = max(c.most, c.in)
+	c.mu.Unlock()
+	defer func() { c.mu.Lock(); c.in--; c.mu.Unlock() }()
+	time.Sleep(20 * time.Millisecond)
+	return c.SQLEngine.Columns(image, now, sql)
+}
+
+func TestPreparingWaitsForItsTurn(t *testing.T) {
+	n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{1}, nil)
+	engine := &counting{SQLEngine: n.machine.SQL}
+	n.machine.SQL = engine
+	if _, err := n.Write(t.Context(), state.EncodeSQL("CREATE TABLE t(a)", nil)); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 4 * perApp {
+		wg.Go(func() {
+			if columns, _, err := (served{n, t.Context()}).SQLColumns("SELECT a FROM t"); err != nil || len(columns) != 1 {
+				t.Error(columns, err)
+			}
+		})
+	}
+	wg.Wait()
+	if engine.most != perApp {
+		t.Errorf("%d databases open at the same time, want %d", engine.most, perApp)
+	}
+}
+
+// The turn that is free for the first question of an app goes to one of its
+// questions that wait, not only to a new one.
+func TestAWaitingQuestionBecomesTheFirst(t *testing.T) {
+	n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{1}, nil)
+	n.shared, n.host = make(chan struct{}, 1), make(chan struct{}, 2)
+	n.shared <- struct{}{} // another app has it, for good
+	n.host <- struct{}{}
+	in, out := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	for range perApp {
+		wg.Go(func() {
+			if err := n.Ask(t.Context(), func(*state.Machine) { in <- struct{}{}; <-out }); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	within(t, "one question after the other", func() {
+		for range perApp {
+			<-in
+			out <- struct{}{}
+		}
+	})
+	wg.Wait()
+}
+
+// Who has the answer to a write reads what it did, also while others
+// follow the same log.
+func TestAReadAfterAWriteSeesIt(t *testing.T) {
+	n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{1}, nil)
+	ctx, stop := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				_ = n.Sync(ctx)
+			}
+		})
+	}
+	for i := range 3000 {
+		want := fmt.Sprint(i)
+		if _, err := n.Write(ctx, state.EncodeKVSet("a", []byte(want))); err != nil {
+			t.Fatal(err)
+		}
+		n.View(func(m *state.Machine) {
+			if v, _ := m.KV("a"); string(v) != want {
+				t.Errorf("read %q after %q was written", v, want)
+			}
+		})
+	}
+	stop()
+	wg.Wait()
+}

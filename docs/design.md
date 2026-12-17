@@ -188,7 +188,7 @@ Known limits of files: a folder is there only while a file is in it; a file a pr
 writes is at most 1 MiB, and one request keeps at most 64 MiB; memory asked for
 at a high address (`MAP_FIXED`) uses up the addresses below it. A request may take 250 million steps, and bytes moved by system calls count as steps. What files and
 pipes hold outside the memory of the program takes room as memory does. A
-read-only request still holds the node's lock while it runs.
+read-only request is answered from a picture of the app and holds up no write.
 
 Known limits of processes: at most 64, with 1024 threads together, 512 numbers
 each and 256 locks on a file; a sleep that a signal ends does not tell the time
@@ -218,6 +218,7 @@ payment.
 - **Code must be deterministic.** An app sees a fixed clock and fixed random numbers; it cannot call the network. Ordinary containers are not deterministic, which is why they need the Linux virtual machine above.
 - **Someone must run nodes.** Until the operator network exists, that is you, on any computer. That computer is replaceable; it is not yet "nobody's".
 - **A reader trusts the node it asks** until state roots are checked on the chain.
-- **An app can loop forever**: there is no metering yet, so only deploy code you trust.
+- **An app of WebAssembly can loop forever** when it is written to: there is no metering for it yet, so only deploy code you trust. A question to it ends after ten seconds, and Linux programs have a limit of steps.
+- **Apps in one node share that computer.** When it has no memory left the node ends, with all its apps. And apps at names of one domain (`shop.example.com`, `blog.example.com`) can set cookies for each other in a browser, as any two sites there can: give apps that do not trust each other domains of their own.
 - **The HTTP API of a node has no sign-in.** It listens on a local address.
 - **Signatures are the chain's own (secp256k1), not post-quantum.** That waits on the chains.
