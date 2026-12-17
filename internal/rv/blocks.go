@@ -125,11 +125,32 @@ func (p *parts) write(data []byte, pos uint64) (blocks uint64) {
 	for len(data) > 0 {
 		at := pos % BlockSize
 		n := min(uint64(len(data)), BlockSize-at)
+		if s := &p.slots[pos/BlockSize]; s.block == nil && allZero(data[:n]) { // as it is
+			s.changed = true
+			data, pos = data[n:], pos+n
+			blocks++
+			continue
+		}
 		copy(p.change(pos/BlockSize, at+n).data[at:], data[:n])
 		data, pos = data[n:], pos+n
 		blocks++
 	}
 	return blocks
+}
+
+func allZero(data []byte) bool {
+	for len(data) >= 8 {
+		if binary.NativeEndian.Uint64(data) != 0 {
+			return false
+		}
+		data = data[8:]
+	}
+	for _, b := range data {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // resize makes the file longer, with zeros, or shorter.

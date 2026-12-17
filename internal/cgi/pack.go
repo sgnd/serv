@@ -39,6 +39,7 @@ const StartName = ".serv/start"
 type Start struct {
 	Container string   // its name, and the folder its files are in; empty: the package is one container
 	After     []string // the containers that have to end well before it starts
+	Ready     []string // those that have to listen before it starts
 	Front     int      // of the first: the port requests from outside go to; 0: where it listens
 	Args      []string // the program, found in PATH when it has no "/", and its arguments
 	Env       []string // "NAME=value"
@@ -69,6 +70,9 @@ func (s Start) write(out *bytes.Buffer) {
 	for _, name := range s.After {
 		out.WriteString("after " + escape.Replace(name) + "\n")
 	}
+	for _, name := range s.Ready {
+		out.WriteString("ready " + escape.Replace(name) + "\n")
+	}
 	if s.Front != 0 {
 		out.WriteString("front " + strconv.Itoa(s.Front) + "\n")
 	}
@@ -98,12 +102,14 @@ func readStart(text []byte) ([]Start, error) {
 			}
 			if s.Container != "" {
 				all = append(all, s)
-			} else if len(s.Args)+len(s.Env)+len(s.Folder)+len(s.After)+s.Front > 0 {
+			} else if len(s.Args)+len(s.Env)+len(s.Folder)+len(s.After)+len(s.Ready)+s.Front > 0 {
 				return nil, fmt.Errorf("the file %q has lines before its first container", StartName)
 			}
 			s = Start{Container: value}
 		case "after":
 			s.After = append(s.After, value)
+		case "ready":
+			s.Ready = append(s.Ready, value)
 		case "front":
 			port, err := strconv.ParseUint(value, 10, 16)
 			if err != nil || port == 0 || len(all) > 0 {
@@ -146,7 +152,7 @@ const (
 	// maxPath is the most folders of PATH where its program is looked for.
 	maxPath = 64
 	// maxUnpacked is the most bytes of a package that came packed with gzip.
-	maxUnpacked = 128 << 20
+	maxUnpacked = 256 << 20
 )
 
 // pack is a package as a run sees it.
@@ -165,6 +171,7 @@ type run struct {
 	args    []string // its name, and its arguments
 	folder  string   // where it is started: a clean name, below that of its container
 	after   []int    // Start.After, as places in the list from 1
+	ready   []int    // and Start.Ready
 }
 
 var gzipMagic = []byte("\x1f\x8b\x08")
@@ -459,12 +466,16 @@ func (p *pack) start(looked int) error {
 	}
 	for _, s := range all {
 		r := run{Start: s}
-		for _, name := range s.After {
+		for n, name := range slices.Concat(s.After, s.Ready) {
 			i := slices.IndexFunc(all, func(o Start) bool { return o.Container == name })
 			if i < 0 || name == s.Container {
 				return fmt.Errorf("the container %q waits for %q, which is no other container of the package", s.Container, name)
 			}
-			r.after = append(r.after, i+1)
+			if n < len(s.After) {
+				r.after = append(r.after, i+1)
+			} else {
+				r.ready = append(r.ready, i+1)
+			}
 		}
 		root := ""
 		if s.Container != "" {
@@ -624,6 +635,8 @@ type tree struct {
 	work   uint64   // what following links cost since Work was asked
 	listed bool     // names holds them all
 	names  []string // the stored files, in order
+
+	volumes map[string]bool // whether each was filled, as far as it was asked
 }
 
 // Follow implements rv.Follower.
@@ -656,6 +669,9 @@ func (t *tree) Read(name string) ([]byte, bool) {
 			copy(data[i*rv.BlockSize:], b)
 		}
 		return data, true
+	}
+	if t.filled(name) {
+		return nil, false
 	}
 	data, ok := t.pack.files[name]
 	if !ok && name == "etc/hosts" {
@@ -823,6 +839,9 @@ func (t *tree) List(folder string) (entries []string, ok bool, work uint64) {
 	folder = t.Follow(folder)
 	entries, ok = t.pack.folders[folder]
 	entries = slices.Clone(entries)
+	if t.filled(folder) { // its folders are there, and its links
+		entries = slices.DeleteFunc(entries, func(name string) bool { _, file := t.pack.files[folder+"/"+name]; return file })
+	}
 	prefix := ""
 	if folder != "" {
 		prefix = folder + "/"

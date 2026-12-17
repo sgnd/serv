@@ -29,7 +29,19 @@ type Container struct {
 	Folder     string   // empty: that of the image
 	Front      int      // of the first: the port requests from outside go to
 	After      []string
+	Ready      []string // those that have to listen before it starts
 	Mounts     []Mount
+	// Database: it is started once before the app is deployed, and what it
+	// makes in the volumes of its image comes with the app.
+	Database bool
+
+	image *opened // what Archive holds, when it was read before
+}
+
+// opened is an image that was read.
+type opened struct {
+	files map[string]node
+	said
 }
 
 // Mount puts something else at a path of a container.
@@ -47,7 +59,7 @@ type Mount struct {
 // are texts that must not be in the package, in small letters or capitals. The app is
 // started here once: one that does not come to listen is not worth paying for.
 func Compose(ctx context.Context, containers []Container, inside []string, secrets []string, engine state.SQLEngine, log io.Writer) ([]byte, error) {
-	files, variables, err := together(ctx, containers, inside)
+	files, variables, err := together(ctx, containers, inside, log)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +77,7 @@ func Compose(ctx context.Context, containers []Container, inside []string, secre
 
 // together is the files of all containers, each in its own folder, with how
 // they are started, and the names of the variables in their environments.
-func together(ctx context.Context, containers []Container, inside []string) (all map[string]node, variables []string, err error) {
+func together(ctx context.Context, containers []Container, inside []string, log io.Writer) (all map[string]node, variables []string, err error) {
 	if len(containers) > rv.MaxContainers {
 		return nil, nil, fmt.Errorf("the app has %d containers; the most is %d", len(containers), rv.MaxContainers)
 	}
@@ -79,10 +91,19 @@ func together(ctx context.Context, containers []Container, inside []string) (all
 	all = map[string]node{}
 	var starts []cgi.Start
 	public, placed := map[string]bool{}, map[string]node{}
-	for _, c := range containers {
-		files, start, err := read(ctx, c.Archive)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", c.Name, err)
+	for i, c := range containers {
+		if c.image == nil {
+			files, start, err := read(ctx, c.Archive)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", c.Name, err)
+			}
+			c.image = &opened{files, start}
+		}
+		files, start := c.image.files, c.image.said
+		if c.Database {
+			if c, err = c.prepare(ctx, log); err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", c.Name, err)
+			}
 		}
 		s, err := c.start(start.entrypoint, start.command, start.env, start.folder)
 		if err != nil {
@@ -96,6 +117,9 @@ func together(ctx context.Context, containers []Container, inside []string) (all
 			public[name] = true
 		}
 		s.Folder = folder(files, s.Folder)
+		if i > 0 { // requests from outside go to the first
+			s.Front = 0
+		}
 		starts = append(starts, s)
 		for _, m := range c.Mounts {
 			if m.Volume != "" {
@@ -143,7 +167,7 @@ func (c Container) start(entrypoint, command, env []string, dir string) (cgi.Sta
 	if c.Command != nil {
 		command = c.Command
 	}
-	s := cgi.Start{Container: c.Name, After: c.After, Front: c.Front, Args: slices.Concat(entrypoint, command), Env: slices.Concat(c.Env, env), Folder: dir}
+	s := cgi.Start{Container: c.Name, After: c.After, Ready: c.Ready, Front: c.Front, Args: slices.Concat(entrypoint, command), Env: slices.Concat(c.Env, env), Folder: dir}
 	if c.Folder != "" {
 		s.Folder = path.Join("/", dir, c.Folder)
 	}

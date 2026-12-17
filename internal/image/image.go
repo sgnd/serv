@@ -121,6 +121,8 @@ type config struct {
 		Cmd        []string
 		Env        []string
 		WorkingDir string
+		Volumes    map[string]struct{}
+		StopSignal string
 	} `json:"config"`
 }
 
@@ -143,6 +145,8 @@ type node struct {
 type said struct {
 	entrypoint, command, env []string
 	folder                   string
+	volumes                  []string // the folders that outlive a container
+	signal                   string   // that ends it
 }
 
 // Pack reads the archive of an image and makes a package of it: its files,
@@ -210,7 +214,7 @@ func read(ctx context.Context, archive []byte) (map[string]node, said, error) {
 	if !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "HOME=") }) {
 		env = append(slices.Clone(env), "HOME=/root") // as docker does for the user root
 	}
-	return files, said{c.Config.Entrypoint, c.Config.Cmd, env, c.Config.WorkingDir}, nil
+	return files, said{c.Config.Entrypoint, c.Config.Cmd, env, c.Config.WorkingDir, slices.Sorted(maps.Keys(c.Config.Volumes)), c.Config.StopSignal}, nil
 }
 
 // finish makes the package. With trial it is started here once in any case,

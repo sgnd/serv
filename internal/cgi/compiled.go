@@ -43,8 +43,12 @@ func Compiled(ctx context.Context, code []byte, engine state.SQLEngine) (modules
 		return nil, false, "", err
 	}
 	kept := state.Scratch(engine, 0)
-	m, err := p.load(&tree{store: kept, pack: p, starts: true, modules: true}, DefaultPages)
+	files := &tree{store: kept, pack: p, starts: true, modules: true}
+	m, err := p.load(files, DefaultPages)
 	if err != nil {
+		return nil, false, "", err
+	}
+	if err := files.fill(); err != nil {
 		return nil, false, "", err
 	}
 	m.Service = services(kept)
@@ -101,7 +105,7 @@ func (p *pack) load(files *tree, each int) (*rv.Machine, error) {
 		if r.Container == "" && !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "PORT=") }) {
 			env = append(env, "PORT="+strconv.Itoa(rv.FrontPort))
 		}
-		programs = append(programs, rv.Program{Code: r.program, Name: r.name, Args: r.args, Env: env, Folder: r.folder, Root: r.Container, After: r.after})
+		programs = append(programs, rv.Program{Code: r.program, Name: r.name, Args: r.args, Env: env, Folder: r.folder, Root: r.Container, After: r.after, Ready: r.ready})
 	}
 	m, err := rv.Start(programs, files, p.room(each))
 	if err != nil {

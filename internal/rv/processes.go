@@ -39,6 +39,7 @@ type process struct {
 	place   uint64   // of its container, from 1; 0: there is only one
 	main    bool     // its container was started with it, and ends with it
 	after   []uint64 // the containers that have to end well before it starts
+	ready   []uint64 // places of those that have to listen, and have nothing more to do, before it starts
 	numbers []number // of its files and sockets
 	runs    string   // the file of its program, as it calls it; empty when that is not known
 	user    uint64   // who it says it is; everyone may do everything
@@ -548,8 +549,9 @@ func (m *Machine) hashProcesses(state []byte) []byte {
 		if p.parent != nil {
 			parent = p.parent.id
 		}
-		add(p.id, parent, p.group, uint64(p.holds), b2u(p.ended), p.status, p.pending, p.place, b2u(p.main), uint64(len(p.after)), p.user, p.team, p.orphan, p.alarm, p.every)
+		add(p.id, parent, p.group, uint64(p.holds), b2u(p.ended), p.status, p.pending, p.place, b2u(p.main), uint64(len(p.after)), uint64(len(p.ready)), p.user, p.team, p.orphan, p.alarm, p.every)
 		add(p.after...)
+		add(p.ready...)
 		state = append(append(append(append(state, p.root...), 0), p.runs...), 0)
 		for _, a := range p.actions {
 			add(a.handler, a.flags, a.mask)

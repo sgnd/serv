@@ -1,6 +1,7 @@
 package rv
 
 import (
+	"bytes"
 	"fmt"
 	"math/rand"
 	"runtime/debug"
@@ -125,6 +126,7 @@ func TestTheFirstNumberIsGivenOnce(t *testing.T) {
 // runs, not only when it has ended.
 func TestFilesTakeRoom(t *testing.T) {
 	m := fileMachine(shelf{})
+	m.Load(0x10000, bytes.Repeat([]byte{1}, MaxIO))
 	m.Room = 8 << 20 / PageSize
 	for i := 0; i < 20 && m.Halt == Running; i++ {
 		if fd := uint64(open(m, fmt.Sprint("f", i), 0x42)); sys(m, 64, fd, 0x10000, MaxIO) != MaxIO {

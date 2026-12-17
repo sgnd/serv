@@ -156,6 +156,7 @@ func TestARemovedFileTakesRoom(t *testing.T) {
 	c := &cabinet{shelf: shelf{}, sizes: map[string]uint64{}, blocks: map[string][]byte{}}
 	m := fileMachine(c)
 	fd := uint64(open(m, "f", 0x42))
+	m.Load(0x10000, bytes.Repeat([]byte{1}, MaxIO))
 	sys(m, 64, fd, 0x10000, MaxIO)
 	sys(m, 82, fd)
 	if n := m.OpenSize(); n > 64<<10 {

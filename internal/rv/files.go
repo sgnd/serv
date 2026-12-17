@@ -65,8 +65,8 @@ type stored struct {
 	name  string
 	data  []byte // of a file that is only read
 	parts *parts // of one that is written to, or is kept in blocks; then data is nil
-	dirty bool // differs from what Files holds
-	gone  bool // its name was removed: what is written goes nowhere
+	dirty bool   // differs from what Files holds
+	gone  bool   // its name was removed: what is written goes nowhere
 	locks []lock
 
 	digest [32]byte // of the entries of a folder, or of data that cannot change
@@ -322,7 +322,7 @@ func (m *Machine) exists(name string) bool {
 	if _, ok := m.look(name); ok {
 		return true
 	}
-	if _, ok := m.device(name); ok {
+	if _, ok := m.device(name); ok || m.named(name) != nil {
 		return true
 	}
 	_, ok := m.list(name)
@@ -363,6 +363,11 @@ func (m *Machine) fileName(folder, addr uint64) (name string, wrong uint64) {
 		}
 		raw = append(raw, byte(b))
 	}
+	return m.nameOf(folder, raw)
+}
+
+// nameOf is the same for a name that was read already.
+func (m *Machine) nameOf(folder uint64, raw []byte) (name string, wrong uint64) {
 	const here = -100 // atFolder, as the program writes it
 	if len(raw) == 0 {
 		return "", eNOENT
@@ -407,6 +412,17 @@ func (m *Machine) flush(f *openFile) bool {
 	return true
 }
 
+// keeps is how many bytes of files the run may have kept.
+func (m *Machine) keeps() uint64 {
+	if m.Keeps > 0 {
+		return m.Keeps
+	}
+	return MaxKept
+}
+
+// Made is the folders the program made that are there still, in order.
+func (m *Machine) Made() []string { return slices.Clone(m.made) }
+
 // largest is how long a file may become.
 func (m *Machine) largest() uint64 {
 	if _, can := m.Files.(Blocks); can {
@@ -421,7 +437,7 @@ func (m *Machine) keep(name string, p *parts) bool {
 	if p.size <= BlockSize || !can {
 		m.charge(2 * p.size)
 		m.kept += fileSize + p.size
-		if m.Files == nil || m.kept > MaxKept || m.Files.Write(name, p.bytes()) != nil {
+		if m.Files == nil || m.kept > m.keeps() || m.Files.Write(name, p.bytes()) != nil {
 			return false
 		}
 		p.kept(false)
@@ -439,7 +455,7 @@ func (m *Machine) keep(name string, p *parts) bool {
 	m.charge(2 * n)
 	m.Cycles += uint64(len(blocks))
 	m.kept += fileSize + n
-	if m.kept > MaxKept || to.WriteBlocks(name, p.size, blocks, changed) != nil {
+	if m.kept > m.keeps() || to.WriteBlocks(name, p.size, blocks, changed) != nil {
 		return false
 	}
 	p.kept(true)
@@ -524,6 +540,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if n, ok := m.device(name); ok {
 			n.closes = closing(a2)
 			return m.place(n, 0), true
+		}
+		if strings.HasPrefix(name, m.rooted("dev/shm")+"/") { // a file that is shared memory: not there, and shmget is
+			return failed(eNOENT), true
 		}
 		var kept *stored
 		exists := false
@@ -786,6 +805,13 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case m.Files == nil:
 			return failed(eNOENT), true
 		}
+		if m.named(name) != nil {
+			ret := m.stat(a2, name, nil, false)
+			if ret == 0 {
+				m.write(a2+16, 4, 0o140777)
+			}
+			return ret, true
+		}
 		file, exists := m.look(name)
 		if !exists {
 			if _, ok := m.device(name); ok {
@@ -949,6 +975,10 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		}
 		if m.Files == nil {
 			return failed(eNOENT), true
+		}
+		if s := m.named(name); s != nil && a2&folder == 0 { // nobody finds it any more
+			s.path = ""
+			return 0, true
 		}
 		if name != "" && a2&folder == 0 {
 			removed := m.Files.Remove(name)

@@ -31,7 +31,7 @@ func (m *Machine) settling(socks []*socket) bool {
 		return false
 	}
 	return slices.ContainsFunc(m.processes, func(p *process) bool {
-		return p.main && !p.ended && !slices.ContainsFunc(socks, func(s *socket) bool { return s.kind == sockListening && s.place == p.place })
+		return p.main && !p.ended && !slices.ContainsFunc(socks, func(s *socket) bool { return s.kind == sockListening && !s.local && s.place == p.place })
 	})
 }
 
@@ -46,6 +46,10 @@ type Program struct {
 	// After are the places, from 1, of the programs in the list that have to
 	// end well before this one starts.
 	After []int
+	// Ready are the places of those that have to listen first, and to have
+	// nothing more to do. One that never does is not waited for longer than
+	// settleTime.
+	Ready []int
 }
 
 // Start is a machine that runs these programs, each in a container. Requests
@@ -77,7 +81,10 @@ func Start(programs []Program, files Files, room int) (*Machine, error) {
 			for _, n := range p.After {
 				c.after = append(c.after, uint64(n))
 			}
-			m.threads[c.id-1].held = len(c.after) > 0
+			for _, n := range p.Ready {
+				c.ready = append(c.ready, uint64(n))
+			}
+			m.threads[c.id-1].held = c.waits()
 		}
 	}
 	if len(programs) > 1 {
@@ -130,11 +137,43 @@ func (m *Machine) Containers() []State {
 	}
 	for _, p := range mains {
 		all[p.place-1] = State{
-			Listens: slices.ContainsFunc(socks, func(s *socket) bool { return s.kind == sockListening && s.place == p.place }),
-			Held:    len(p.after) > 0,
+			Listens: slices.ContainsFunc(socks, func(s *socket) bool { return s.kind == sockListening && !s.local && s.place == p.place }),
+			Held:    p.waits(),
 		}
 	}
 	return all
+}
+
+// waits reports whether a container waits for others before it starts.
+func (p *process) waits() bool { return len(p.after)+len(p.ready) > 0 }
+
+// letGo starts the containers that waited for others to be ready: nothing
+// runs at this moment, so who listens is. alarm says whether somebody will
+// wake up. It reports whether one starts.
+func (m *Machine) letGo(alarm bool, socks []*socket) bool {
+	if m.settle == 0 {
+		return false
+	}
+	going := false
+	for _, p := range m.processes {
+		if len(p.ready) == 0 {
+			continue
+		}
+		m.Cycles += uint64(len(socks) + len(m.processes))
+		rest := slices.DeleteFunc(slices.Clone(p.ready), func(place uint64) bool { // copies of the machine have the old list
+			return !alarm || m.now() >= m.settle ||
+				slices.ContainsFunc(m.exits, func(e exit) bool { return e.place == place }) ||
+				slices.ContainsFunc(socks, func(s *socket) bool { return s.kind == sockListening && !s.local && s.place == place })
+		})
+		if len(rest) == len(p.ready) {
+			continue
+		}
+		p.ready = rest
+		if !p.waits() {
+			m.threads[p.id-1].held, going = false, true
+		}
+	}
+	return going
 }
 
 // exit is how the container at a place ended, as wait tells it.
@@ -155,7 +194,7 @@ func (m *Machine) contained(p *process) {
 	for _, o := range m.processes {
 		if i := slices.Index(o.after, p.place); i >= 0 {
 			o.after = slices.Delete(slices.Clone(o.after), i, i+1)
-			m.threads[o.id-1].held = len(o.after) > 0
+			m.threads[o.id-1].held = o.waits()
 		}
 	}
 }

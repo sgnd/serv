@@ -71,17 +71,12 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 
 	var containers []image.Container
 	var inside []string
-	redis, postgres := "", ""
+	redis := ""
 	for _, s := range p.Services {
-		if s.Kind != compose.App {
+		if s.Kind == compose.Redis {
 			inside = append(append(inside, s.Name), s.Names...)
 			if len(s.Ports) > 0 {
-				addr := "127.0.0.1:" + strconv.Itoa(s.Ports[0].Host)
-				if s.Kind == compose.Redis {
-					redis = addr
-				} else {
-					postgres = addr
-				}
+				redis = "127.0.0.1:" + strconv.Itoa(s.Ports[0].Host)
 			}
 			continue
 		}
@@ -116,7 +111,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	if err := deployCode(ctx, n, p.Name, code, stdout); err != nil {
 		return err
 	}
-	return serve(ctx, n, "127.0.0.1:"+strconv.Itoa(p.Services[0].Ports[0].Host), redis, postgres, follow, stdout, banner)
+	return serve(ctx, n, "127.0.0.1:"+strconv.Itoa(p.Services[0].Ports[0].Host), redis, "", follow, stdout, banner)
 }
 
 // composeEnv gives the variables a compose file can name: those of this
@@ -154,7 +149,7 @@ func composeEnv(root *os.Root, stdout io.Writer) (env func(string) (string, bool
 // container builds or fetches the image of a service with docker, and reads
 // what is mounted in it.
 func container(ctx context.Context, root *os.Root, project string, s compose.Service, stdout, stderr io.Writer) (image.Container, error) {
-	c := image.Container{Name: s.Name, Names: s.Names, Entrypoint: s.Entrypoint, Command: s.Command, Env: s.Env, Folder: s.Dir, After: s.After}
+	c := image.Container{Name: s.Name, Names: s.Names, Entrypoint: s.Entrypoint, Command: s.Command, Env: s.Env, Folder: s.Dir, After: s.After, Ready: s.Ready, Database: s.Kind == compose.Postgres}
 	if len(s.Ports) > 0 {
 		c.Front = s.Ports[0].Container
 	}

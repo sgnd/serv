@@ -102,6 +102,8 @@ type Machine struct {
 	input     []byte               // what standard input gives
 	inputRead uint64               // how much of it was read
 	alarms    bool                 // some process may have an alarm
+	Keeps     uint64               // the most bytes of files it may have kept; 0: MaxKept
+	locals    uint64               // how many local sockets had a name so far
 	made      []string             // folders the program made, in order: they are there when they are empty too
 	output    []byte               // what was written to standard output, and to standard error
 	errors    []byte

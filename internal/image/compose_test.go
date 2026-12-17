@@ -41,7 +41,7 @@ func TestImagesBecomeOneApp(t *testing.T) {
 			{Target: "var/deep/x/conf", File: []byte("y")}, {Target: "var/data", Files: map[string][]byte{"new": []byte("n")}}, {Target: "var/data/seed"},
 		}},
 	}
-	all, variables, err := together(ctx, list, []string{"db", "cache"})
+	all, variables, err := together(ctx, list, []string{"db", "cache"}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestImagesBecomeOneApp(t *testing.T) {
 	if _, there := got["web/srv/app/old.py"]; there {
 		t.Error("what a mounted folder covers is still there")
 	}
-	again, _, err := together(ctx, list, []string{"db", "cache"})
+	again, _, err := together(ctx, list, []string{"db", "cache"}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,14 +150,14 @@ func TestImagesThatMakeNoApp(t *testing.T) {
 func TestTwoContainersWithTheSameMounts(t *testing.T) {
 	img := saved(t, about, archive(t, entry{name: "opt/run", data: string(elf)}, entry{name: "app/src/a", data: "1"}, entry{name: "app/b", data: "2"}))
 	settings := []Mount{{Target: "etc", Volume: "e"}}
-	if _, _, err := together(context.Background(), []Container{{Name: "web", Archive: img, Mounts: append(settings, Mount{Target: "etc/hosts", File: []byte("x")})}, {Name: "worker", Archive: img, Mounts: settings}}, nil); err != nil {
+	if _, _, err := together(context.Background(), []Container{{Name: "web", Archive: img, Mounts: append(settings, Mount{Target: "etc/hosts", File: []byte("x")})}, {Name: "worker", Archive: img, Mounts: settings}}, nil, io.Discard); err != nil {
 		t.Error(err) // etc/hosts is serv's own
 	}
 	mounts := []Mount{
 		{Target: "app", Volume: "code"}, {Target: "app/src", Volume: "src"}, {Target: "app/src/deep", Volume: "deep"},
 		{Target: "app/conf", Files: map[string][]byte{"c": []byte("3"), "d": []byte("4")}}, {Target: "app/conf/c", File: []byte("5")},
 	}
-	all, _, err := together(context.Background(), []Container{{Name: "web", Archive: img, Mounts: mounts}, {Name: "worker", Archive: img, Mounts: mounts}}, nil)
+	all, _, err := together(context.Background(), []Container{{Name: "web", Archive: img, Mounts: mounts}, {Name: "worker", Archive: img, Mounts: mounts}}, nil, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

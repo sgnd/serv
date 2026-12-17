@@ -19,8 +19,8 @@ type Kind int
 
 const (
 	App      Kind = iota // a container of the app
-	Postgres             // the SQL database of the app
-	Redis                // its cache and queue
+	Postgres             // a container too: a database, whose files are made before the app is deployed
+	Redis                // the cache and queue serv has itself
 )
 
 // Project is a compose file.
@@ -55,7 +55,8 @@ type Service struct {
 	Ports      []Port
 	Mounts     []Mount
 	After      []string // the services that have to end well before it starts
-	healthy    []string // those that should be ready; they start together
+	Ready      []string // those that have to listen before it starts
+	needs      []string // all it names in "depends_on"
 	optional   []string // those of After that may be left out of the file
 }
 
@@ -194,6 +195,15 @@ func (p *Project) check() error {
 		if s.Kind == App && len(s.Ports) > 0 {
 			fronts = append(fronts, i)
 		}
+		for _, o := range p.Services {
+			if o.Kind == Postgres && slices.Contains(s.needs, o.Name) && !slices.Contains(s.Ready, o.Name) { // whoever needs a database needs it ready
+				s.Ready = append(s.Ready, o.Name)
+			}
+		}
+		s.Ready = slices.DeleteFunc(s.Ready, func(name string) bool { // serv's own are always there
+			return !slices.ContainsFunc(p.Services, func(o Service) bool { return o.Name == name && o.Kind != Redis }) || name == s.Name
+		})
+		p.Services[i].Ready = s.Ready
 		s.After = slices.DeleteFunc(s.After, func(name string) bool { // a database never ends
 			there := slices.IndexFunc(p.Services, func(o Service) bool { return o.Name == name })
 			if there < 0 {
@@ -206,8 +216,8 @@ func (p *Project) check() error {
 	switch {
 	case count[App] == 0:
 		return errors.New("the file has no service that is an app")
-	case count[Postgres] > 1 || count[Redis] > 1:
-		return errors.New("an app has one Postgres and one Redis; the file has more")
+	case count[Redis] > 1:
+		return errors.New("an app has one Redis; the file has more")
 	}
 	for i, s := range p.Services {
 		p.Services[i].Names = slices.DeleteFunc(s.Names, func(name string) bool { // a service goes first
@@ -218,10 +228,8 @@ func (p *Project) check() error {
 				return fmt.Errorf("the service %s waits for %q, which is not there or is left out", s.Name, name)
 			}
 		}
-		for _, o := range p.Services {
-			if o.Kind == App && slices.Contains(s.healthy, o.Name) {
-				p.Notes = append(p.Notes, fmt.Sprintf("%s: it does not wait until %s is healthy, both start together", s.Name, o.Name))
-			}
+		for _, name := range s.Ready {
+			p.Notes = append(p.Notes, fmt.Sprintf("%s: it starts when %s listens; the health check is not run", s.Name, name))
 		}
 		if slices.Contains(s.After, s.Name) || p.circle(s.Name, s.After, map[string]bool{}) {
 			return fmt.Errorf("the service %s waits for itself in \"depends_on\"", s.Name)
@@ -332,15 +340,9 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 	if s.Names, err = in.names(); err != nil {
 		return s, nil, err
 	}
-	if s.Kind != App {
+	if s.Kind == Redis {
 		if in.Command.Kind != 0 || in.Entrypoint.Kind != 0 {
 			notes = append(notes, "its \"command\" does nothing here, serv has this service itself")
-		}
-		for _, n := range in.Volumes {
-			if m, err := mount(&n); err == nil && strings.HasPrefix(m.Target, "docker-entrypoint-initdb.d") {
-				notes = append(notes, "the files in /docker-entrypoint-initdb.d are not run: make the tables in a container that runs before the others")
-				break
-			}
 		}
 		return s, notes, nil // what else is said is about a container that is not started
 	}
@@ -381,6 +383,17 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 		}
 		s.Mounts = append(s.Mounts, m)
 	}
+	if s.Kind == Postgres {
+		s.postgres()
+		if len(s.Ports) > 0 {
+			notes = append(notes, "its ports are for the other services only")
+		}
+	}
+	if in.DependsOn.Kind == yaml.SequenceNode {
+		if err := in.DependsOn.Decode(&s.needs); err != nil {
+			return s, nil, fmt.Errorf("depends_on: %w", err)
+		}
+	}
 	if in.DependsOn.Kind == yaml.MappingNode {
 		var on map[string]struct {
 			Condition string `yaml:"condition"`
@@ -390,17 +403,30 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 			return s, nil, fmt.Errorf("depends_on: %w", err)
 		}
 		for _, other := range slices.Sorted(maps.Keys(on)) {
+			s.needs = append(s.needs, other)
 			if on[other].Condition == "service_completed_successfully" {
 				s.After = append(s.After, other)
 				if r := on[other].Required; r != nil && !*r {
 					s.optional = append(s.optional, other)
 				}
 			} else if on[other].Condition == "service_healthy" {
-				s.healthy = append(s.healthy, other)
+				s.Ready = append(s.Ready, other)
 			}
 		}
 	}
 	return s, notes, nil
+}
+
+// postgres fills in what makes a Postgres small, where the file says nothing
+// about it: every request pays for the memory the app has.
+func (s *Service) postgres() {
+	if s.Command == nil && s.Entrypoint == nil {
+		s.Command = []string{"postgres", "-c", "shared_buffers=8MB", "-c", "max_connections=50"}
+	}
+	const how = "POSTGRES_INITDB_ARGS="
+	if !slices.ContainsFunc(s.Env, func(e string) bool { return strings.HasPrefix(e, how) }) {
+		s.Env = append(s.Env, how+"--wal-segsize=1")
+	}
 }
 
 func clean(name string) string {

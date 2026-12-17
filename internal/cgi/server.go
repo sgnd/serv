@@ -54,6 +54,9 @@ func (r *Runner) start(hash [32]byte, code []byte, now uint64, store state.Store
 	if s := services(store); s != nil {
 		m.Service = s
 	}
+	if k.broken = files.fill(); k.broken != nil {
+		return k
+	}
 	m.SetTime(now)
 	m.RunUntil(k.pack.startLimit())
 	m.KeepFiles()
