@@ -93,17 +93,7 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 		if statements++; statements > 1 && len(values) > 0 {
 			return nil, nil, 0, errors.Join(errors.New("with arguments, give one statement"), stmt.Close())
 		}
-		err = bind(stmt, values)
-		switch {
-		case err != nil:
-		case stmt.ColumnCount() > 0 && !stmt.ReadOnly(): // RETURNING
-			said["columns"] = columnNames(stmt)
-			said["rows"], err = collect(stmt)
-		default:
-			for stmt.Step() {
-			}
-		}
-		if err = errors.Join(err, stmt.Err(), stmt.Close()); err != nil {
+		if err := step(stmt, values, said); err != nil {
 			return nil, nil, 0, err
 		}
 	}
@@ -125,12 +115,29 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 	allow(db, -1) // saving is no work of the statement
 	newImage, err = save(db)
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("saving the database: %w", err)
+		return nil, nil, work, fmt.Errorf("saving the database: %w", err)
 	}
 	if len(newImage) > MaxImage {
-		return nil, nil, 0, fmt.Errorf("database of %d bytes is above the limit of %d", len(newImage), MaxImage)
+		return nil, nil, work, fmt.Errorf("database of %d bytes is above the limit of %d", len(newImage), MaxImage)
 	}
 	return newImage, answer, work, nil
+}
+
+// step runs a statement of Exec and closes it, also when it panics: a
+// connection with a statement that is open does not give its memory back.
+func step(stmt *sqlite3.Stmt, values []any, said map[string]any) (err error) {
+	defer func() { err = errors.Join(err, stmt.Close()) }()
+	if err := bind(stmt, values); err != nil {
+		return err
+	}
+	if stmt.ColumnCount() > 0 && !stmt.ReadOnly() { // RETURNING
+		said["columns"] = columnNames(stmt)
+		said["rows"], err = collect(stmt)
+		return errors.Join(err, stmt.Err())
+	}
+	for stmt.Step() {
+	}
+	return stmt.Err()
 }
 
 // Query runs one statement that only reads and returns
@@ -281,7 +288,7 @@ func done(db *sqlite3.Conn, stopped any, work uint64, err error) (uint64, error)
 // used is the work the statements of db took so far, in thousands.
 func used(db *sqlite3.Conn) uint64 {
 	left, _, err := db.Status(sqlite3_wasm.OpWork, false)
-	if err != nil {
+	if err != nil || left < 0 || left > MaxWork*1000 {
 		return MaxWork
 	}
 	return uint64(MaxWork*1000-left+999) / 1000
@@ -295,6 +302,16 @@ func open(image []byte, now uint64) (db *sqlite3.Conn, unlock func(bool), err er
 	}
 	fail := func(err error) (*sqlite3.Conn, func(bool), error) {
 		return nil, nil, errors.Join(err, db.Close())
+	}
+	// The authorizer is not asked for what a table already computes, nor for
+	// a column that ALTER TABLE adds: there the functions themselves refuse.
+	for name := range denied {
+		refuse := func(ctx sqlite3.Context, _ ...sqlite3.Value) {
+			ctx.ResultError(errors.New("not authorized to use function: " + name))
+		}
+		if err := db.CreateFunction(name, -1, sqlite3.DETERMINISTIC|sqlite3.INNOCUOUS, refuse); err != nil {
+			return fail(err)
+		}
 	}
 	if len(image) > 0 {
 		if err := load(db, image); err != nil {
