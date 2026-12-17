@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"runtime"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +48,9 @@ func TestFilesOfNothingLeaveNothing(t *testing.T) {
 	if held := heap() - before; held > files<<10 {
 		t.Errorf("%d bytes a file stay", held/files)
 	}
-	if ns := uint64(took.Nanoseconds()) / work; ns > 100 {
+	info, _ := debug.ReadBuildInfo() // the race detector makes all of this slower
+	race := info != nil && slices.Contains(info.Settings, debug.BuildSetting{Key: "-race", Value: "true"})
+	if ns := uint64(took.Nanoseconds()) / work; ns > 100 && !race {
 		t.Errorf("a step takes %d ns", ns)
 	}
 	runtime.KeepAlive(f)

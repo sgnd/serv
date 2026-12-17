@@ -4,9 +4,17 @@ import (
 	"bytes"
 	"fmt"
 	"runtime"
+	"runtime/debug"
+	"slices"
 	"testing"
 	"time"
 )
+
+// withRace tells whether the race detector is in this program.
+func withRace() bool {
+	info, _ := debug.ReadBuildInfo()
+	return info != nil && slices.Contains(info.Settings, debug.BuildSetting{Key: "-race", Value: "true"})
+}
 
 func newCabinet() *cabinet {
 	return &cabinet{shelf: shelf{}, sizes: map[string]uint64{}, blocks: map[string][]byte{}}
@@ -93,7 +101,9 @@ func TestHostileCalls(t *testing.T) {
 			}
 			runtime.KeepAlive(m)
 			// A step is 10 ns; this is also right on a slow and busy computer.
-			if ns := took.Nanoseconds() / int64(steps+100_000); ns > 100 {
+			// The race detector makes memory many times slower, and says nothing
+			// about what a node needs.
+			if ns := took.Nanoseconds() / int64(steps+100_000); ns > 100 && !withRace() {
 				t.Errorf("a step takes %d ns: %d calls, %d steps, %v", ns, calls, steps, took)
 			}
 		})
