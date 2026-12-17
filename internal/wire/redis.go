@@ -1,4 +1,4 @@
-package node
+package wire
 
 import (
 	"bufio"
@@ -8,139 +8,40 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/sgnd/serv/internal/state"
 )
 
-// The Redis protocol: the cache and the queue of a node the way existing
+// The Redis protocol: the cache and the queue of an app the way existing
 // Redis clients speak to them. A string of Redis is a value of the cache
 // (SET, GET, DEL, EXISTS, EXPIRE, TTL, MGET); a list of Redis is a queue
 // (RPUSH, LPOP, LLEN: in at the end, out at the front). Strings and lists
 // have names of their own, so one name can be both.
 //
 // Every write is an entry in the log: it is on the chain, readable by
-// anyone, and paid for. There are no passwords, so ServeRedis is for a
-// local address only. Not there: counters (INCR), hashes, sets, sorted
+// anyone, and paid for. There are no passwords, so it is for a local
+// address only. Not there: counters (INCR), hashes, sets, sorted
 // sets, streams, publish and subscribe, transactions, scripts, scans.
 
 const (
-	redisConns   = 256             // at one time
-	redisArgs    = 64              // of one command
-	redisIdle    = 5 * time.Minute // a connection without a command
-	redisTimeout = 2 * time.Minute // one command, with its writes to the chain
+	redisArgs = 64 // of one command
 )
 
-// errRedis is a command that cannot be read: the connection is closed.
-var errRedis = errors.New("not a Redis command")
+// ErrRedis is a command that cannot be read: the connection is closed.
+var ErrRedis = errors.New("not a Redis command")
 
-// ServeRedis answers Redis clients on ln until ctx ends. It closes ln.
-func (n *Node) ServeRedis(ctx context.Context, ln net.Listener) error {
-	return serveConns(ctx, ln, "redis", redisConns, n.redis)
-}
-
-// serveConns hands every connection to ln to handle, at most limit at a
-// time, until ctx ends. It closes ln and waits for the connections.
-func serveConns(ctx context.Context, ln net.Listener, name string, limit int, handle func(context.Context, net.Conn)) error {
-	var (
-		wg    sync.WaitGroup
-		mu    sync.Mutex
-		conns = map[net.Conn]struct{}{}
-	)
-	ctx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(ctx, func() {
-		_ = ln.Close() // ends Accept below
-		mu.Lock()
-		defer mu.Unlock()
-		for c := range conns {
-			_ = c.Close() // ends its read
-		}
-	})
-	defer stop()
-	defer wg.Wait()
-	defer cancel() // before the wait: on an error the connections are closed, not waited for
-	slots := make(chan struct{}, limit)
-	for {
-		c, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			if errors.Is(err, net.ErrClosed) {
-				return fmt.Errorf("%s: %w", name, err)
-			}
-			// Out of file handles, most likely: it passes when a connection ends.
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(100 * time.Millisecond):
-			}
-			continue
-		}
-		select {
-		case slots <- struct{}{}:
-		default:
-			_ = c.Close() // full
-			continue
-		}
-		mu.Lock()
-		conns[c] = struct{}{}
-		mu.Unlock()
-		wg.Go(func() {
-			defer func() {
-				_ = c.Close()
-				mu.Lock()
-				delete(conns, c)
-				mu.Unlock()
-				<-slots
-			}()
-			if ctx.Err() == nil { // else the close may have missed this one
-				handle(ctx, c)
-			}
-		})
-	}
-}
-
-// redis answers the commands of one connection.
-func (n *Node) redis(ctx context.Context, c net.Conn) {
-	in, out := bufio.NewReaderSize(c, 4096), bufio.NewWriter(c)
-	for {
-		_ = c.SetReadDeadline(time.Now().Add(redisIdle))
-		args, err := readRedis(in)
-		if err != nil {
-			if errors.Is(err, errRedis) {
-				_, _ = out.WriteString("-ERR " + err.Error() + "\r\n")
-				_ = out.Flush()
-			}
-			return
-		}
-		// Set for every command: an answer larger than the buffer is sent while it is written.
-		_ = c.SetWriteDeadline(time.Now().Add(2 * redisTimeout))
-		cmdCtx, cancel := context.WithTimeout(ctx, redisTimeout)
-		quit := n.redisDo(cmdCtx, out, args)
-		cancel()
-		if in.Buffered() == 0 || quit { // answers of commands sent together go out together
-			if out.Flush() != nil || quit {
-				return
-			}
-		}
-	}
-}
-
-// readRedis reads one command: an array of strings with their lengths. The
+// ReadRedis reads one command: an array of strings with their lengths. The
 // older form, a plain line, is refused: it is also what a web browser sent
 // to this port would look like.
-func readRedis(in *bufio.Reader) ([][]byte, error) {
+func ReadRedis(in *bufio.Reader) ([][]byte, error) {
 	count, err := redisLen(in, '*', redisArgs)
 	if err != nil {
 		return nil, err
 	}
 	if count == 0 {
-		return nil, fmt.Errorf("%w: no words", errRedis)
+		return nil, fmt.Errorf("%w: no words", ErrRedis)
 	}
 	args := make([][]byte, 0, count)
 	for range count {
@@ -153,7 +54,7 @@ func readRedis(in *bufio.Reader) ([][]byte, error) {
 			return nil, err
 		}
 		if string(word[size:]) != "\r\n" {
-			return nil, fmt.Errorf("%w: a word does not end where it says", errRedis)
+			return nil, fmt.Errorf("%w: a word does not end where it says", ErrRedis)
 		}
 		args = append(args, word[:size])
 	}
@@ -164,17 +65,17 @@ func readRedis(in *bufio.Reader) ([][]byte, error) {
 func redisLen(in *bufio.Reader, kind byte, most int) (int, error) {
 	line, err := in.ReadSlice('\n')
 	if errors.Is(err, bufio.ErrBufferFull) {
-		return 0, fmt.Errorf("%w: a line is too long", errRedis)
+		return 0, fmt.Errorf("%w: a line is too long", ErrRedis)
 	}
 	if err != nil {
 		return 0, err
 	}
 	if len(line) < 4 || line[0] != kind || line[len(line)-2] != '\r' {
-		return 0, fmt.Errorf("%w: commands are arrays of strings with lengths", errRedis)
+		return 0, fmt.Errorf("%w: commands are arrays of strings with lengths", ErrRedis)
 	}
 	v, err := strconv.ParseUint(string(line[1:len(line)-2]), 10, 31)
 	if err != nil || int(v) > most {
-		return 0, fmt.Errorf("%w: a length is not a number from 0 to %d", errRedis, most)
+		return 0, fmt.Errorf("%w: a length is not a number from 0 to %d", ErrRedis, most)
 	}
 	return int(v), nil
 }
@@ -202,12 +103,12 @@ func (r resp) fail(format string, a ...any) {
 // forever is the time to live of a string set without one.
 const forever = math.MaxUint64
 
-// redisDo answers one command. It reports whether the client said goodbye.
-func (n *Node) redisDo(ctx context.Context, w *bufio.Writer, args [][]byte) (quit bool) {
+// Redis answers one command. It reports whether the client said goodbye.
+func Redis(ctx context.Context, s Store, w *bufio.Writer, args [][]byte) (quit bool) {
 	r := resp{w}
 	name := strings.ToUpper(string(args[0]))
 	args = args[1:]
-	now := n.Now()
+	now := s.Now()
 
 	arity := map[string][2]int{ // fewest and most words after the name; -1: any number
 		"PING": {0, 1}, "ECHO": {1, 1}, "QUIT": {0, 0}, "SELECT": {1, 1}, "HELLO": {0, -1},
@@ -226,8 +127,8 @@ func (n *Node) redisDo(ctx context.Context, w *bufio.Writer, args [][]byte) (qui
 		r.fail("wrong number of arguments for '%s'", strings.ToLower(name))
 		return false
 	}
-	if until, paid := n.Paid(); !paid && name != "PING" && name != "QUIT" {
-		r.fail("%s", unpaid(until))
+	if why := s.Unpaid(); why != "" && name != "PING" && name != "QUIT" {
+		r.fail("%s", why)
 		return false
 	}
 	for _, key := range keysOf(name, args) {
@@ -238,17 +139,14 @@ func (n *Node) redisDo(ctx context.Context, w *bufio.Writer, args [][]byte) (qui
 	}
 	// write sends one entry to the log; it answers the error itself.
 	write := func(entry []byte) (state.Result, bool) {
-		res, err := n.Write(ctx, entry)
+		res, err := s.Write(ctx, entry)
 		if err != nil {
 			r.fail("the write failed: %v", err)
 			return res, false
 		}
 		return res, true
 	}
-	get := func(key []byte) (v []byte, ok bool) {
-		n.View(func(m *state.Machine) { v, ok = m.Cache(string(key), now) })
-		return v, ok
-	}
+	get := func(key []byte) ([]byte, bool) { return s.Cache(string(key)) }
 	set := func(key, value []byte, ttl uint64) bool {
 		_, ok := write(state.EncodeCacheSet(string(key), value, ttl))
 		return ok
@@ -365,9 +263,7 @@ func (n *Node) redisDo(ctx context.Context, w *bufio.Writer, args [][]byte) (qui
 			r.int(1)
 		}
 	case "TTL", "PTTL":
-		var expiry uint64
-		var ok bool
-		n.View(func(m *state.Machine) { expiry, ok = m.CacheExpiry(string(args[0])) })
+		expiry, ok := s.CacheExpiry(string(args[0]))
 		switch {
 		case !ok || now >= expiry:
 			r.int(-2)
@@ -385,13 +281,9 @@ func (n *Node) redisDo(ctx context.Context, w *bufio.Writer, args [][]byte) (qui
 				return false
 			}
 		}
-		var length uint64
-		n.View(func(m *state.Machine) { length = m.QueueLen(string(args[0])) })
-		r.int(int64(min(length, math.MaxInt64)))
+		r.int(int64(min(s.QueueLen(string(args[0])), math.MaxInt64)))
 	case "LPOP":
-		var waiting uint64
-		n.View(func(m *state.Machine) { waiting = m.QueueLen(string(args[0])) })
-		if waiting == 0 { // a worker asking an empty queue again and again pays nothing
+		if s.QueueLen(string(args[0])) == 0 { // a worker asking an empty queue again and again pays nothing
 			r.null()
 			return false
 		}
@@ -404,9 +296,7 @@ func (n *Node) redisDo(ctx context.Context, w *bufio.Writer, args [][]byte) (qui
 			r.null()
 		}
 	case "LLEN":
-		var length uint64
-		n.View(func(m *state.Machine) { length = m.QueueLen(string(args[0])) })
-		r.int(int64(min(length, math.MaxInt64)))
+		r.int(int64(min(s.QueueLen(string(args[0])), math.MaxInt64)))
 	}
 	return false
 }

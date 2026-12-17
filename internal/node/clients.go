@@ -1,0 +1,198 @@
+package node
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/sgnd/serv/internal/state"
+	"github.com/sgnd/serv/internal/wire"
+)
+
+// Clients of Redis and of Postgres at an address of this node. What they
+// say and are told is in package wire. There are no passwords, so it is for
+// a local address only.
+
+const (
+	redisConns   = 256             // at one time
+	redisIdle    = 5 * time.Minute // a connection without a command
+	redisTimeout = 2 * time.Minute // one command, with its writes to the chain
+	pgConns      = 64
+	pgIdle       = 5 * time.Minute
+	pgTimeout    = 2 * time.Minute
+)
+
+// served is a node as a client works on it.
+type served struct{ *Node }
+
+func (n served) Unpaid() string {
+	if until, paid := n.Paid(); !paid {
+		return unpaid(until)
+	}
+	return ""
+}
+
+func (n served) Cache(key string) (v []byte, ok bool) {
+	now := n.Now()
+	n.View(func(m *state.Machine) { v, ok = m.Cache(key, now) })
+	return v, ok
+}
+
+func (n served) CacheExpiry(key string) (expiry uint64, ok bool) {
+	n.View(func(m *state.Machine) { expiry, ok = m.CacheExpiry(key) })
+	return expiry, ok
+}
+
+func (n served) QueueLen(name string) (length uint64) {
+	n.View(func(m *state.Machine) { length = m.QueueLen(name) })
+	return length
+}
+
+func (n served) SQLQuery(sql string, args []byte) (answer []byte, err error) {
+	now := n.Now()
+	n.View(func(m *state.Machine) { answer, err = m.SQLQuery(sql, args, now) })
+	return answer, err
+}
+
+func (n served) SQLColumns(sql string) (columns []string, reads bool, err error) {
+	now := n.Now()
+	n.View(func(m *state.Machine) { columns, reads, err = m.SQLColumns(sql, now) })
+	return columns, reads, err
+}
+
+// ServeRedis answers Redis clients on ln until ctx ends. It closes ln.
+func (n *Node) ServeRedis(ctx context.Context, ln net.Listener) error {
+	return serveConns(ctx, ln, "redis", redisConns, n.redis)
+}
+
+// ServePostgres answers Postgres clients on ln until ctx ends. It closes ln.
+func (n *Node) ServePostgres(ctx context.Context, ln net.Listener) error {
+	return serveConns(ctx, ln, "postgres", pgConns, n.postgres)
+}
+
+// serveConns hands every connection to ln to handle, at most limit at a
+// time, until ctx ends. It closes ln and waits for the connections.
+func serveConns(ctx context.Context, ln net.Listener, name string, limit int, handle func(context.Context, net.Conn)) error {
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		conns = map[net.Conn]struct{}{}
+	)
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(ctx, func() {
+		_ = ln.Close() // ends Accept below
+		mu.Lock()
+		defer mu.Unlock()
+		for c := range conns {
+			_ = c.Close() // ends its read
+		}
+	})
+	defer stop()
+	defer wg.Wait()
+	defer cancel() // before the wait: on an error the connections are closed, not waited for
+	slots := make(chan struct{}, limit)
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if errors.Is(err, net.ErrClosed) {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			// Out of file handles, most likely: it passes when a connection ends.
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(100 * time.Millisecond):
+			}
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+		default:
+			_ = c.Close() // full
+			continue
+		}
+		mu.Lock()
+		conns[c] = struct{}{}
+		mu.Unlock()
+		wg.Go(func() {
+			defer func() {
+				_ = c.Close()
+				mu.Lock()
+				delete(conns, c)
+				mu.Unlock()
+				<-slots
+			}()
+			if ctx.Err() == nil { // else the close may have missed this one
+				handle(ctx, c)
+			}
+		})
+	}
+}
+
+// redis answers the commands of one connection.
+func (n *Node) redis(ctx context.Context, c net.Conn) {
+	in, out := bufio.NewReaderSize(c, 4096), bufio.NewWriter(c)
+	for {
+		_ = c.SetReadDeadline(time.Now().Add(redisIdle))
+		args, err := wire.ReadRedis(in)
+		if err != nil {
+			if errors.Is(err, wire.ErrRedis) {
+				_, _ = out.WriteString("-ERR " + err.Error() + "\r\n")
+				_ = out.Flush()
+			}
+			return
+		}
+		// Set for every command: an answer larger than the buffer is sent while it is written.
+		_ = c.SetWriteDeadline(time.Now().Add(2 * redisTimeout))
+		cmdCtx, cancel := context.WithTimeout(ctx, redisTimeout)
+		quit := wire.Redis(cmdCtx, served{n}, out, args)
+		cancel()
+		if in.Buffered() == 0 || quit { // answers of commands sent together go out together
+			if out.Flush() != nil || quit {
+				return
+			}
+		}
+	}
+}
+
+// postgres answers the messages of one connection.
+func (n *Node) postgres(ctx context.Context, c net.Conn) {
+	p, out := wire.NewPostgres(), bufio.NewWriter(c)
+	var sent []byte
+	part := make([]byte, 16<<10)
+	wait := 30 * time.Second // until it has said what it is
+	for {
+		for {
+			_ = c.SetWriteDeadline(time.Now().Add(2 * pgTimeout))
+			msgCtx, cancel := context.WithTimeout(ctx, pgTimeout)
+			answer, used, last := p.Answer(msgCtx, served{n}, sent)
+			cancel()
+			_, _ = out.Write(answer) // an error shows at the flush
+			if last {
+				_ = out.Flush()
+				return
+			}
+			if used == 0 {
+				break
+			}
+			sent = sent[used:]
+			wait = pgIdle
+		}
+		if out.Flush() != nil { // answers to what was sent together go out together
+			return
+		}
+		_ = c.SetReadDeadline(time.Now().Add(wait))
+		read, err := c.Read(part)
+		if err != nil {
+			return
+		}
+		sent = append(sent, part[:read]...)
+	}
+}

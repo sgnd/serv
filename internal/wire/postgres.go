@@ -1,16 +1,13 @@
-package node
+package wire
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
-	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -21,25 +18,24 @@ import (
 )
 
 // The Postgres protocol (version 3.0) in front of the SQL service, so that a
-// Postgres client or driver can talk to a node. It is the protocol only:
+// Postgres client or driver can talk to it. It is the protocol only:
 // the SQL is that of the SQL service (SQLite), not that of Postgres, and
-// there are no catalogs, no passwords and no transactions over more than
-// one statement. A statement that only reads is answered from this node's
-// copy; any other is written to the log, like a write over HTTP.
+// there are no catalogs and no passwords. For a client of a node there are
+// no transactions over more than one statement either: a statement that only
+// reads is answered from this node's copy; any other is written to the log,
+// like a write over HTTP. A program inside an app has them: see
+// transaction.go.
 
 const (
-	pgConns        = 64              // at one time
-	pgIdle         = 5 * time.Minute // a connection without a message
-	pgTimeout      = 2 * time.Minute // one message, with its writes to the chain
-	pgMaxMessage   = state.MaxValue  // bytes of one message from a client
-	pgMaxNamed     = 256             // prepared statements, and portals, of one connection
-	pgMaxHeld      = 8               // portals of one connection that hold rows not fetched yet
-	pgMaxParams    = 1000            // parameters of one statement
-	pgVersion      = "17.0 (serv)"   // clients read the number in front
-	pgSSLRequest   = 80877103        // "may we speak TLS?": no
-	pgGSSRequest   = 80877104        // "may we speak GSS?": no
-	pgCancel       = 80877102        // "stop that other connection": not here
-	pgProtocol3    = 3 << 16         // version 3.0
+	pgMaxMessage   = state.MaxValue // bytes of one message from a client
+	pgMaxNamed     = 256            // prepared statements, and portals, of one connection
+	pgMaxHeld      = 8              // portals of one connection that hold rows not fetched yet
+	pgMaxParams    = 1000           // parameters of one statement
+	pgVersion      = "17.0 (serv)"  // clients read the number in front
+	pgSSLRequest   = 80877103       // "may we speak TLS?": no
+	pgGSSRequest   = 80877104       // "may we speak GSS?": no
+	pgCancel       = 80877102       // "stop that other connection": not here
+	pgProtocol3    = 3 << 16        // version 3.0
 	oidBool        = 16
 	oidInt8        = 20
 	oidInt2        = 21
@@ -67,13 +63,8 @@ func pgErr(code, format string, args ...any) error {
 	return &pgError{code, fmt.Sprintf(format, args...)}
 }
 
-// errPgFatal ends the connection: the client did not speak the protocol.
-var errPgFatal = errors.New("not the Postgres protocol")
-
-// ServePostgres answers Postgres clients on ln until ctx ends. It closes ln.
-func (n *Node) ServePostgres(ctx context.Context, ln net.Listener) error {
-	return serveConns(ctx, ln, "postgres", pgConns, n.postgres)
-}
+// ErrPostgres ends the connection: the client did not speak the protocol.
+var ErrPostgres = errors.New("not the Postgres protocol")
 
 // pgStatement is a prepared statement: one statement of SQL, its "$1"
 // already "?1".
@@ -109,155 +100,141 @@ type pgResult struct {
 	columns []string
 	types   []uint32
 	rows    [][]any
+	size    uint64 // about how many bytes the rows hold
 	tag     string
 	notice  string // a warning to send before the tag
 	isRows  bool
 }
 
-type pgConn struct {
-	n       *Node
-	out     *bufio.Writer
+// Postgres is one connection of a Postgres client: what it remembers from
+// one message to the next. Make one with NewPostgres.
+type Postgres struct {
+	s       Store         // set for every message
+	out     *bytes.Buffer // the answers to it
+	greeted bool
+	skip    bool // after an error, until the client sends Sync
 	stmts   map[string]*pgStatement
 	portals map[string]*pgPortal
 	inTx    bool // after BEGIN
 	wrote   int  // statements that wrote since BEGIN
 	failed  bool // a statement failed since BEGIN
+	tx      *transaction
+	size    uint64 // see Size
 
 	waiting   *pgPortal // a portal whose Describe is answered by the next message
 	columnsOf pgResult  // what is told of it when that is not its Execute
 }
 
-// postgres answers the messages of one connection.
-func (n *Node) postgres(ctx context.Context, c net.Conn) {
-	in, out := bufio.NewReaderSize(c, 4096), bufio.NewWriter(c)
-	p := &pgConn{n: n, out: out, stmts: map[string]*pgStatement{}, portals: map[string]*pgPortal{}}
-	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
-	if !p.startup(in, c) {
-		_ = out.Flush()
-		return
-	}
-	skip := false // after an error, until the client sends Sync
-	for {
-		if in.Buffered() == 0 && out.Flush() != nil {
-			return
-		}
-		_ = c.SetReadDeadline(time.Now().Add(pgIdle))
-		kind, body, err := readPgMessage(in)
-		if err != nil {
-			if errors.Is(err, errPgFatal) {
-				p.fail(&pgError{"08P01", err.Error()}, "FATAL")
-				_ = out.Flush()
-			}
-			return
-		}
-		_ = c.SetWriteDeadline(time.Now().Add(2 * pgTimeout))
-		msgCtx, cancel := context.WithTimeout(ctx, pgTimeout)
-		if kind != 'E' {
-			p.settle()
-		}
-		switch {
-		case kind == 'X':
-			cancel()
-			_ = out.Flush()
-			return
-		case kind == 'Q':
-			skip = false
-			p.simple(msgCtx, body)
-			if !p.inTx {
-				clear(p.portals) // a portal lives as long as its transaction
-			}
-			p.ready()
-		case kind == 'S':
-			skip = false
-			if !p.inTx {
-				clear(p.portals)
-			}
-			p.ready()
-		case kind == 'H':
-			_ = out.Flush()
-		case skip:
-		default:
-			if err := p.extended(msgCtx, kind, body); err != nil {
-				p.fail(err, "ERROR")
-				skip = true
-				if errors.Is(err, errPgFatal) {
-					cancel()
-					_ = out.Flush()
-					return
-				}
-			}
-		}
-		cancel()
-	}
+// NewPostgres is a connection that was just made.
+func NewPostgres() *Postgres {
+	return &Postgres{stmts: map[string]*pgStatement{}, portals: map[string]*pgPortal{}}
 }
 
-// startup reads what a client sends first and greets it.
-func (p *pgConn) startup(in *bufio.Reader, c net.Conn) bool {
-	for {
-		var head [8]byte
-		if _, err := io.ReadFull(in, head[:]); err != nil {
-			return false
+// Answer answers the first whole message of sent. It returns how many bytes
+// that took (0: it is not all there yet) and whether the connection ends
+// after the answer.
+func (p *Postgres) Answer(ctx context.Context, s Store, sent []byte) (answer []byte, used int, last bool) {
+	var out bytes.Buffer
+	p.s, p.out = s, &out
+	defer func() { p.s, p.out, p.size = nil, nil, p.measure() }()
+	if !p.greeted {
+		if len(sent) < 8 {
+			return nil, 0, false
 		}
-		size, code := binary.BigEndian.Uint32(head[:4]), binary.BigEndian.Uint32(head[4:])
+		size, code := binary.BigEndian.Uint32(sent), binary.BigEndian.Uint32(sent[4:])
 		if size < 8 || size > 10_000 {
-			return false
+			return nil, len(sent), true
 		}
-		rest := make([]byte, size-8)
-		if _, err := io.ReadFull(in, rest); err != nil {
-			return false
+		if uint64(len(sent)) < uint64(size) {
+			return nil, 0, false
 		}
-		switch {
-		case code == pgSSLRequest || code == pgGSSRequest:
-			if _, err := c.Write([]byte{'N'}); err != nil { // not buffered: the client waits for this byte
-				return false
-			}
-		case code == pgCancel:
-			return false
-		case code>>16 == 3:
-			if code != pgProtocol3 { // a newer 3.x: told that 3.0 is spoken, and the client goes on with it
-				p.send('v', append(binary.BigEndian.AppendUint32(nil, pgProtocol3), 0, 0, 0, 0))
-			}
-			p.send('R', binary.BigEndian.AppendUint32(nil, 0)) // no password is asked: the address is a local one
-			for _, kv := range [][2]string{
-				{"server_version", pgVersion}, {"server_encoding", "UTF8"}, {"client_encoding", "UTF8"},
-				{"DateStyle", "ISO, MDY"}, {"integer_datetimes", "on"}, {"standard_conforming_strings", "on"},
-			} {
-				p.send('S', append(append(append([]byte(kv[0]), 0), kv[1]...), 0))
-			}
-			p.send('K', make([]byte, 8)) // a key to cancel with; nothing can be cancelled here
-			p.ready()
-			return true
-		default:
-			p.fail(pgErr("0A000", "serv speaks version 3.0 of the Postgres protocol, not %d.%d", code>>16, code&0xffff), "FATAL")
-			return false
-		}
+		last = !p.hello(code)
+		return out.Bytes(), int(size), last
 	}
-}
-
-// readPgMessage reads one message: its kind and its body.
-func readPgMessage(in *bufio.Reader) (kind byte, body []byte, err error) {
-	var head [5]byte
-	if _, err := io.ReadFull(in, head[:]); err != nil {
-		return 0, nil, err
+	if len(sent) < 5 {
+		return nil, 0, false
 	}
-	size := binary.BigEndian.Uint32(head[1:])
+	size := binary.BigEndian.Uint32(sent[1:])
 	if size < 4 || size-4 > pgMaxMessage {
-		return 0, nil, fmt.Errorf("%w: a message of %d bytes; the most is %d", errPgFatal, size, pgMaxMessage)
+		p.fail(&pgError{"08P01", fmt.Sprintf("%v: a message of %d bytes; the most is %d", ErrPostgres, size, pgMaxMessage)}, "FATAL")
+		return out.Bytes(), len(sent), true
 	}
-	body = make([]byte, size-4)
-	if _, err := io.ReadFull(in, body); err != nil {
-		return 0, nil, err
+	used = int(size) + 1
+	if len(sent) < used {
+		return nil, 0, false
 	}
-	return head[0], body, nil
+	last = p.message(ctx, sent[0], sent[5:used])
+	return out.Bytes(), used, last
 }
 
-func (p *pgConn) send(kind byte, body []byte) {
-	_ = p.out.WriteByte(kind) // an error stays in the writer and shows at the flush
-	_, _ = p.out.Write(binary.BigEndian.AppendUint32(nil, uint32(len(body)+4)))
-	_, _ = p.out.Write(body)
+// message answers one message. It reports whether the connection ends.
+func (p *Postgres) message(ctx context.Context, kind byte, body []byte) (last bool) {
+	if kind != 'E' {
+		p.settle()
+	}
+	switch {
+	case kind == 'X':
+		return true
+	case kind == 'Q':
+		p.skip = false
+		p.simple(ctx, body)
+		if !p.inTx {
+			clear(p.portals) // a portal lives as long as its transaction
+		}
+		p.ready()
+	case kind == 'S':
+		p.skip = false
+		if !p.inTx {
+			clear(p.portals)
+		}
+		p.ready()
+	case kind == 'H', p.skip: // everything is sent at once anyway
+	default:
+		if err := p.extended(ctx, kind, body); err != nil {
+			p.fail(err, "ERROR")
+			p.skip = true
+			return errors.Is(err, ErrPostgres)
+		}
+	}
+	return false
 }
 
-func (p *pgConn) ready() {
+// hello answers what a client sends first, and greets it. It reports false
+// when the connection ends.
+func (p *Postgres) hello(code uint32) bool {
+	switch {
+	case code == pgSSLRequest || code == pgGSSRequest:
+		p.out.WriteByte('N')
+		return true
+	case code == pgCancel:
+		return false
+	case code>>16 != 3:
+		p.fail(pgErr("0A000", "serv speaks version 3.0 of the Postgres protocol, not %d.%d", code>>16, code&0xffff), "FATAL")
+		return false
+	}
+	if code != pgProtocol3 { // a newer 3.x: told that 3.0 is spoken, and the client goes on with it
+		p.send('v', append(binary.BigEndian.AppendUint32(nil, pgProtocol3), 0, 0, 0, 0))
+	}
+	p.send('R', binary.BigEndian.AppendUint32(nil, 0)) // no password is asked: the address is a local one
+	for _, kv := range [][2]string{
+		{"server_version", pgVersion}, {"server_encoding", "UTF8"}, {"client_encoding", "UTF8"},
+		{"DateStyle", "ISO, MDY"}, {"integer_datetimes", "on"}, {"standard_conforming_strings", "on"},
+	} {
+		p.send('S', append(append(append([]byte(kv[0]), 0), kv[1]...), 0))
+	}
+	p.send('K', make([]byte, 8)) // a key to cancel with; nothing can be cancelled here
+	p.ready()
+	p.greeted = true
+	return true
+}
+
+func (p *Postgres) send(kind byte, body []byte) {
+	p.out.WriteByte(kind)
+	p.out.Write(binary.BigEndian.AppendUint32(nil, uint32(len(body)+4)))
+	p.out.Write(body)
+}
+
+func (p *Postgres) ready() {
 	status := byte('I')
 	switch {
 	case p.failed:
@@ -270,7 +247,7 @@ func (p *pgConn) ready() {
 
 // fail tells the client an error. What is not a pgError is the SQL
 // service's own.
-func (p *pgConn) fail(err error, severity string) {
+func (p *Postgres) fail(err error, severity string) {
 	code, text := "XX000", err.Error()
 	text, _, _ = strings.Cut(text, "\n") // the SQL service says some errors twice
 	var pe *pgError
@@ -286,7 +263,7 @@ func (p *pgConn) fail(err error, severity string) {
 	p.note(severity, code, text, 'E')
 }
 
-func (p *pgConn) note(severity, code, text string, kind byte) {
+func (p *Postgres) note(severity, code, text string, kind byte) {
 	var b []byte
 	for _, f := range [][2]string{{"S", severity}, {"V", severity}, {"C", code}, {"M", text}} {
 		b = append(append(append(b, f[0]...), strings.ReplaceAll(f[1], "\x00", " ")...), 0)
@@ -296,7 +273,7 @@ func (p *pgConn) note(severity, code, text string, kind byte) {
 
 // forget is DEALLOCATE and DISCARD: the prepared statements of the
 // connection, one or all. Portals made of them stay.
-func (p *pgConn) forget(word, sql string) (pgResult, error) {
+func (p *Postgres) forget(word, sql string) (pgResult, error) {
 	words := strings.Fields(strings.TrimRight(lead(sql), "; \t\r\n"))
 	if len(words) > 2 && strings.EqualFold(words[1], "PREPARE") {
 		words = words[1:]
@@ -329,7 +306,7 @@ func (p *pgConn) forget(word, sql string) (pgResult, error) {
 }
 
 // simple answers a simple query: statements divided by ";".
-func (p *pgConn) simple(ctx context.Context, body []byte) {
+func (p *Postgres) simple(ctx context.Context, body []byte) {
 	text, ok := bytes.CutSuffix(body, []byte{0})
 	if !ok {
 		p.fail(pgErr("08P01", "a query without its end"), "ERROR")
@@ -364,7 +341,7 @@ func (p *pgConn) simple(ctx context.Context, body []byte) {
 	}
 }
 
-func (p *pgConn) done(res pgResult) {
+func (p *Postgres) done(res pgResult) {
 	if res.notice != "" {
 		p.note("WARNING", "0A000", res.notice, 'N')
 	}
@@ -373,7 +350,7 @@ func (p *pgConn) done(res pgResult) {
 
 // describe sends the names and kinds of the columns of res, in the form
 // the portal sends them.
-func (p *pgConn) describe(res pgResult, po *pgPortal) {
+func (p *Postgres) describe(res pgResult, po *pgPortal) {
 	b := binary.BigEndian.AppendUint16(nil, uint16(len(res.columns)))
 	for i, name := range res.columns {
 		b = append(append(b, strings.ReplaceAll(name, "\x00", " ")...), 0)
@@ -394,7 +371,7 @@ func b2u(b bool) uint32 {
 	return 0
 }
 
-func (p *pgConn) row(row []any, types []uint32, po *pgPortal) {
+func (p *Postgres) row(row []any, types []uint32, po *pgPortal) {
 	b := binary.BigEndian.AppendUint16(nil, uint16(len(row)))
 	for i, v := range row {
 		var text string
@@ -425,7 +402,7 @@ func (p *pgConn) row(row []any, types []uint32, po *pgPortal) {
 }
 
 // run runs one statement with its arguments.
-func (p *pgConn) run(ctx context.Context, sql string, args []any) (pgResult, error) {
+func (p *Postgres) run(ctx context.Context, sql string, args []any) (pgResult, error) {
 	word, second := firstWords(sql)
 	if p.failed && word != "ROLLBACK" && word != "ABORT" && word != "COMMIT" && word != "END" {
 		return pgResult{}, pgErr("25P02", "a statement failed after BEGIN; send ROLLBACK first")
@@ -434,12 +411,27 @@ func (p *pgConn) run(ctx context.Context, sql string, args []any) (pgResult, err
 	case "":
 		return pgResult{}, pgErr("42601", "no statement")
 	case "BEGIN", "START":
+		_, whole := p.s.(Database)
 		if !p.inTx {
 			p.inTx, p.wrote = true, 0
+			if whole {
+				p.tx = &transaction{}
+			}
+		}
+		if whole {
+			return pgResult{tag: "BEGIN"}, nil
 		}
 		return pgResult{tag: "BEGIN", notice: pgNoTx}, nil
 	case "COMMIT", "END":
 		res := pgResult{tag: "COMMIT"}
+		if p.tx != nil {
+			err := p.commit()
+			if p.failed {
+				res.tag = "ROLLBACK"
+			}
+			p.inTx, p.wrote, p.failed, p.tx = false, 0, false, nil
+			return res, err
+		}
 		if p.failed {
 			res = pgResult{tag: "ROLLBACK", notice: p.kept()}
 		}
@@ -447,13 +439,13 @@ func (p *pgConn) run(ctx context.Context, sql string, args []any) (pgResult, err
 		return res, nil
 	case "ROLLBACK", "ABORT":
 		if second == "TO" {
-			return pgResult{}, pgErr("0A000", "%s", pgNoTx)
+			return p.savepoint(word, sql)
 		}
 		res := pgResult{tag: "ROLLBACK", notice: p.kept()}
-		p.inTx, p.wrote, p.failed = false, 0, false
+		p.inTx, p.wrote, p.failed, p.tx = false, 0, false, nil
 		return res, nil
 	case "SAVEPOINT", "RELEASE":
-		return pgResult{}, pgErr("0A000", "%s", pgNoTx)
+		return p.savepoint(word, sql)
 	case "DISCARD", "DEALLOCATE":
 		return p.forget(word, sql)
 	case "SET", "RESET":
@@ -461,8 +453,8 @@ func (p *pgConn) run(ctx context.Context, sql string, args []any) (pgResult, err
 	case "SHOW":
 		return pgShow(sql)
 	}
-	if until, paid := p.n.Paid(); !paid {
-		return pgResult{}, pgErr("53400", "%s", unpaid(until))
+	if why := p.s.Unpaid(); why != "" {
+		return pgResult{}, pgErr("53400", "%s", why)
 	}
 	raw := []byte(nil)
 	if len(args) > 0 {
@@ -471,10 +463,7 @@ func (p *pgConn) run(ctx context.Context, sql string, args []any) (pgResult, err
 			return pgResult{}, pgErr("22023", "the arguments cannot be passed on: %v", err)
 		}
 	}
-	var answer []byte
-	var err error
-	now := p.n.Now()
-	p.n.View(func(m *state.Machine) { answer, err = m.SQLQuery(sql, raw, now) })
+	answer, err := p.query(sql, raw)
 	switch {
 	case err == nil:
 		return pgRows(answer)
@@ -485,7 +474,7 @@ func (p *pgConn) run(ctx context.Context, sql string, args []any) (pgResult, err
 	if len(sql)+len(raw) > state.MaxValue-64 {
 		return pgResult{}, pgErr("54000", "a statement that writes, with its arguments, is at most %d bytes", state.MaxValue-64)
 	}
-	out, err := p.n.Write(ctx, state.EncodeSQL(sql, raw))
+	out, err := p.exec(ctx, sql, raw)
 	if err != nil {
 		if errors.Is(err, state.ErrSQL) {
 			return pgResult{}, err
@@ -499,12 +488,12 @@ func (p *pgConn) run(ctx context.Context, sql string, args []any) (pgResult, err
 		Changes int64    `json:"changes"`
 		Columns []string `json:"columns"`
 	}
-	if err := json.Unmarshal(out.Value, &done); err != nil {
+	if err := json.Unmarshal(out, &done); err != nil {
 		return pgResult{}, pgErr("XX000", "the answer of the SQL service is not understood: %v", err)
 	}
 	res := pgResult{}
 	if len(done.Columns) > 0 {
-		if res, err = pgRows(out.Value); err != nil {
+		if res, err = pgRows(out); err != nil {
 			return pgResult{}, err
 		}
 	}
@@ -523,8 +512,8 @@ func (p *pgConn) run(ctx context.Context, sql string, args []any) (pgResult, err
 
 // kept is the warning for a client that ends a transaction it thinks is
 // undone: what its statements wrote stays.
-func (p *pgConn) kept() string {
-	if p.wrote == 0 {
+func (p *Postgres) kept() string {
+	if p.wrote == 0 || p.tx != nil {
 		return ""
 	}
 	return fmt.Sprintf("%d statements since BEGIN wrote and stay written: %s", p.wrote, pgNoTx)
@@ -560,7 +549,7 @@ func pgRows(answer []byte) (pgResult, error) {
 	if len(a.Columns) > math.MaxUint16 {
 		return pgResult{}, pgErr("54011", "more columns than the protocol can carry")
 	}
-	res := pgResult{columns: a.Columns, rows: a.Rows, types: make([]uint32, len(a.Columns)), isRows: true}
+	res := pgResult{columns: a.Columns, rows: a.Rows, size: 2 * uint64(len(answer)), types: make([]uint32, len(a.Columns)), isRows: true}
 	for i := range res.types {
 		kind := uint32(0)
 		for _, row := range a.Rows {
@@ -613,7 +602,7 @@ func lead(sql string) string {
 
 // extended answers one message of the extended protocol: a statement is
 // parsed, bound to arguments, described and executed in steps.
-func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
+func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 	r := &pgReader{b: body}
 	switch kind {
 	case 'P': // Parse
@@ -817,7 +806,7 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 			po.sent++
 		}
 		p.done(po.res)
-		po.res.notice, po.res.rows, po.sent = "", nil, 0 // sent: not held any longer
+		po.res.notice, po.res.rows, po.res.size, po.sent = "", nil, 0, 0 // sent: not held any longer
 	case 'C': // Close
 		what, name := r.byte(), r.text()
 		if r.bad {
@@ -832,14 +821,14 @@ func (p *pgConn) extended(ctx context.Context, kind byte, body []byte) error {
 	case 'd', 'c', 'f': // data of COPY
 		return pgErr("0A000", "serv has no COPY")
 	default:
-		return fmt.Errorf("%w: a message of kind %q", errPgFatal, kind)
+		return fmt.Errorf("%w: a message of kind %q", ErrPostgres, kind)
 	}
 	return nil
 }
 
 // settle answers a Describe that waits, when no Execute follows it: the
 // columns are told as text.
-func (p *pgConn) settle() {
+func (p *Postgres) settle() {
 	if p.waiting != nil {
 		p.waiting = nil
 		p.describe(p.columnsOf, &pgPortal{})
@@ -847,7 +836,7 @@ func (p *pgConn) settle() {
 }
 
 // execute runs the statement of a portal, once.
-func (p *pgConn) execute(ctx context.Context, po *pgPortal) error {
+func (p *Postgres) execute(ctx context.Context, po *pgPortal) error {
 	if po.ran || po.stmt.sql == "" {
 		return nil
 	}
@@ -864,7 +853,7 @@ func (p *pgConn) execute(ctx context.Context, po *pgPortal) error {
 
 // room refuses one more portal that holds rows when the connection already
 // has pgMaxHeld of them: an answer can be 4 MiB.
-func (p *pgConn) room(po *pgPortal) error {
+func (p *Postgres) room(po *pgPortal) error {
 	held := 0
 	for _, other := range p.portals {
 		if other != po && len(other.res.rows) > 0 {
@@ -879,21 +868,17 @@ func (p *pgConn) room(po *pgPortal) error {
 
 // columns tells whether a statement answers with rows and names its
 // columns, all as text, without running it.
-func (p *pgConn) columns(st *pgStatement) (pgResult, error) {
+func (p *Postgres) columns(st *pgStatement) (pgResult, error) {
 	switch word, _ := firstWords(st.sql); word {
 	case "SHOW":
 		return pgShow(st.sql)
 	case "", "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE", "SET", "RESET", "DISCARD", "DEALLOCATE":
 		return pgResult{}, nil
 	}
-	if until, paid := p.n.Paid(); !paid {
-		return pgResult{}, pgErr("53400", "%s", unpaid(until))
+	if why := p.s.Unpaid(); why != "" {
+		return pgResult{}, pgErr("53400", "%s", why)
 	}
-	var names []string
-	var reads bool
-	var err error
-	now := p.n.Now()
-	p.n.View(func(m *state.Machine) { names, reads, err = m.SQLColumns(st.sql, now) })
+	names, reads, err := p.named(st.sql)
 	if err != nil || !reads && len(names) == 0 || len(names) > math.MaxUint16 {
 		return pgResult{}, err
 	}
@@ -906,15 +891,15 @@ func (p *pgConn) columns(st *pgStatement) (pgResult, error) {
 
 // peek tells whether a statement answers with rows, and gives them,
 // without writing anything: it runs it with args when it only reads.
-func (p *pgConn) peek(st *pgStatement, args []any) (pgResult, error) {
+func (p *Postgres) peek(st *pgStatement, args []any) (pgResult, error) {
 	switch word, _ := firstWords(st.sql); word {
 	case "SHOW":
 		return pgShow(st.sql)
 	case "", "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE", "SET", "RESET", "DISCARD", "DEALLOCATE":
 		return pgResult{}, nil
 	}
-	if until, paid := p.n.Paid(); !paid {
-		return pgResult{}, pgErr("53400", "%s", unpaid(until))
+	if why := p.s.Unpaid(); why != "" {
+		return pgResult{}, pgErr("53400", "%s", why)
 	}
 	raw := []byte(nil)
 	if len(args) > 0 {
@@ -923,10 +908,7 @@ func (p *pgConn) peek(st *pgStatement, args []any) (pgResult, error) {
 			return pgResult{}, pgErr("22023", "the arguments cannot be passed on: %v", err)
 		}
 	}
-	var answer []byte
-	var err error
-	now := p.n.Now()
-	p.n.View(func(m *state.Machine) { answer, err = m.SQLQuery(st.sql, raw, now) })
+	answer, err := p.query(st.sql, raw)
 	switch {
 	case errors.Is(err, sqldb.ErrWrites):
 		return pgResult{}, nil
