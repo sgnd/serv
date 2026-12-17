@@ -43,6 +43,7 @@ type action struct {
 }
 
 const (
+	notKept      = 0x2        // SA_NOCLDWAIT: nobody waits for what ends
 	onOtherStack = 0x08000000 // SA_ONSTACK
 	again        = 0x10000000 // SA_RESTART
 	notBlocked   = 0x40000000 // SA_NODEFER
@@ -78,18 +79,32 @@ func (m *Machine) send(p *process, t *thread, signal uint64) {
 	m.wakeAll()
 }
 
-// comes reports whether a signal is there that the thread takes.
-func (m *Machine) comes(t *thread) bool {
-	return (t.pending|m.owner(t).pending)&^t.mask != 0
+// comes tells the first signal that is there for a thread to take, or 0.
+// One that does nothing does not count.
+func (m *Machine) comes(t *thread) uint64 {
+	p := m.owner(t)
+	for there := (t.pending | p.pending) &^ t.mask; there != 0; there &= there - 1 {
+		signal := uint64(bits.TrailingZeros64(there)) + 1
+		if a := p.actions[signal]; a.handler != ignored && (a.handler != byDefault || harmless&bit(signal) == 0) {
+			return signal
+		}
+	}
+	return 0
 }
 
 // interrupt wakes a thread for a signal: the call it sleeps in is made
 // again later when the program asked for that, and fails if not.
 func (m *Machine) interrupt(t *thread) {
 	t.blocked, t.futex, t.deadline = false, 0, 0
-	taken := (t.pending | m.owner(t).pending) &^ t.mask
-	a := m.owner(t).actions[bits.TrailingZeros64(taken)+1]
+	a := m.owner(t).actions[m.comes(t)]
+	moved := t.moved
+	t.tried, t.moved = false, 0
 	if t.again {
+		t.waiting = false
+		if moved > 0 { // a part was written: that is the answer
+			t.pc, t.x[10], t.again = t.pc+4, moved, false
+			return
+		}
 		switch t.x[17] {
 		case 22, 72, 73, 133, 137: // a wait for several things, or for a signal, always ends
 		default:
@@ -98,7 +113,7 @@ func (m *Machine) interrupt(t *thread) {
 			}
 		}
 		t.pc += 4
-		t.again, t.waiting = false, false
+		t.again = false
 	}
 	t.x[10] = failed(eINTR)
 }
@@ -249,7 +264,7 @@ func (m *Machine) signalCall() (ret uint64, handled bool) {
 				return failed(eINVAL), true
 			}
 			t.mask &^= bit(sigKILL)
-			m.resched = m.resched || m.comes(t)
+			m.resched = m.resched || m.comes(t) != 0
 		}
 		if a2 != 0 {
 			m.write(a2, 8, was)

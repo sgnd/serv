@@ -78,6 +78,7 @@ func TestASignalEndsAWait(t *testing.T) {
 			t.Fatalf("%s: the turn is of %d", name, m.process.id)
 		}
 		sys(m, 94, 0)
+		m.Step() // it makes its call once more: there may be an answer by now
 		if m.process.id != 1 || m.PC != handlerAt {
 			t.Fatalf("%s: the turn is of %d at %#x", name, m.process.id, m.PC)
 		}

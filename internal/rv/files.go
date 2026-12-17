@@ -375,7 +375,7 @@ func (m *Machine) keep(name string, data []byte) bool {
 
 // flushAll is for the end of the program: files it left open are kept too.
 func (m *Machine) flushAll() {
-	for _, f := range m.openFiles() {
+	for _, f := range m.walkFiles() {
 		m.flush(f)
 	}
 }
@@ -482,6 +482,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		}
 		if f.write && !f.own {
 			f.data, f.own, f.known = slices.Clone(f.data), true, false
+			m.grew(uint64(len(f.data)))
 		}
 		if f.write && a2&truncate != 0 && len(f.data) > 0 {
 			f.data, f.dirty = nil, true
@@ -523,6 +524,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		}
 		if end := f.pos + a2; end > uint64(len(f.data)) {
 			m.charge(end - uint64(len(f.data)))
+			m.grew(end - uint64(len(f.data)))
 			f.data = append(f.data, make([]byte, end-uint64(len(f.data)))...)
 		}
 		copy(f.data[f.pos:], m.bytes(a1, a2)) // in range: checked above
@@ -558,6 +560,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			f.data = f.data[:a1]
 		default:
 			m.charge(a1 - uint64(len(f.data)))
+			m.grew(a1 - uint64(len(f.data)))
 			f.data = append(f.data, make([]byte, a1-uint64(len(f.data)))...)
 		}
 		f.dirty = true
@@ -726,7 +729,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if m.Files == nil || from == "" {
 			return failed(eNOENT), true
 		}
-		files := m.openFiles()
+		files := m.walkFiles()
 		for _, f := range files { // what was written to it and is not kept yet goes along
 			if !f.folder && f.dirty && !f.gone && f.name == from {
 				if !m.flush(f) {
@@ -782,7 +785,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		}
 		if name != "" && a2&folder == 0 {
 			removed := m.Files.Remove(name)
-			for _, f := range m.openFiles() { // who has it open goes on with it, and nobody else sees it
+			for _, f := range m.walkFiles() { // who has it open goes on with it, and nobody else sees it
 				if !f.folder && f.name == name && !f.gone && (removed || f.dirty) {
 					f.gone, removed = true, true
 				}

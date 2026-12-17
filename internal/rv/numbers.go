@@ -84,7 +84,9 @@ func (m *Machine) close(p *process, fd uint64) bool {
 	switch {
 	case n.file != nil:
 		n.file.refs--
-		if len(n.file.locks) > 0 { // as Linux does: with any number of the file
+		m.Cycles += uint64(len(n.file.locks)) / 8
+		if slices.ContainsFunc(n.file.locks, func(l lock) bool { return l.process == p }) { // as Linux does: with any number of the file
+			m.Cycles += uint64(len(n.file.locks))
 			n.file.unlock(p, 0, ^uint64(0))
 			m.wakeAll()
 		}
@@ -195,13 +197,32 @@ func (m *Machine) objects() (files []*openFile, socks []*socket) {
 	return files, socks
 }
 
-// openFiles lists the open files of all processes, and charges for it.
-func (m *Machine) openFiles() []*openFile {
-	files, _ := m.objects()
+// walk is objects for a program that causes it: it is charged.
+func (m *Machine) walk() (files []*openFile, socks []*socket) {
 	for _, p := range m.processes {
 		m.Cycles += uint64(len(p.numbers)) / 4
 	}
+	return m.objects()
+}
+
+func (m *Machine) walkFiles() []*openFile {
+	files, _ := m.walk()
 	return files
+}
+
+// grew notes that the machine holds n bytes more for the program outside
+// its memory. Every few MiB it looks how much that is in all: it takes room
+// as memory does.
+func (m *Machine) grew(n uint64) {
+	const often = 4 << 20
+	if m.grown += n; m.grown < often {
+		return
+	}
+	m.grown = 0
+	m.walk()
+	if m.Room > 0 && m.Halt == Running && m.Pages()+int(m.OpenSize()/PageSize) > m.Room {
+		m.Halt = FaultRoom
+	}
 }
 
 // device makes what the names in /dev stand for; found is false when name

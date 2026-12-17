@@ -61,6 +61,9 @@ func (m *Machine) self() *process {
 			p.numbers = append(p.numbers, number{sock: &socket{kind: kind, waits: true, refs: 1}})
 		}
 		m.process, m.processes = p, []*process{p}
+		if len(m.threads) > 0 && m.threads[0].process == nil {
+			m.threads[0].process = p // its number stays taken
+		}
 	}
 	return m.process
 }
@@ -131,7 +134,7 @@ func (m *Machine) unshare(n uint64) {
 func (m *Machine) recount() {
 	shares := len(m.lent) > 0
 	for _, p := range m.processes {
-		shares = shares || len(p.memory.lent) > 0
+		shares = shares || p.memory != m.process.memory && len(p.memory.lent) > 0
 	}
 	if !shares {
 		return
@@ -160,6 +163,7 @@ func (m *Machine) recount() {
 
 // addThread puts a thread in the list, in the first free place.
 func (m *Machine) addThread(t thread) (tid uint64, ok bool) {
+	m.self()
 	m.Cycles += uint64(len(m.threads)) / 8
 	i := slices.IndexFunc(m.threads, func(t thread) bool { return t.dead && t.process == nil })
 	if i < 0 {
@@ -171,6 +175,19 @@ func (m *Machine) addThread(t thread) (tid uint64, ok bool) {
 	}
 	m.threads[i] = t
 	return uint64(i) + 1, true
+}
+
+// dropThread takes a thread away that did not end by itself. A process it
+// waited for, after vfork, has nobody to wake any more.
+func (m *Machine) dropThread(i int) {
+	if m.threads[i].held {
+		for _, p := range m.processes {
+			if p.holds == i+1 {
+				p.holds = 0
+			}
+		}
+	}
+	m.threads[i] = thread{dead: true}
 }
 
 // freeThread makes the place of a thread free, and the list shorter when it
@@ -241,6 +258,7 @@ func (m *Machine) clone(flags, stack, parentTID, tls, childTID uint64) uint64 {
 		return failed(eAGAIN)
 	}
 	child.id = tid
+	m.threads[tid-1].stack, m.threads[tid-1].stackSize = m.threads[caller].stack, m.threads[caller].stackSize
 	m.processes = append(m.processes, child)
 	for _, n := range child.numbers {
 		n.taken()
@@ -289,7 +307,7 @@ func (m *Machine) end(p *process, status uint64) {
 	p.numbers = nil
 	for i := range m.threads {
 		if m.threads[i].process == p {
-			m.threads[i] = thread{dead: true}
+			m.dropThread(i)
 		}
 	}
 	m.threads[p.id-1].process = p // its number stays taken until it was waited for
@@ -305,7 +323,7 @@ func (m *Machine) end(p *process, status uint64) {
 		}
 	}
 	m.resched = m.resched || p == m.process
-	if p.parent == nil || p.parent.actions[sigCHLD].handler == ignored {
+	if p.parent == nil || p.parent.actions[sigCHLD].handler == ignored || p.parent.actions[sigCHLD].flags&notKept != 0 {
 		m.forget(p)
 	} else {
 		m.send(p.parent, nil, sigCHLD)
@@ -317,16 +335,19 @@ func (m *Machine) end(p *process, status uint64) {
 func (m *Machine) forget(p *process) {
 	m.processes = slices.DeleteFunc(m.processes, func(o *process) bool { return o == p })
 	m.freeThread(int(p.id) - 1)
+	if p == m.process { // the machine is always that of a process that is there
+		m.turn(m.first())
+	}
 }
 
-// child finds a process wait was asked for: which is -1 or 0 for any, a
-// number, or a group, negated. It is nil with found when there are such
+// child finds a process wait was asked for: which is -1 for any, 0 for the
+// group of the caller, a number, or a group, negated. It is nil with found when there are such
 // processes and none has ended.
 func (m *Machine) child(which int64) (p *process, found bool) {
 	me := m.self()
 	m.Cycles += uint64(len(m.processes))
 	for _, o := range m.processes {
-		if o.parent != me || which > 0 && o.id != uint64(which) || which < -1 && o.group != uint64(-which) {
+		if o.parent != me || which > 0 && o.id != uint64(which) || which < -1 && o.group != uint64(-which) || which == 0 && o.group != me.group {
 			continue
 		}
 		found = true
@@ -383,6 +404,9 @@ func (m *Machine) wait() uint64 {
 		}
 	} else if answer != 0 {
 		m.write(answer, 4, p.status)
+	}
+	if used := m.X[13]; !id && used != 0 && inMemory(used, 144) { // what it used is not told
+		m.Load(used, make([]byte, 144))
 	}
 	if !id || options&noWait == 0 {
 		m.forget(p)
@@ -444,7 +468,7 @@ func (m *Machine) processCall() (ret uint64, handled bool) {
 
 // hashSignals adds what a thread has beside its registers and its sleep.
 func (m *Machine) hashSignals(state []byte, t *thread) []byte {
-	for _, v := range []uint64{m.owner(t).id, b2u(t.held), t.mask, t.before, b2u(t.masked), t.pending, t.stack, t.stackSize} {
+	for _, v := range []uint64{m.owner(t).id, b2u(t.held), b2u(t.tried), t.moved, t.mask, t.before, b2u(t.masked), t.pending, t.stack, t.stackSize} {
 		state = binary.BigEndian.AppendUint64(state, v)
 	}
 	return state
@@ -500,7 +524,7 @@ func (m *Machine) hashProcesses(state []byte) []byte {
 	}
 	state = m.hashFiles(state, files)
 	state = m.hashSockets(state, socks)
-	add(m.inputRead, m.randoms, uint64(len(m.input)))
+	add(m.grown, m.inputRead, m.randoms, uint64(len(m.input)))
 	for _, b := range [][]byte{m.input, m.output, m.errors} {
 		sum := sha256.Sum256(b)
 		state = append(state, sum[:]...)

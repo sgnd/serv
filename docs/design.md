@@ -120,7 +120,7 @@ and leaves nothing a node could answer differently:
 | Memory | Addresses handed out upward from a fixed base |
 | Threads | Each thread has its own registers; they take turns after a fixed number of steps, or when one sleeps |
 | Processes | Each has its own memory, files and signals; their threads take turns in one order. Memory is shared after `fork` until one writes to it. When the first process ends, all end |
-| Signals | Only those that processes send each other, and the one that tells that a child ended. They are taken when a thread gets its turn |
+| Signals | Only those that processes send each other, and the one that tells that a child ended. They are taken when a thread gets its turn; a call that has an answer by then gives it first. A fault (a bad address, a bad instruction) ends the process and calls no handler |
 | Waiting and waking (futex, poll, event file) | Kept by the machine; no real time involved |
 | The clock | One nanosecond a step; when every thread sleeps it jumps to the first alarm |
 | Random bytes | The same bytes in every run: not for secrets |
@@ -170,8 +170,13 @@ does for its compiled modules, sees that it did. The node does not pass
 
 Known limits of files: a folder is there only while a file is in it; a file a program
 writes is at most 1 MiB, and one request keeps at most 64 MiB; memory asked for
-at a high address (`MAP_FIXED`) uses up the addresses below it. A request may take 250 million steps, and bytes moved by system calls count as steps. A
+at a high address (`MAP_FIXED`) uses up the addresses below it. A request may take 250 million steps, and bytes moved by system calls count as steps. What files and
+pipes hold outside the memory of the program takes room as memory does. A
 read-only request still holds the node's lock while it runs.
+
+Known limits of processes: at most 64, with 1024 threads together, 512 numbers
+each and 256 locks on a file; a sleep that a signal ends does not tell the time
+that was left, and `wait4` tells no use of time or memory.
 
 Not there yet: the judge on the chain does not know Linux mode (a result of
 a Linux program cannot be disputed), connections out of a program, the

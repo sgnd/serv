@@ -619,7 +619,9 @@ type thread struct {
 	again    bool   // its system call is made once more when it wakes
 	waiting  bool   // it made that call before; until is when it has waited long enough, or 0
 	until    uint64
-	held     bool // until a process it started has memory of its own
+	tried    bool   // its call is made once more before a signal ends it
+	moved    uint64 // how much of a write to a pipe is done
+	held     bool   // until a process it started has memory of its own
 
 	process   *process // nil is the first
 	mask      uint64   // signals that wait
@@ -683,6 +685,7 @@ func (m *Machine) retry(deadline uint64) {
 		t.waiting, t.until = true, deadline
 	}
 	m.block(anySocket, t.until)
+	t.tried = m.comes(t) != 0
 	m.again = true
 }
 
@@ -721,13 +724,18 @@ look:
 			if t.dead || t.held {
 				continue
 			}
-			if (t.blocked || t.again) && m.comes(t) { // also when it was woken for something else since
-				m.interrupt(t)
+			if (t.blocked || t.again) && m.comes(t) != 0 {
+				if t.again && !t.tried { // its call may have an answer by now: that comes first
+					t.blocked, t.futex, t.deadline, t.tried = false, 0, 0, true
+				} else {
+					m.interrupt(t)
+				}
 			}
 			if t.blocked && t.deadline != 0 && m.now() >= t.deadline {
 				t.blocked, t.deadline = false, 0
 				if t.again { // it waited long enough: the call answers 0
 					t.unmask()
+					t.tried = false
 					if t.x[17] == 72 { // its answer is written to memory
 						continue look
 					}
@@ -743,7 +751,7 @@ look:
 				m.current = i
 				m.turn(m.owner(t))
 				m.PC, m.X, m.F, m.FCSR = t.pc, t.x, t.f, t.fcsr
-				if m.comes(t) && !m.take() {
+				if !t.tried && m.comes(t) != 0 && !m.take() {
 					if m.Halt != Running {
 						return
 					}
@@ -851,7 +859,9 @@ func (m *Machine) vector() uint64 {
 		}
 		n := plain(number, base, length)
 		if m.again && total > 0 { // what there is, is enough
-			m.threads[m.current].blocked, m.again = false, false
+			t := &m.threads[m.current]
+			total += t.moved
+			t.blocked, t.waiting, t.tried, t.moved, m.again = false, false, false, 0, false
 			break
 		}
 		if m.again {

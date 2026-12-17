@@ -108,6 +108,7 @@ type Machine struct {
 	others    int        // pages of memory the others have
 	saved     int        // how many pages of all processes are there twice or more, and take no room
 	looks     uint64     // counts calls of objects
+	grown     uint64     // see grew
 	epoch     uint64     // nanoseconds the wall clock is ahead of the clock that counts
 
 	// OnUnknownCall, when set, is told of system calls the machine does not
@@ -740,7 +741,11 @@ func (m *Machine) Step() {
 				return
 			}
 			if !m.again {
-				m.threads[m.current].waiting = false
+				t := &m.threads[m.current]
+				t.waiting = false
+				if t.tried { // it has its answer: now the signal
+					t.tried, m.resched = false, true
+				}
 			}
 		} else if !m.call() {
 			return

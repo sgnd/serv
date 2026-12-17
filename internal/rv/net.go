@@ -32,7 +32,8 @@ const Waiting = 7
 
 const (
 	pipeSize   = 64 << 10
-	maxWatched = 1024 // by one poller
+	pipePiece  = 4 << 10 // what is written in one piece: never mixed with what others write
+	maxWatched = 1024    // by one poller
 
 	eAFNOSUPPORT = 97
 	eNETUNREACH  = 101
@@ -117,6 +118,7 @@ type watch struct {
 // Clone returns a machine that goes on from here on its own.
 func (m *Machine) Clone() *Machine {
 	c := *m
+	m.self() // the first thread has its process from here on
 	c.threads = slices.Clone(m.threads)
 	c.errors, c.output = slices.Clone(m.errors), slices.Clone(m.output)
 	c.share(m)
@@ -173,10 +175,7 @@ func (m *Machine) KeepFiles() { m.flushAll() }
 // its request has ended (true, a thread may run now), or nothing (false).
 func (m *Machine) rest() bool {
 	listening, open := false, (*socket)(nil)
-	_, socks := m.objects()
-	for _, p := range m.processes {
-		m.Cycles += uint64(len(p.numbers)) / 4
-	}
+	_, socks := m.walk()
 	for _, s := range socks {
 		if s == m.arriving {
 			continue
@@ -373,6 +372,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			ret = failed(ePIPE)
 		default:
 			s.out = append(s.out, m.bytes(a1, a2)...)
+			m.grew(a2)
 			m.charge(a2)
 			ret = a2
 			if s.kind == sockDialed && !m.answer(s) {
@@ -439,6 +439,7 @@ func (m *Machine) answer(s *socket) bool {
 			return false
 		}
 		s.in = append(s.in, reply...)
+		m.grew(uint64(len(reply)))
 		if last {
 			s.noMore, s.out = true, nil
 		}
@@ -463,18 +464,18 @@ func (m *Machine) ready(s *socket) uint64 {
 	case sockEvent:
 		return pollOut | b2u(s.pos > 0)*pollIn
 	case sockPipe:
-		return b2u(len(s.in) > 0)*pollIn | b2u(s.noMore)*pollEnded
+		return b2u(s.left() > 0)*pollIn | b2u(s.noMore)*pollEnded
 	case sockPipeEnd:
 		if s.other == nil {
 			return pollOut | pollError
 		}
-		return b2u(len(s.other.in) < pipeSize) * pollOut
+		return b2u(s.other.left() <= pipeSize-pipePiece) * pollOut
 	case sockPair:
-		events := b2u(len(s.in) > 0 || s.noMore)*pollIn | b2u(s.noMore)*pollHangs
+		events := b2u(s.left() > 0 || s.noMore)*pollIn | b2u(s.noMore)*pollHangs
 		if s.other == nil {
 			return events | pollOut | pollEnded
 		}
-		return events | b2u(len(s.other.in) < pipeSize)*pollOut
+		return events | b2u(s.other.left() <= pipeSize-pipePiece)*pollOut
 	case sockPoller, sockPlain:
 		return 0
 	}
@@ -596,8 +597,7 @@ func (m *Machine) closed(s *socket) {
 		m.response = s.out
 	}
 	if s.watched { // what is closed is watched no more
-		_, socks := m.objects()
-		m.Cycles += 2 * uint64(len(socks))
+		_, socks := m.walk()
 		for _, p := range socks {
 			if p.kind == sockPoller {
 				m.Cycles += uint64(len(p.watch))
@@ -700,6 +700,9 @@ func (m *Machine) pollerWait(p *socket, addr, most uint64, timeout int32) uint64
 	return 0
 }
 
+// left is how much of what was written to a pipe or a pair was not read yet.
+func (s *socket) left() uint64 { return uint64(len(s.in)) - s.pos }
+
 // pipeCall is read and write on what is no connection.
 func (m *Machine) pipeCall(s *socket, reads bool) uint64 {
 	addr, n := m.X[11], m.X[12]
@@ -738,16 +741,19 @@ func (m *Machine) pipeCall(s *socket, reads bool) uint64 {
 		if n == 0 {
 			return 0
 		}
-		if len(s.in) == 0 {
+		if s.left() == 0 {
 			if s.noMore {
 				return 0
 			}
 			return wait()
 		}
-		n = min(n, uint64(len(s.in)))
-		m.Load(addr, s.in[:n])
-		m.charge(uint64(len(s.in)))
-		s.in = slices.Clone(s.in[n:])
+		n = min(n, s.left())
+		m.Load(addr, s.in[s.pos:][:n])
+		m.charge(n)
+		if s.pos += n; 2*s.pos >= uint64(len(s.in)) { // what was read goes when it is most of it
+			m.charge(s.left())
+			s.in, s.pos = slices.Clone(s.in[s.pos:]), 0
+		}
 		if s.other != nil { // there is room again
 			m.happened(s.other)
 		}
@@ -755,19 +761,33 @@ func (m *Machine) pipeCall(s *socket, reads bool) uint64 {
 	case (s.kind == sockPipeEnd || s.kind == sockPair) && !reads:
 		r := s.other
 		if r == nil {
+			if t := &m.threads[m.current]; t.moved > 0 {
+				n, t.moved = t.moved, 0
+				return n
+			}
 			if s.kind == sockPipeEnd {
 				m.send(m.self(), &m.threads[m.current], sigPIPE)
 			}
 			return failed(ePIPE)
 		}
-		room := pipeSize - uint64(len(r.in))
-		if room == 0 && n > 0 {
+		// All of it is written, in one piece when it is small: who waits has
+		// written a part before, and goes on after it.
+		t := &m.threads[m.current]
+		addr, n = addr+t.moved, n-min(t.moved, n)
+		room := pipeSize - r.left()
+		if n > 0 && (room == 0 || n <= pipePiece && room < n && t.moved == 0) {
 			return wait()
 		}
-		n = min(n, room)
-		r.in = append(r.in, m.bytes(addr, n)...) // in range: checked above
-		m.charge(n)
+		part := min(n, room)
+		r.in = append(r.in, m.bytes(addr, part)...) // in range: checked above
+		m.grew(part)
+		m.charge(part)
 		m.happened(r)
+		t.moved += part
+		if part < n && s.waits {
+			return wait()
+		}
+		n, t.moved = t.moved, 0
 		return n
 	}
 	return failed(eBADF)

@@ -213,6 +213,37 @@ func BenchmarkPrice(b *testing.B) {
 			}
 			return func(uint64) { lockFile(m, 6, fd, 1, 10, 1) }
 		},
+		"close what is watched among many": func(m *Machine) func(uint64) {
+			sys(m, 20, 0)
+			for range maxNumbers - 5 {
+				sys(m, 23, 0)
+			}
+			for range maxProcesses - 1 {
+				id := sys(m, callFork, asFork, 0)
+				m.threads[id-1].blocked = true
+			}
+			return func(uint64) {
+				fd := uint64(sys(m, 19, 0, noWait))
+				m.watchFor(3, 1, fd, pollIn)
+				sys(m, 57, fd)
+			}
+		},
+		"a child with 500 numbers of a locked file": func(m *Machine) func(uint64) {
+			fd := uint64(sys(m, 56, atHere, nameAt, 2))
+			for i := range uint64(maxLocks - 1) {
+				lockFile(m, 6, fd, 1, 2*i, 1)
+			}
+			for range 500 {
+				sys(m, 23, fd)
+			}
+			return func(uint64) {
+				id := sys(m, callFork, asFork, 0)
+				m.on(id)
+				sys(m, 94, 0)
+				m.on(1)
+				sys(m, callWait, ^uint64(0), 0, 0)
+			}
+		},
 		"a pair, byte by byte": func(m *Machine) func(uint64) {
 			sys(m, 199, 1, 1|noWait, 0, scratch)
 			return func(uint64) { sys(m, 64, 3, scratch, 1); sys(m, 63, 4, scratch+64, 1) }

@@ -126,7 +126,7 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 	m.Cycles += uint64(len(p.numbers)+len(m.threads)) / 4
 	for i := range m.threads {
 		if t := &m.threads[i]; m.owner(t) == p && i != m.current {
-			*t = thread{dead: true}
+			m.dropThread(i)
 		}
 	}
 	mask, pending := m.threads[m.current].mask, m.threads[m.current].pending
