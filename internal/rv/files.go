@@ -3,6 +3,7 @@ package rv
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"hash/fnv"
 	"path"
 	"slices"
 	"strings"
@@ -40,6 +41,7 @@ type openFile struct {
 
 	folder  bool     // it is a folder: pos counts the entries the program was told
 	entries []string // what was in it when it was opened
+	digest  [32]byte // of entries
 }
 
 const (
@@ -56,6 +58,8 @@ const (
 	eFBIG        = 27
 	eNAMETOOLONG = 36
 	eNOTDIR      = 20
+	eROFS        = 30
+	eNOTEMPTY    = 39
 )
 
 // list asks Files for a folder, and charges the program for the answer.
@@ -69,9 +73,40 @@ func (m *Machine) list(name string) ([]string, bool) {
 	return entries, ok
 }
 
-// fileName reads a path from the program's memory. A relative and an
-// absolute path name the same file: there is one folder tree.
-func (m *Machine) fileName(addr uint64) (string, bool) {
+// belowFile reports whether a part on the way to name is a file.
+func (m *Machine) belowFile(name string) bool {
+	for i, c := range []byte(name) {
+		if c == '/' {
+			data, isFile := m.Files.Read(name[:i])
+			m.charge(uint64(len(data)))
+			if isFile {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// exists reports whether there is a file or a folder of this name.
+func (m *Machine) exists(name string) bool {
+	if name == "" {
+		return true
+	}
+	if m.Files == nil {
+		return false
+	}
+	data, ok := m.Files.Read(name)
+	m.charge(uint64(len(data)))
+	if ok {
+		return true
+	}
+	_, ok = m.list(name)
+	return ok
+}
+
+// fileName reads a path from the program's memory. A relative path starts
+// at the open folder the number names, or else at the top.
+func (m *Machine) fileName(folder, addr uint64) (string, bool) {
 	var raw []byte
 	for i := uint64(0); ; i++ {
 		b, ok := m.read(addr+i, 1)
@@ -82,6 +117,14 @@ func (m *Machine) fileName(addr uint64) (string, bool) {
 			break
 		}
 		raw = append(raw, byte(b))
+	}
+	const here = -100 // AT_FDCWD
+	if len(raw) == 0 || raw[0] != '/' {
+		if f := m.file(folder); f != nil && f.folder {
+			raw = append([]byte(f.name+"/"), raw...)
+		} else if int32(folder) != here {
+			return "", false
+		}
 	}
 	return strings.TrimPrefix(path.Clean("/"+string(raw)), "/"), true
 }
@@ -119,7 +162,7 @@ func (m *Machine) flushAll() {
 
 // stat writes what Linux tells about a file: an ordinary file of a size, or
 // a folder.
-func (m *Machine) stat(addr uint64, size uint64, folder bool) uint64 {
+func (m *Machine) stat(addr uint64, name string, size uint64, folder bool) uint64 {
 	if !inMemory(addr, 128) {
 		return failed(eINVAL)
 	}
@@ -130,6 +173,9 @@ func (m *Machine) stat(addr uint64, size uint64, folder bool) uint64 {
 	if folder {
 		mode = 0o040755
 	}
+	number := fnv.New64a() // a loader takes two files with one number for the same file
+	number.Write([]byte(name))
+	m.write(addr+8, 8, number.Sum64())
 	m.write(addr+16, 4, mode)
 	m.write(addr+20, 4, 1) // links
 	m.write(addr+48, 8, size)
@@ -152,7 +198,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			appendFlag = 0x400
 			directory  = 0x10000
 		)
-		name, ok := m.fileName(a1)
+		name, ok := m.fileName(a0, a1)
 		if !ok {
 			return failed(eINVAL), true
 		}
@@ -171,7 +217,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		var folder *openFile
 		if !exists {
 			if entries, ok := m.list(name); ok {
-				folder = &openFile{name: name, folder: true, entries: entries}
+				folder = &openFile{name: name, folder: true, entries: entries, digest: sha256.Sum256([]byte(strings.Join(entries, "\x00")))}
 			}
 		}
 		switch {
@@ -182,14 +228,19 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eNOTDIR), true
 		case !exists && a2&create == 0:
 			return failed(eNOENT), true
+		case !exists && m.belowFile(name):
+			return failed(eNOTDIR), true
 		case exists && a2&create != 0 && a2&exclusive != 0:
 			return failed(eEXIST), true
-		case len(data) > MaxIO:
+		case len(data) > MaxIO && a2&accessMask != 0:
 			return failed(eFBIG), true
 		}
 		f := folder
 		if f == nil {
-			f = &openFile{name: name, data: slices.Clone(data), write: a2&accessMask != 0, append: a2&appendFlag != 0, dirty: !exists}
+			f = &openFile{name: name, data: data, write: a2&accessMask != 0, append: a2&appendFlag != 0, dirty: !exists}
+		}
+		if f.write {
+			f.data = slices.Clone(data)
 		}
 		if f.write && a2&truncate != 0 && len(f.data) > 0 {
 			f.data, f.dirty = nil, true
@@ -261,7 +312,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case 2:
 			base = uint64(len(f.data))
 		}
-		if pos := base + a1; a2 <= 2 && pos <= MaxIO {
+		if pos := base + a1; a2 <= 2 && pos <= max(MaxIO, uint64(len(f.data))) {
 			f.pos = pos
 			return pos, true
 		}
@@ -297,7 +348,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if f == nil {
 			return 0, false
 		}
-		return m.stat(a1, uint64(len(f.data)), f.folder), true
+		return m.stat(a1, f.name, uint64(len(f.data)), f.folder), true
 	case 61: // getdents64(folder, buffer, length): entries of 19 bytes and a name, each a multiple of 8 long
 		f := m.file(a0)
 		switch {
@@ -339,29 +390,77 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		m.charge(written)
 		return written, true
 	case 79: // newfstatat(folder, path, answer, flags)
-		name, ok := m.fileName(a1)
+		const emptyPath = 0x1000
+		if first, ok := m.read(a1, 1); m.X[13]&emptyPath != 0 && ok && first == 0 { // the open file itself
+			m.X[17], m.X[11] = 80, a2
+			m.syscall()
+			m.X[17], m.X[11] = 79, a1
+			return m.X[10], true
+		}
+		name, ok := m.fileName(a0, a1)
 		switch {
 		case !ok:
 			return failed(eINVAL), true
 		case name == "":
-			return m.stat(a2, 0, true), true
+			return m.stat(a2, name, 0, true), true
 		case m.Files == nil:
 			return failed(eNOENT), true
 		}
 		data, exists := m.Files.Read(name)
+		m.charge(uint64(len(data)))
 		if !exists {
 			if _, ok := m.list(name); ok {
-				return m.stat(a2, 0, true), true
+				return m.stat(a2, name, 0, true), true
 			}
 			return failed(eNOENT), true
 		}
-		return m.stat(a2, uint64(len(data)), false), true
-	case 35: // unlinkat(folder, path, flags)
-		name, ok := m.fileName(a1)
-		if !ok || m.Files == nil || !m.Files.Remove(name) {
+		return m.stat(a2, name, uint64(len(data)), false), true
+	case 48, 439: // faccessat, faccessat2(folder, path, mode): what is there may be used
+		name, ok := m.fileName(a0, a1)
+		if !ok || !m.exists(name) {
 			return failed(eNOENT), true
 		}
 		return 0, true
+	case 78: // readlinkat(folder, path, ...): links are followed, none is told
+		name, ok := m.fileName(a0, a1)
+		if !ok || !m.exists(name) {
+			return failed(eNOENT), true
+		}
+		return failed(eINVAL), true
+	case 25: // fcntl(file, command, value)
+		if m.file(a0) == nil {
+			return 0, false
+		}
+		return 0, true
+	case 35: // unlinkat(folder, path, flags)
+		name, ok := m.fileName(a0, a1)
+		const folder = 0x200
+		if !ok || m.Files == nil {
+			return failed(eNOENT), true
+		}
+		if name != "" && a2&folder == 0 && m.Files.Remove(name) {
+			return 0, true
+		}
+		if name != "" {
+			data, isFile := m.Files.Read(name)
+			m.charge(uint64(len(data)))
+			switch {
+			case isFile && a2&folder != 0:
+				return failed(eNOTDIR), true
+			case isFile: // it came with the program
+				return failed(eROFS), true
+			}
+		}
+		entries, isFolder := m.list(name)
+		switch {
+		case !isFolder: // also a folder whose last file was removed: it went with it
+			return failed(eNOENT), true
+		case a2&folder == 0:
+			return failed(eISDIR), true
+		case len(entries) > 0:
+			return failed(eNOTEMPTY), true
+		}
+		return failed(eROFS), true
 	case 34: // mkdirat: folders are there as soon as a file is in them
 		return 0, true
 	}
@@ -382,8 +481,7 @@ func (m *Machine) hashFiles(state []byte) []byte {
 		state = append(state, byte(b2u(f.write)), byte(b2u(f.append)), byte(b2u(f.dirty)), byte(b2u(f.folder)))
 		state = append(state, sum[:]...)
 		if f.folder {
-			names := sha256.Sum256([]byte(strings.Join(f.entries, "\x00")))
-			state = append(state, names[:]...)
+			state = append(state, f.digest[:]...)
 		}
 	}
 	errs := sha256.Sum256(m.errors)

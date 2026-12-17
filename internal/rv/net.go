@@ -44,6 +44,9 @@ const (
 	pollHangs = 0x2000 // the other side will send no more
 )
 
+// nonBlocking is the flag of a file or a socket that does not wait.
+const nonBlocking = 0x800
+
 const (
 	sockPlain = iota
 	sockListening
@@ -74,6 +77,7 @@ type socket struct {
 	pos    uint64 // bytes of it the program has read
 	out    []byte // the answer so far
 	noMore bool   // the program was told that nothing follows the request
+	waits  bool   // a call that finds nothing waits for it, as sockets do unless told not to
 	port   uint64 // of a dialed socket: where it is connected to
 }
 
@@ -97,7 +101,9 @@ func (m *Machine) Clone() *Machine {
 	for i, f := range m.files {
 		if f != nil {
 			copied := *f
-			copied.data = slices.Clone(f.data)
+			if f.write { // else nothing changes it
+				copied.data = slices.Clone(f.data)
+			}
 			c.files[i] = &copied
 		}
 	}
@@ -140,7 +146,7 @@ func (m *Machine) Deliver(request []byte, wall uint64) bool {
 	if ns := wall * 1e9; wall < 1<<32 && ns > m.now() {
 		m.epoch = ns - m.now()
 	}
-	m.wake(kEventSet, 1)
+	m.wake(kEventSet, uint64(len(m.threads)))
 	m.Halt = Running
 	m.schedule()
 	return true
@@ -196,7 +202,7 @@ func (m *Machine) rest() bool {
 		// has sent everything.
 		open.noMore = true
 		open.events |= pollIn | pollHangs
-		m.wake(kEventSet, 1)
+		m.wake(kEventSet, uint64(len(m.threads)))
 		return true
 	}
 	return false
@@ -237,13 +243,13 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			slot = len(m.net.socks)
 			m.net.socks = append(m.net.socks, nil)
 		}
-		m.net.socks[slot] = &socket{}
+		m.net.socks[slot] = &socket{waits: a1&nonBlocking == 0}
 		return socketBase + uint64(slot), true
 	case 200, 201, 203, 204, 205, 208, 209, 210, 202, 242, 206, 207:
 		if s == nil {
 			return failed(eBADF), true
 		}
-	case 63, 64, 57:
+	case 63, 64, 57, 25, 29, 80:
 		if s == nil {
 			return 0, false // not a socket: a file, or the standard three
 		}
@@ -272,7 +278,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 				}
 			}
 			if s.events != 0 {
-				m.wake(kEventSet, 1)
+				m.wake(kEventSet, uint64(len(m.threads)))
 			}
 		default:
 			return failed(eINVAL), true
@@ -303,7 +309,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			s.kind, s.port = sockDialed, port
 			if s.polled {
 				s.events |= pollOut
-				m.wake(kEventSet, 1)
+				m.wake(kEventSet, uint64(len(m.threads)))
 			}
 		}
 	case 204: // getsockname
@@ -322,8 +328,12 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 		}
 		c := m.net.arriving
 		if c == nil {
+			if s.waits {
+				m.retry(0)
+			}
 			return failed(eAGAIN), true
 		}
+		c.waits = m.X[17] == 202 || m.X[13]&nonBlocking == 0
 		slot := slices.Index(m.net.socks, nil)
 		if slot < 0 {
 			if len(m.net.socks) >= maxSockets {
@@ -343,6 +353,9 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 		case !inMemory(a1, a2):
 			ret = failed(eINVAL)
 		case left == 0 && !s.noMore:
+			if s.waits {
+				m.retry(0)
+			}
 			ret = failed(eAGAIN)
 		default:
 			n := min(a2, left)
@@ -374,6 +387,29 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 				ret = failed(ePIPE)
 			}
 		}
+	case 25: // fcntl(socket, command, value)
+		const getFlags, setFlags = 3, 4
+		switch a1 {
+		case getFlags:
+			ret = 2 // read and write
+			if !s.waits {
+				ret |= nonBlocking
+			}
+		case setFlags:
+			s.waits = a2&nonBlocking == 0
+		}
+	case 29: // ioctl(socket, command, address): only FIONBIO
+		const fionbio = 0x5421
+		if v, ok := m.read(a2, 4); a1 == fionbio && ok {
+			s.waits = v == 0
+		} else {
+			ret = failed(eNOTTY)
+		}
+	case 80: // fstat
+		ret = m.stat(a1, "", 0, false)
+		if ret == 0 {
+			m.write(a1+16, 4, 0o140777)
+		}
 	case 57: // close
 		if s.kind == sockConnection {
 			m.net.response = s.out
@@ -400,7 +436,7 @@ func (m *Machine) answer(s *socket) bool {
 		if len(s.in)+len(reply) > MaxIO { // the program does not read: the connection ends after what it has
 			s.noMore, s.out = true, nil
 			s.events |= pollIn | pollHangs
-			m.wake(kEventSet, 1)
+			m.wake(kEventSet, uint64(len(m.threads)))
 			return false
 		}
 		s.in = append(s.in, reply...)
@@ -409,9 +445,62 @@ func (m *Machine) answer(s *socket) bool {
 			s.noMore, s.out = true, nil
 			s.events |= pollHangs
 		}
-		m.wake(kEventSet, 1)
+		m.wake(kEventSet, uint64(len(m.threads)))
 	}
 	return true
+}
+
+// ready are the events of poll that are there on a socket now.
+func (m *Machine) ready(s *socket) uint64 {
+	switch s.kind {
+	case sockListening:
+		if m.net.arriving != nil {
+			return pollIn
+		}
+	case sockConnection, sockDialed:
+		if s.pos < uint64(len(s.in)) || s.noMore {
+			return pollIn | pollOut
+		}
+		return pollOut
+	}
+	return 0
+}
+
+// ppoll tells which of a list of sockets and files can be used now, and
+// waits until one can. An entry is a number (4 bytes), the events asked for
+// and those that are there (2 bytes each).
+func (m *Machine) ppoll(list, count, time uint64) uint64 {
+	if count > 1024 || !inMemory(list, 8*count) {
+		return failed(eINVAL)
+	}
+	var found uint64
+	for i := range count {
+		at := list + 8*i
+		fd, _ := m.read(at, 4)
+		asked, _ := m.read(at+4, 2)
+		var events uint64
+		if s := m.sock(fd); s != nil {
+			events = m.ready(s) & asked
+		} else if fd < firstFile && fd != fdPoller && fd != fdEvent || m.file(fd) != nil {
+			events = (pollIn | pollOut) & asked // a file is always ready
+		} else if int32(fd) >= 0 {
+			events = 0x20 // POLLNVAL
+		}
+		m.write(at+6, 2, events)
+		found += b2u(events != 0)
+	}
+	if found > 0 {
+		return found
+	}
+	if time != 0 {
+		sec, _ := m.read(time, 8)
+		nsec, _ := m.read(time+8, 8)
+		if sec == 0 && nsec == 0 {
+			return 0
+		}
+	}
+	m.retry(m.timeout(time))
+	return list // the first argument again, for the call that follows
 }
 
 // pollSockets writes the events of sockets the poller has not told yet, at
@@ -445,7 +534,7 @@ func (m *Machine) hashNet(state []byte) []byte {
 			return
 		}
 		state = append(state, 1)
-		for _, v := range []uint64{s.kind, b2u(s.polled), s.data, s.events, s.pos, b2u(s.noMore), s.port} {
+		for _, v := range []uint64{s.kind, b2u(s.polled), s.data, s.events, s.pos, b2u(s.noMore), b2u(s.waits), s.port} {
 			state = binary.BigEndian.AppendUint64(state, v)
 		}
 		for _, b := range [][]byte{s.in, s.out} {

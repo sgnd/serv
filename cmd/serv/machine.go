@@ -59,11 +59,11 @@ func (f machineFlags) program() (court.Run, error) {
 		// The program sees a fixed name for itself: where its file is on
 		// this computer must not change the run.
 		args := append([]string{"app"}, f.fs.Args()[1:]...)
-		if _, err := rv.LoadELF(code, args, nil, input); err != nil {
+		if _, err := rv.LoadELF(code, args, nil, input, nil); err != nil {
 			return nil, err
 		}
 		return func() *rv.Machine {
-			m, _ := rv.LoadELF(code, args, nil, input) // loads: checked above
+			m, _ := rv.LoadELF(code, args, nil, input, nil) // loads: checked above
 			return m
 		}, nil
 	}

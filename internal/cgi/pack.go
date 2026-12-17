@@ -2,8 +2,11 @@ package cgi
 
 import (
 	"bytes"
+	"compress/gzip"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -14,7 +17,7 @@ import (
 )
 
 // An app that is a Linux program is its ELF file, or a package: a tar
-// archive with the program as the file "app" and beside it the files and
+// archive, plain or packed with gzip, with the program as the file "app" and beside it the files and
 // folders the program finds when it runs, as in a container image. The
 // files of the package cannot be changed by a run: what a program writes
 // is stored for the app and lies over them.
@@ -28,20 +31,26 @@ const ProgramName = "app"
 const (
 	tarBlock = 512
 	// maxPackFiles is the most files and folders of a package.
-	maxPackFiles = 4096
+	maxPackFiles = 16384
+	// maxUnpacked is the most bytes of a package that came packed with gzip.
+	maxUnpacked = 128 << 20
 )
 
 // pack is a package as a run sees it.
 type pack struct {
 	program []byte
-	files   map[string][]byte   // by clean name; never "app"
+	args    []string            // how it is started: its name, and its arguments
+	files   map[string][]byte   // by clean name
+	links   map[string]string   // a name, and the clean name it stands for
 	folders map[string][]string // a folder ("" is the top) and its entries in order, a folder with "/" at its end
 }
+
+var gzipMagic = []byte("\x1f\x8b\x08")
 
 // IsProgram reports whether code is a Linux program: an ELF file or a
 // package.
 func IsProgram(code []byte) bool {
-	return bytes.HasPrefix(code, []byte("\x7fELF")) || isTar(code)
+	return bytes.HasPrefix(code, []byte("\x7fELF")) || isTar(code) || bytes.HasPrefix(code, gzipMagic)
 }
 
 func isTar(code []byte) bool {
@@ -118,14 +127,38 @@ func packName(name string) (string, error) {
 	return clean, nil
 }
 
+func gunzip(code []byte) ([]byte, error) {
+	r, err := gzip.NewReader(bytes.NewReader(code))
+	if err != nil {
+		return nil, errors.New("the package is not packed as gzip packs it")
+	}
+	out, err := io.ReadAll(io.LimitReader(r, maxUnpacked+1))
+	switch {
+	case len(out) > maxUnpacked:
+		return nil, fmt.Errorf("the package is larger than %d bytes when it is unpacked", maxUnpacked)
+	case err != nil:
+		return nil, errors.New("the package is not packed as gzip packs it")
+	}
+	return out, nil
+}
+
 // unpack reads code: an ELF file, or a package.
 func unpack(code []byte) (*pack, error) {
-	if !isTar(code) {
-		return &pack{program: code}, nil
+	if bytes.HasPrefix(code, gzipMagic) {
+		var err error
+		if code, err = gunzip(code); err != nil {
+			return nil, err
+		}
+		if !isTar(code) {
+			return nil, errors.New("the package holds no archive")
+		}
 	}
-	p := &pack{files: map[string][]byte{}}
+	if !isTar(code) {
+		return &pack{program: code, args: []string{ProgramName}}, nil
+	}
+	p := &pack{files: map[string][]byte{}, links: map[string]string{}}
 	folders := map[string]bool{}
-	long := "" // a name given ahead of its entry, when it does not fit the entry
+	long, longLink := "", "" // names given ahead of their entry, when they do not fit it
 	zero := make([]byte, tarBlock)
 	for at := 0; at+tarBlock <= len(code); {
 		head := code[at : at+tarBlock]
@@ -147,12 +180,11 @@ func unpack(code []byte) (*pack, error) {
 		if got, err := strconv.ParseUint(want, 8, 31); err != nil || int(got) != sum {
 			return nil, errors.New("the package has an entry that is damaged")
 		}
-		end := at + int(size)
-		if end > len(code) {
+		if size > uint64(len(code)-at) {
 			return nil, errors.New("the package ends in the middle of a file")
 		}
-		data := code[at:end]
-		at += (int(size) + tarBlock - 1) / tarBlock * tarBlock
+		data := code[at : at+int(size)]
+		at += min((int(size)+tarBlock-1)/tarBlock*tarBlock, len(code)-at)
 		name := field(head[0:100])
 		if prefix := field(head[345:500]); prefix != "" && string(head[257:262]) == "ustar" && head[262] == 0 {
 			name = prefix + "/" + name
@@ -161,62 +193,92 @@ func unpack(code []byte) (*pack, error) {
 		case 'L': // the long name of the next entry, as GNU tar writes it
 			long = field(data)
 			continue
-		case 'x': // records about the next entry, as pax writes them: only its name is taken
-			if name, ok := paxPath(data); ok {
+		case 'K': // the same for what a link stands for
+			longLink = field(data)
+			continue
+		case 'x': // records about the next entry, as pax writes them: only its names are taken
+			if name, ok := paxRecord(data, "path="); ok {
 				long = name
+			}
+			if name, ok := paxRecord(data, "linkpath="); ok {
+				longLink = name
 			}
 			continue
 		case 'g': // records about the whole archive: nothing in them is needed
 			continue
-		case '0', 0, '5':
+		case '0', 0, '1', '2', '5':
 			if long != "" {
 				name, long = long, ""
 			}
-			folder := kind == '5' || strings.HasSuffix(name, "/")
-			if strings.Trim(name, "./") == "" { // the top folder itself
+			target := field(head[157:257])
+			if longLink != "" {
+				target, longLink = longLink, ""
+			}
+			folder := kind == '5' || kind != '2' && strings.HasSuffix(name, "/")
+			if folder && path.Clean("/"+name) == "/" && !strings.Contains("/"+name+"/", "/../") { // the top folder itself
 				continue
 			}
 			clean, err := packName(name)
 			if err != nil {
 				return nil, err
 			}
+			if strings.HasPrefix(path.Base(clean), "._") { // what the tar of macOS adds for itself
+				continue
+			}
 			_, isFile := p.files[clean]
+			if _, isLink := p.links[clean]; isLink {
+				isFile = true
+			}
+			if kind == '1' { // a second name of a file that came before
+				first, err := packName(target)
+				if err != nil {
+					return nil, err
+				}
+				var ok bool
+				if data, ok = p.files[first]; !ok {
+					return nil, fmt.Errorf("the package has %q as another name of %q, which does not come before it", clean, first)
+				}
+			}
 			switch {
-			case folder && (isFile || clean == ProgramName), !folder && folders[clean]:
+			case folder && isFile, !folder && folders[clean]:
 				return nil, fmt.Errorf("the package has %q as a file and as a folder", clean)
 			case folder:
 				folders[clean] = true
-			case isFile || clean == ProgramName && p.program != nil:
+			case isFile:
 				return nil, fmt.Errorf("the package has %q twice", clean)
-			case clean == ProgramName:
-				p.program = data
-			case len(data) > rv.MaxIO:
-				return nil, fmt.Errorf("the file %q of the package is larger than %d bytes", clean, rv.MaxIO)
+			case kind == '2':
+				if !strings.HasPrefix(target, "/") {
+					target = path.Dir("/"+clean) + "/" + target
+				}
+				p.links[clean] = strings.TrimPrefix(path.Clean(target), "/")
 			default:
 				p.files[clean] = data
 			}
-			if len(p.files)+len(folders) > maxPackFiles {
+			if len(p.files)+len(p.links)+len(folders) > maxPackFiles {
 				return nil, fmt.Errorf("the package has more than %d files and folders", maxPackFiles)
 			}
 		default:
-			return nil, fmt.Errorf("the package holds %q, which is not a file or a folder: links and devices are not there yet", name)
+			return nil, fmt.Errorf("the package holds %q, which is not a file, a folder or a link", name)
 		}
 	}
-	if !bytes.HasPrefix(p.program, []byte("\x7fELF")) {
-		return nil, fmt.Errorf("a package holds its program as the file %q at its top", ProgramName)
-	}
-	// Every folder on the way to a file is a folder, named in the archive or not.
-	for name := range p.files {
-		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
-			folders[dir] = true
+	// Every folder on the way to a file is a folder, named in the archive or
+	// not. A folder that is known has its own way up known already.
+	names := slices.Concat(slices.Collect(maps.Keys(p.files)), slices.Collect(maps.Keys(p.links)), slices.Collect(maps.Keys(folders)))
+	slices.Sort(names) // an error is the same one on every node
+	ways := map[string]bool{}
+	for _, name := range names {
+		for dir := path.Dir(name); dir != "." && !ways[dir]; dir = path.Dir(dir) {
+			ways[dir], folders[dir] = true, true
+			if len(p.files)+len(p.links)+len(folders) > maxPackFiles {
+				return nil, fmt.Errorf("the package has more than %d files and folders", maxPackFiles)
+			}
 		}
 	}
-	for name := range folders {
-		if _, isFile := p.files[name]; isFile {
+	for _, name := range names {
+		_, isFile := p.files[name]
+		_, isLink := p.links[name]
+		if (isFile || isLink) && folders[name] {
 			return nil, fmt.Errorf("the package has %q as a file and as a folder", name)
-		}
-		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
-			folders[dir] = true
 		}
 	}
 	p.folders = map[string][]string{"": nil}
@@ -231,10 +293,65 @@ func unpack(code []byte) (*pack, error) {
 		dir := strings.TrimPrefix(path.Dir(name), ".")
 		p.folders[dir] = append(p.folders[dir], path.Base(name))
 	}
+	for name := range p.links {
+		dir, entry := strings.TrimPrefix(path.Dir(name), "."), path.Base(name)
+		if _, folder := p.folders[p.follow(name)]; folder {
+			entry += "/"
+		}
+		p.folders[dir] = append(p.folders[dir], entry)
+	}
 	for dir := range p.folders {
 		slices.Sort(p.folders[dir])
 	}
+	if p.start(); p.program == nil {
+		return nil, fmt.Errorf("a package holds its program as the file %q at its top: an ELF file, or a text that begins with \"#!\" and the name of one in the package", ProgramName)
+	}
 	return p, nil
+}
+
+// start finds the program of a package and its arguments. As Linux does, a
+// file that begins with "#!" is started by the program it names, with at
+// most one argument, and its own name after that.
+func (p *pack) start() {
+	p.args = []string{ProgramName}
+	first := p.files[p.follow(ProgramName)]
+	if line, ok := bytes.CutPrefix(first, []byte("#!")); ok {
+		line, _, _ = bytes.Cut(line[:min(len(line), 256)], []byte("\n"))
+		name, arg, _ := strings.Cut(strings.Trim(string(line), " \t\r"), " ")
+		p.args = []string{name}
+		if arg = strings.Trim(arg, " \t"); arg != "" {
+			p.args = append(p.args, arg)
+		}
+		p.args = append(p.args, "/"+ProgramName)
+		first = p.files[p.follow(strings.TrimPrefix(path.Clean("/"+name), "/"))]
+	}
+	if bytes.HasPrefix(first, []byte("\x7fELF")) {
+		p.program = first
+	}
+}
+
+// follow is the name of what name stands for, when it or a folder on the
+// way to it is a link.
+func (p *pack) follow(name string) string {
+	if len(p.links) == 0 {
+		return name
+	}
+	for range 40 { // as many as Linux follows
+		changed := false
+		for end := 0; end <= len(name) && !changed; end++ {
+			if end < len(name) && name[end] != '/' {
+				continue
+			}
+			if target, ok := p.links[name[:end]]; ok {
+				name = strings.TrimPrefix(path.Clean("/"+target+name[end:]), "/")
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	return name
 }
 
 // field is a text field of an archive: it ends at the first NUL.
@@ -245,8 +362,8 @@ func field(b []byte) string {
 	return string(b)
 }
 
-// paxPath finds the name in pax records: lines "length key=value\n".
-func paxPath(data []byte) (string, bool) {
+// paxRecord finds what follows key in pax records: lines "length key=value\n".
+func paxRecord(data []byte, key string) (string, bool) {
 	for len(data) > 0 {
 		space := bytes.IndexByte(data, ' ')
 		if space < 1 || space > 9 {
@@ -258,7 +375,7 @@ func paxPath(data []byte) (string, bool) {
 		}
 		record := data[space+1 : n-1]
 		data = data[n:]
-		if value, ok := bytes.CutPrefix(record, []byte("path=")); ok {
+		if value, ok := bytes.CutPrefix(record, []byte(key)); ok {
 			return string(value), true
 		}
 	}
@@ -271,9 +388,13 @@ type tree struct {
 	store  state.Store
 	pack   *pack
 	frozen bool // nothing is kept: a program that starts
+
+	listed bool     // names holds them all
+	names  []string // the stored files, in order
 }
 
-func (t tree) Read(name string) ([]byte, bool) {
+func (t *tree) Read(name string) ([]byte, bool) {
+	name = t.pack.follow(name)
 	if data, ok := t.store.Get(filePrefix + name); ok {
 		return data, true
 	}
@@ -281,48 +402,75 @@ func (t tree) Read(name string) ([]byte, bool) {
 	return data, ok
 }
 
-func (t tree) Write(name string, data []byte) error {
+func (t *tree) Write(name string, data []byte) error {
+	name = t.pack.follow(name)
 	if t.frozen {
 		return errors.New("a program that starts keeps no files")
 	}
 	if _, folder := t.pack.folders[name]; folder {
 		return fmt.Errorf("%q is a folder of the package", name)
 	}
-	return t.store.Set(filePrefix+name, data)
+	if err := t.store.Set(filePrefix+name, data); err != nil {
+		return err
+	}
+	if at, there := slices.BinarySearch(t.names, name); t.listed && !there {
+		t.names = slices.Insert(t.names, at, name)
+	}
+	return nil
 }
 
 // Remove removes a stored file. A file of the package stays: it can be
-// written over, not taken away.
-func (t tree) Remove(name string) bool {
+// written over, not taken away, and is as it was again when what lies over
+// it is removed.
+func (t *tree) Remove(name string) bool {
+	name = t.pack.follow(name)
 	if t.frozen {
 		return false
 	}
 	if _, ok := t.store.Get(filePrefix + name); !ok {
 		return false
 	}
+	if at, there := slices.BinarySearch(t.names, name); there {
+		t.names = slices.Delete(t.names, at, at+1)
+	}
 	return t.store.Del(filePrefix+name) == nil
 }
 
 // List implements rv.Lister: the entries of the package and the stored
 // files of a folder, as one.
-func (t tree) List(folder string) (entries []string, ok bool, work uint64) {
+func (t *tree) List(folder string) (entries []string, ok bool, work uint64) {
+	if !t.listed { // once in a run: looking at every stored value has its price
+		if lister, can := t.store.(state.Lister); can {
+			keys, looked := lister.Keys(filePrefix)
+			for _, key := range keys {
+				// Others than a program can store a value under a name that is
+				// no name of a file: it is not told.
+				if name := key[len(filePrefix):]; name != "" && len(name) <= rv.MaxFileName && path.Clean("/"+name) == "/"+name && !strings.Contains(name, "\x00") {
+					t.names = append(t.names, name)
+				}
+			}
+			work = uint64(looked)
+		}
+		t.listed = true
+	}
+	folder = t.pack.follow(folder)
 	entries, ok = t.pack.folders[folder]
 	entries = slices.Clone(entries)
-	lister, can := t.store.(state.Lister)
-	if !can {
-		return entries, ok || folder == "", 0
-	}
-	prefix := filePrefix
+	prefix := ""
 	if folder != "" {
-		prefix += folder + "/"
+		prefix = folder + "/"
 	}
-	keys, looked := lister.Keys(prefix)
-	for _, key := range keys {
-		name, deeper, _ := strings.Cut(key[len(prefix):], "/")
-		if deeper != "" || strings.HasSuffix(key, "/") {
+	at, _ := slices.BinarySearch(t.names, prefix)
+	for ; at < len(t.names) && strings.HasPrefix(t.names[at], prefix); at++ {
+		ok = true
+		name, _, deeper := strings.Cut(t.names[at][len(prefix):], "/")
+		if deeper {
 			name += "/"
 		}
-		entries = append(entries, name)
+		if n := len(entries); n == 0 || entries[n-1] != name {
+			entries = append(entries, name)
+		}
+		work++
 	}
 	slices.Sort(entries)
 	entries = slices.Compact(entries)
@@ -334,5 +482,5 @@ func (t tree) List(folder string) (entries []string, ok bool, work uint64) {
 		}
 	}
 	entries = slices.DeleteFunc(entries, func(e string) bool { return isFolder[e] })
-	return entries, ok || folder == "" || len(keys) > 0, uint64(looked) + uint64(len(entries))
+	return entries, ok || folder == "", work + uint64(len(entries))
 }

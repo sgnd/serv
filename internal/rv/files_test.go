@@ -7,6 +7,9 @@ import (
 )
 
 // shelf is Files in memory. It refuses a file named "full".
+// atHere is AT_FDCWD: a relative path starts at the current folder.
+const atHere = ^uint64(99)
+
 type shelf map[string][]byte
 
 func (s shelf) Read(name string) ([]byte, bool) { v, ok := s[name]; return v, ok }
@@ -47,7 +50,7 @@ const (
 
 func open(m *Machine, name string, flags uint64) int64 {
 	m.Load(nameAt, append([]byte(name), 0))
-	return sys(m, 56, 0, nameAt, flags)
+	return sys(m, 56, atHere, nameAt, flags)
 }
 
 func put(m *Machine, fd int64, text string) int64 {
@@ -140,10 +143,10 @@ func TestFilesOfAProgram(t *testing.T) {
 	// Remove.
 	m = fileMachine(s)
 	m.Load(nameAt, append([]byte("old"), 0))
-	if r := sys(m, 35, 0, nameAt, 0); r != 0 || s["old"] != nil {
+	if r := sys(m, 35, atHere, nameAt, 0); r != 0 || s["old"] != nil {
 		t.Errorf("remove: %d", r)
 	}
-	if r := sys(m, 35, 0, nameAt, 0); r != -eNOENT {
+	if r := sys(m, 35, atHere, nameAt, 0); r != -eNOENT {
 		t.Errorf("remove again: %d", r)
 	}
 }

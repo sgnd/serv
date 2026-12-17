@@ -6,7 +6,7 @@ import "testing"
 func TestACopyOfAMachineIsItsOwn(t *testing.T) {
 	m := &Machine{Linux: true, pages: map[uint64]*[PageSize]byte{}, threads: make([]thread, 1)}
 	m.write(0x1000, 8, 7)
-	m.files = []*openFile{{name: "a", data: []byte("one")}}
+	m.files = []*openFile{{name: "a", data: []byte("one"), write: true}}
 	m.net = &network{socks: []*socket{{kind: sockListening}}, response: []byte("r")}
 	before := m.Hash()
 

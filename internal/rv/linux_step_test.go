@@ -130,7 +130,7 @@ func TestLoadELFRefusesSizesThatLie(t *testing.T) {
 	for name, at := range map[string]int{"file size": load + 32, "memory size": load + 40} {
 		bad := append([]byte(nil), program...)
 		binary.LittleEndian.PutUint64(bad[at:], 1<<50)
-		if _, err := LoadELF(bad, nil, nil, nil); err == nil {
+		if _, err := LoadELF(bad, nil, nil, nil, nil); err == nil {
 			t.Errorf("a huge %s: loaded", name)
 		}
 	}
@@ -140,7 +140,7 @@ func TestLoadELFRefusesSizesThatLie(t *testing.T) {
 func TestMemoryGivenBackReadsAsZero(t *testing.T) {
 	m := linuxMachine(ecallWord, ecallWord, ecallWord)
 	fresh := m.MemoryRoot()
-	m.X[17], m.X[11] = 222, 2*PageSize // mmap
+	m.X[17], m.X[11], m.X[13] = 222, 2*PageSize, 0x22 // mmap, private and of no file
 	m.Step()
 	addr := m.X[10]
 	if addr != mmapBase {
@@ -149,7 +149,7 @@ func TestMemoryGivenBackReadsAsZero(t *testing.T) {
 	m.write(addr+8, 8, 0xdeadbeef)
 	m.X[17], m.X[10], m.X[11] = 215, addr, 2*PageSize // munmap
 	m.Step()
-	m.X[17], m.X[10], m.X[11], m.X[13] = 222, 0, PageSize, 0
+	m.X[17], m.X[10], m.X[11], m.X[13] = 222, 0, PageSize, 0x22
 	m.Step()
 	if v, _ := m.read(m.X[10]+8, 8); m.X[10] != addr || v != 0 {
 		t.Errorf("the same memory again: address %#x, content %#x; want %#x and 0", m.X[10], v, addr)

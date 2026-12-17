@@ -3,7 +3,9 @@ package cgi
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -35,10 +37,10 @@ func TestAPackageHoldsAProgramAndItsFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(p.program, elf) || string(p.files["pages/a.txt"]) != "a" || string(p.files["top.txt"]) != "top" || len(p.files) != 4 {
+	if !bytes.Equal(p.program, elf) || string(p.files["pages/a.txt"]) != "a" || string(p.files["top.txt"]) != "top" || len(p.files) != 5 {
 		t.Errorf("the files: %q", p.files)
 	}
-	for folder, want := range map[string]string{"": "pages/ templates/ top.txt", "pages": "a.txt deep/", "pages/deep": "b.txt", "templates": "page.html"} {
+	for folder, want := range map[string]string{"": "app pages/ templates/ top.txt", "pages": "a.txt deep/", "pages/deep": "b.txt", "templates": "page.html"} {
 		if got := strings.Join(p.folders[folder], " "); got != want {
 			t.Errorf("folder %q: %q, want %q", folder, got, want)
 		}
@@ -48,13 +50,12 @@ func TestAPackageHoldsAProgramAndItsFiles(t *testing.T) {
 		t.Errorf("a bare program: %v", err)
 	}
 	for name, files := range map[string]map[string][]byte{
-		"a name that leaves":       {"../x": nil},
-		"the program twice":        {"app": nil},
-		"a file twice":             {"a": nil, "./a": nil},
-		"a file that is a folder":  {"a": nil, "a/b": nil},
-		"a file that is too large": {"big": make([]byte, rv.MaxIO+1)},
-		"a name that is too long":  {strings.Repeat("n", rv.MaxFileName+1): nil},
-		"a control character":      {"a\nb": nil},
+		"a name that leaves":      {"../x": nil},
+		"the program twice":       {"app": nil},
+		"a file twice":            {"a": nil, "./a": nil},
+		"a file that is a folder": {"a": nil, "a/b": nil},
+		"a name that is too long": {strings.Repeat("n", rv.MaxFileName+1): nil},
+		"a control character":     {"a\nb": nil},
 	} {
 		if _, err := Pack(elf, files); err == nil {
 			t.Errorf("%s was packed", name)
@@ -97,15 +98,27 @@ func TestPackagesOfOtherTools(t *testing.T) {
 		if format != tar.FormatUSTAR && string(p.files[long]) != "far" {
 			t.Errorf("%v: the long name is not there", format)
 		}
-		// A link is refused, by its name.
+		// A link, and a kind there is no place for.
 		var linked bytes.Buffer
 		w = tar.NewWriter(&linked)
 		_ = w.WriteHeader(&tar.Header{Name: "app", Typeflag: tar.TypeReg, Size: int64(len(elf)), Format: format})
 		_, _ = w.Write(elf)
 		_ = w.WriteHeader(&tar.Header{Name: "lib", Typeflag: tar.TypeSymlink, Linkname: "/etc", Format: format})
+		_ = w.WriteHeader(&tar.Header{Name: "bin/same", Typeflag: tar.TypeLink, Linkname: "app", Format: format})
+		_ = w.WriteHeader(&tar.Header{Name: "bin/up", Typeflag: tar.TypeSymlink, Linkname: "../lib/x", Format: format})
+		_ = w.Flush()
+		ends := linked.Len()
+		_ = w.WriteHeader(&tar.Header{Name: "pipe", Typeflag: tar.TypeFifo, Format: format})
 		_ = w.Close()
-		if _, err := unpack(linked.Bytes()); err == nil || !strings.Contains(err.Error(), `"lib"`) {
-			t.Errorf("%v: a link: %v", format, err)
+		if _, err := unpack(linked.Bytes()); err == nil || !strings.Contains(err.Error(), `"pipe"`) {
+			t.Errorf("%v: a pipe: %v", format, err)
+		}
+		p, err = unpack(linked.Bytes()[:ends])
+		if err != nil {
+			t.Fatalf("%v: links: %v", format, err)
+		}
+		if got := p.follow("bin/up/y"); got != "etc/x/y" || !bytes.Equal(p.files["bin/same"], elf) {
+			t.Errorf("%v: a link leads to %q", format, got)
 		}
 	}
 }
@@ -139,7 +152,7 @@ func FuzzUnpack(f *testing.F) {
 			return
 		}
 		for name, data := range p.files {
-			if clean, err := packName(name); err != nil || clean != name || len(data) > rv.MaxIO || name == ProgramName {
+			if clean, err := packName(name); err != nil || clean != name {
 				t.Fatalf("a file %q of %d bytes was read", name, len(data))
 			}
 		}
@@ -207,5 +220,56 @@ func TestAServerWithItsFiles(t *testing.T) {
 	}
 	if first.Status().Root != late.Status().Root {
 		t.Error("the node that replayed the log has another state root")
+	}
+}
+
+// A package that is a text is started by the program it names, as Linux
+// does, also through links; links that go round end.
+func TestAPackageStartedByAnother(t *testing.T) {
+	pack := func(files map[string]string, links map[string]string) (*pack, error) {
+		var buf bytes.Buffer
+		z := gzip.NewWriter(&buf)
+		w := tar.NewWriter(z)
+		for name, data := range files {
+			_ = w.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Size: int64(len(data))})
+			_, _ = w.Write([]byte(data))
+		}
+		for name, target := range links {
+			_ = w.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeSymlink, Linkname: target})
+		}
+		_ = w.Close()
+		_ = z.Close()
+		return unpack(buf.Bytes())
+	}
+	links := map[string]string{"bin": "usr/bin", "usr/bin/python": "python3", "a": "b", "b": "a"}
+	p, err := pack(map[string]string{"app": "#! /bin/python -I \nprint(1)", "usr/bin/python3": string(elf)}, links)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(p.args, " "); got != "/bin/python -I /app" || !bytes.Equal(p.program, elf) {
+		t.Errorf("started as %q", got)
+	}
+	if got := strings.Join(p.folders[""], " "); got != "a app b bin/ usr/" {
+		t.Errorf("the top: %s", got)
+	}
+	p.follow("a/x")
+	for _, app := range []string{"#!/bin/none\n", "print(1)", "#!", ""} {
+		if _, err := pack(map[string]string{"app": app}, nil); err == nil {
+			t.Errorf("a package that starts with %q was read", app)
+		}
+	}
+	if _, err := unpack([]byte("\x1f\x8b\x08 and nothing")); err == nil {
+		t.Error("a broken gzip file was read")
+	}
+}
+
+// A package of very deep folders is refused soon: every folder counts.
+func TestDeepPackagesAreBounded(t *testing.T) {
+	files := map[string][]byte{}
+	for i := range 4096 {
+		files[fmt.Sprintf("%04d%s", i, strings.Repeat("/a", 90))] = nil
+	}
+	if _, err := Pack(elf, files); err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Errorf("a package of 370,000 folders: %v", err)
 	}
 }

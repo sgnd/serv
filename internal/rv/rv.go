@@ -71,6 +71,7 @@ type Machine struct {
 	F     [32]uint64 // floating point registers, in Linux mode
 	FCSR  uint64     // floating point control register, in Linux mode
 
+	again    bool     // the system call of the running thread waits, and is made once more
 	threads  []thread // Linux mode: all threads; the running one's registers are above
 	current  int      // index of the running thread
 	ran      uint64   // steps the running thread took in this turn
@@ -257,7 +258,7 @@ func (m *Machine) Hash() [32]byte {
 		for i := range m.threads {
 			t := &m.threads[i]
 			if i == m.current { // its registers are the machine's, hashed above
-				for _, v := range []uint64{b2u(t.dead), b2u(t.blocked), t.futex, t.deadline, t.clearTID} {
+				for _, v := range []uint64{b2u(t.dead), b2u(t.blocked), t.futex, t.deadline, t.clearTID, b2u(t.again)} {
 					state = binary.BigEndian.AppendUint64(state, v)
 				}
 				continue

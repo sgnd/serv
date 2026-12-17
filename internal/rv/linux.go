@@ -4,7 +4,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
+	"strings"
 )
 
 // Linux mode: the machine answers the Linux system calls of one program
@@ -20,11 +22,13 @@ import (
 
 // Where things are in the memory of a Linux program.
 const (
-	OutputBase = 0x5000_0000 // what the program wrote
-	stackTop   = 0x7ff0_0000 // the stack grows down from here
-	kernelBase = 0x7ff0_1000 // the machine's own notes, below
-	mmapBase   = 0x8000_0000 // memory the program asks for, upward
-	mmapEnd    = 0xffff_0000
+	programBase = 0x1000_0000 // a program that can be anywhere
+	loaderBase  = 0x3000_0000 // the program that links it
+	OutputBase  = 0x5000_0000 // what the program wrote
+	stackTop    = 0x7ff0_0000 // the stack grows down from here
+	kernelBase  = 0x7ff0_1000 // the machine's own notes, below
+	mmapBase    = 0x8000_0000 // memory the program asks for, upward
+	mmapEnd     = 0xffff_0000
 
 	kMmapNext    = kernelBase      // next free address for mmap
 	kInputRead   = kernelBase + 8  // bytes of input already read
@@ -49,54 +53,44 @@ const (
 	eTIMEDOUT = 110
 	eNOMEM    = 12
 	eINVAL    = 22
+	eNODEV    = 19
+	eNOTTY    = 25
 	eNOSYS    = 38
 )
 
-// LoadELF starts a statically linked Linux program for RISC-V (64 bit) in
-// Linux mode, with these arguments, this environment and this input.
-func LoadELF(program []byte, args, env []string, input []byte) (*Machine, error) {
-	// The file is read here, field by field, so that every node accepts
-	// and refuses the same files whatever it was built with.
-	const (
-		headerSize  = 64
-		segmentSize = 56
-		typeExec    = 2
-		riscv       = 243
-		load        = 1
-		dynamic     = 2
-		interpreter = 3
-		maxSegments = 64
-	)
-	le := binary.LittleEndian
-	if len(program) < headerSize || string(program[:4]) != "\x7fELF" || program[4] != 2 || program[5] != 1 ||
-		le.Uint16(program[16:]) != typeExec || le.Uint16(program[18:]) != riscv {
-		return nil, errors.New("the program must be a statically linked executable for 64-bit RISC-V")
-	}
+// LoadELF starts a Linux program for RISC-V (64 bit) in Linux mode, with
+// these arguments, this environment and this input. A program that is not
+// statically linked names another one, its loader; files is where that is
+// found, and may be nil for a program that needs none.
+func LoadELF(program []byte, args, env []string, input []byte, files Files) (*Machine, error) {
 	if len(input) > MaxIO {
 		return nil, fmt.Errorf("input above %d bytes", MaxIO)
 	}
-	size := uint64(len(program))
-	offset, count := le.Uint64(program[32:]), uint64(le.Uint16(program[56:]))
-	if le.Uint16(program[54:]) != segmentSize || count > maxSegments || offset > size || count*segmentSize > size-offset {
-		return nil, errors.New("the program's list of segments is broken")
+	m := &Machine{Linux: true, Files: files}
+	main, err := m.loadImage(program, programBase)
+	if err != nil {
+		return nil, err
 	}
-	m := &Machine{Linux: true, PC: le.Uint64(program[24:])}
-	for i := range count {
-		seg := program[offset+i*segmentSize:]
-		from, vaddr, filesz, memsz := le.Uint64(seg[8:]), le.Uint64(seg[16:]), le.Uint64(seg[32:]), le.Uint64(seg[40:])
-		switch le.Uint32(seg) {
-		case interpreter, dynamic:
-			return nil, errors.New("the program must be statically linked")
-		case load:
-			if filesz > memsz || from > size || filesz > size-from {
-				return nil, errors.New("the program names more bytes than it has")
-			}
-			if vaddr >= OutputBase || memsz > OutputBase-vaddr {
-				return nil, errors.New("the program does not fit below the output area")
-			}
-			m.Load(vaddr, program[from:from+filesz]) // fits: checked above
+	start, base := main.entry, uint64(0)
+	if main.loader != "" {
+		var code []byte
+		found := false
+		if files != nil {
+			code, found = files.Read(strings.TrimPrefix(path.Clean("/"+main.loader), "/"))
 		}
+		if !found {
+			return nil, fmt.Errorf("the program is not statically linked and needs its loader %q, which is not among the files of the app", main.loader)
+		}
+		loader, err := m.loadImage(code, loaderBase)
+		if err != nil {
+			return nil, fmt.Errorf("the loader %q: %w", main.loader, err)
+		}
+		if loader.loader != "" {
+			return nil, fmt.Errorf("the loader %q needs a loader itself", main.loader)
+		}
+		start, base = loader.entry, loaderBase
 	}
+	m.PC = start
 	m.Load(InputBase, input) // fits: checked above
 	m.write(kInputSize, 8, uint64(len(input)))
 	m.write(kMmapNext, 8, mmapBase)
@@ -128,7 +122,10 @@ func LoadELF(program []byte, args, env []string, input []byte) (*Machine, error)
 	words := []uint64{uint64(len(argv))}
 	words = append(append(words, argv...), 0)
 	words = append(append(words, envp...), 0)
-	words = append(words, 6, PageSize, 25, random, 0, 0) // AT_PAGESZ, AT_RANDOM, AT_NULL
+	// What the kernel tells: AT_PHDR, AT_PHENT and AT_PHNUM (where the
+	// segments of the program are listed), AT_PAGESZ, AT_BASE (where the
+	// loader is), AT_ENTRY, AT_RANDOM, AT_NULL.
+	words = append(words, 3, main.segments, 4, 56, 5, main.count, 6, PageSize, 7, base, 9, main.entry, 25, random, 0, 0)
 	at = (at - uint64(8*len(words))) &^ 15
 	for i, w := range words {
 		m.write(at+uint64(8*i), 8, w)
@@ -136,6 +133,70 @@ func LoadELF(program []byte, args, env []string, input []byte) (*Machine, error)
 	m.X[2] = at
 	m.threads = []thread{{}} // the first thread; its registers are the machine's
 	return m, nil
+}
+
+// image is what loadImage found out about a program.
+type image struct {
+	entry    uint64 // where it starts
+	segments uint64 // where its list of segments is in memory, and how many
+	count    uint64
+	loader   string // the program that links it, when it is not linked yet
+}
+
+// loadImage puts the parts of an ELF file in memory. A file that can be
+// anywhere goes to base. The file is read here, field by field, so that
+// every node accepts and refuses the same files whatever it was built with.
+func (m *Machine) loadImage(program []byte, base uint64) (image, error) {
+	const (
+		headerSize  = 64
+		segmentSize = 56
+		typeExec    = 2
+		typeShared  = 3 // can be anywhere
+		riscv       = 243
+		load        = 1
+		interpreter = 3
+		maxSegments = 64
+	)
+	le := binary.LittleEndian
+	if len(program) < headerSize || string(program[:4]) != "\x7fELF" || program[4] != 2 || program[5] != 1 || le.Uint16(program[18:]) != riscv {
+		return image{}, errors.New("the program must be an executable for 64-bit RISC-V")
+	}
+	switch le.Uint16(program[16:]) {
+	case typeExec:
+		base = 0
+	case typeShared:
+	default:
+		return image{}, errors.New("the program must be an executable for 64-bit RISC-V")
+	}
+	size := uint64(len(program))
+	offset, count := le.Uint64(program[32:]), uint64(le.Uint16(program[56:]))
+	if le.Uint16(program[54:]) != segmentSize || count > maxSegments || offset > size || count*segmentSize > size-offset {
+		return image{}, errors.New("the program's list of segments is broken")
+	}
+	img := image{entry: base + le.Uint64(program[24:]), count: count}
+	for i := range count {
+		seg := program[offset+i*segmentSize:]
+		from, vaddr, filesz, memsz := le.Uint64(seg[8:]), le.Uint64(seg[16:]), le.Uint64(seg[32:]), le.Uint64(seg[40:])
+		switch le.Uint32(seg) {
+		case interpreter:
+			if from > size || filesz > size-from || filesz < 2 || filesz > maxPath {
+				return image{}, errors.New("the program names a loader it does not hold the name of")
+			}
+			img.loader = string(program[from : from+filesz-1]) // ends with a NUL
+		case load:
+			if filesz > memsz || from > size || filesz > size-from {
+				return image{}, errors.New("the program names more bytes than it has")
+			}
+			if vaddr >= OutputBase-base || memsz > OutputBase-base-vaddr {
+				return image{}, errors.New("the program does not fit below the output area")
+			}
+			m.Load(base+vaddr, program[from:from+filesz]) // fits: checked above
+			if offset >= from && offset-from < filesz {
+				img.segments = base + vaddr + offset - from
+			}
+		}
+	}
+	return img, nil
 }
 
 // failed is how a system call answers an error: the error number, negated.
@@ -157,8 +218,14 @@ func inMemory(addr, n uint64) bool {
 func (m *Machine) syscall() bool {
 	a0, a1, a2 := m.X[10], m.X[11], m.X[12]
 	fail := func(errno uint64) uint64 { return -errno }
+	if n := m.X[17]; n == 65 || n == 66 || n == 67 { // readv, writev, pread64
+		m.X[10] = m.vector()
+		return true
+	}
 	if ret, handled := m.netCall(); handled {
-		m.X[10] = ret
+		if !m.again { // else the call is made once more when the thread wakes
+			m.X[10] = ret
+		}
 		return true
 	}
 	if ret, handled := m.fileCall(); handled {
@@ -242,14 +309,38 @@ func (m *Machine) syscall() bool {
 			ret = n
 		}
 	case 222: // mmap(address, length, protection, flags, fd, offset)
-		const mapFixed = 0x10
+		const (
+			mapFixed     = 0x10
+			mapAnonymous = 0x20
+		)
+		var content []byte // of the file, when it is the memory of one
+		if flags := m.X[13]; flags&mapAnonymous == 0 {
+			const shared, write = 1, 2
+			f := m.file(m.X[14])
+			switch {
+			case f == nil:
+				ret = fail(eBADF)
+			case f.folder || flags&shared != 0 && a2&write != 0: // memory that is written back to a file: not there
+				ret = fail(eNODEV)
+			case m.X[15]%PageSize != 0:
+				ret = fail(eINVAL)
+			default:
+				content = f.data[min(m.X[15], uint64(len(f.data))):]
+			}
+			if ret != 0 {
+				break
+			}
+		}
 		length := (a1 + PageSize - 1) &^ (PageSize - 1)
 		next := m.kernel(kMmapNext)
 		switch {
-		case m.X[13]&mapFixed != 0: // inside memory the program already has
-			if !inMemory(a0, length) {
+		case m.X[13]&mapFixed != 0: // over what is there
+			if a0%PageSize != 0 || a1 == 0 {
+				ret = fail(eINVAL)
+			} else if !inMemory(a0, length) {
 				ret = fail(eNOMEM)
 			} else {
+				m.drop(a0, length) // new memory reads as zero
 				ret = a0
 			}
 		case length == 0 || length > mmapEnd-next:
@@ -257,6 +348,11 @@ func (m *Machine) syscall() bool {
 		default:
 			m.write(kMmapNext, 8, next+length)
 			ret = next
+		}
+		if int64(ret) > 0 && len(content) > 0 {
+			n := min(a1, uint64(len(content)))
+			m.Load(ret, content[:n]) // fits: checked above
+			m.charge(n)
 		}
 	case 215: // munmap(address, length): the memory is gone, and reads as zero when handed out again
 		length := (a1 + PageSize - 1) &^ (PageSize - 1)
@@ -355,13 +451,69 @@ func (m *Machine) syscall() bool {
 		}
 	case 46, 62, 82: // ftruncate, lseek, fsync of what is not an open file
 		ret = fail(eBADF)
+	case 134: // rt_sigaction(signal, new, old): no signal ever comes
+		if a2 != 0 && inMemory(a2, 24) {
+			for i := uint64(0); i < 24; i += 8 {
+				m.write(a2+i, 8, 0) // it was the default
+			}
+		}
+	case 135: // rt_sigprocmask(how, new, old)
+		if a2 != 0 && inMemory(a2, 8) {
+			m.write(a2, 8, 0)
+		}
+	case 115: // clock_nanosleep(clock, flags, time)
+		switch {
+		case a2 == 0:
+			ret = fail(eINVAL)
+		case a1&1 == 0:
+			m.block(0, m.timeout(a2))
+		default: // until a time
+			sec, _ := m.read(a2, 8)
+			nsec, _ := m.read(a2+8, 8)
+			now := m.now()
+			at := sec*1e9 + nsec
+			if a0 == 0 {
+				now += m.epoch
+			}
+			if sec < 1<<33 && at > now {
+				m.block(0, m.now()+at-now)
+			}
+		}
+	case 17: // getcwd(buffer, size): the top folder
+		if a1 < 2 || !inMemory(a0, 2) {
+			ret = fail(eINVAL)
+		} else {
+			m.write(a0, 2, '/')
+			ret = 2
+		}
+	case 160: // uname(answer): six texts of 65 bytes
+		if !inMemory(a0, 6*65) {
+			ret = fail(eINVAL)
+			break
+		}
+		for i, text := range []string{"Linux", "app", "6.0.0", "serv", "riscv64", ""} {
+			field := make([]byte, 65)
+			copy(field, text)
+			m.Load(a0+uint64(i)*65, field)
+		}
+	case 214: // brk: a program asks for memory with mmap
 	case 25, // fcntl: the three standard files are open and blocking
-		115,           // clock_nanosleep
+		99,            // set_robust_list
 		129, 130, 131, // kill, tkill, tgkill
-		132, 134, 135, // sigaltstack, rt_sigaction, rt_sigprocmask
+		132,                // sigaltstack
+		174, 175, 176, 177, // getuid, geteuid, getgid, getegid
+		166,      // umask
 		226, 233: // mprotect, madvise
-	case 78, 80: // readlinkat, and fstat of a standard file: not there
-		ret = fail(eNOENT)
+	case 80: // fstat of a standard file: a device
+		ret = fail(eBADF)
+		if a0 <= 2 {
+			ret = m.stat(a1, "", 0, false)
+			m.write(a1+16, 4, 0o020666)
+		}
+	case 29: // ioctl: there is no terminal
+		ret = fail(eNOTTY)
+	case 73: // ppoll(list, count, time, signals)
+		ret = m.ppoll(a0, a1, a2)
 	case 167, 258, 261: // prctl, riscv_hwprobe, prlimit64: not there, and programs cope
 		ret = fail(eNOSYS)
 	default:
@@ -466,6 +618,7 @@ type thread struct {
 	futex    uint64 // the address it waits on, or 0 for a plain sleep
 	deadline uint64 // on the machine's clock; 0 is no deadline
 	clearTID uint64 // where to write 0 and wake when it ends
+	again    bool   // its system call is made once more when it wakes
 }
 
 // quantum is the number of steps a thread runs before another gets a turn.
@@ -531,6 +684,14 @@ func (m *Machine) block(futex, deadline uint64) {
 	m.resched = true
 }
 
+// retry puts the running thread to sleep until something happens on a
+// socket, and has it make its system call once more then. With a deadline
+// the call answers 0 when that comes first.
+func (m *Machine) retry(deadline uint64) {
+	m.block(kEventSet, deadline)
+	m.again = true
+}
+
 // wake wakes up to count threads that wait on the address.
 func (m *Machine) wake(addr, count uint64) uint64 {
 	var woken uint64
@@ -550,6 +711,9 @@ func (m *Machine) schedule() {
 	m.resched, m.ran, m.reserved = false, 0, 0
 	me := &m.threads[m.current]
 	me.pc, me.x, me.f, me.fcsr = m.PC, m.X, m.F, m.FCSR
+	if m.again { // the call it made was not answered: it stands before it
+		me.pc, me.again, m.again = me.pc-4, true, false
+	}
 	for {
 		earliest, sleeper := uint64(0), -1
 		for k := 1; k <= len(m.threads); k++ {
@@ -560,12 +724,15 @@ func (m *Machine) schedule() {
 			}
 			if t.blocked && t.deadline != 0 && m.now() >= t.deadline {
 				t.blocked, t.deadline = false, 0
-				if t.futex != 0 && t.futex != kEventSet { // a poll that timed out answers 0
+				if t.again { // it waited long enough: the call answers 0
+					t.pc, t.x[10], t.again = t.pc+4, 0, false
+				} else if t.futex != 0 && t.futex != kEventSet { // a poll that timed out answers 0
 					t.x[10] = failed(eTIMEDOUT)
 				}
 				t.futex = 0
 			}
 			if !t.blocked {
+				t.again = false
 				m.current = i
 				m.PC, m.X, m.F, m.FCSR = t.pc, t.x, t.f, t.fcsr
 				return
@@ -608,5 +775,71 @@ func (m *Machine) drop(addr, length uint64) {
 // step. Moving more costs more steps, so the step limit of a run also
 // limits the work of its system calls.
 const bytesAStep = 16
+
+// vector is readv, writev and pread64: each is the plain call, for every
+// piece or from another place.
+func (m *Machine) vector() uint64 {
+	const read, write, seek = 63, 64, 62
+	fd, a1, a2, call := m.X[10], m.X[11], m.X[12], m.X[17]
+	saved := m.X
+	plain := func(number, a, b uint64) uint64 {
+		m.X[17], m.X[10], m.X[11], m.X[12] = number, fd, a, b
+		m.syscall()
+		return m.X[10]
+	}
+	defer func() {
+		ret := m.X[10]
+		m.X = saved
+		m.X[10] = ret
+	}()
+	if call == 67 { // pread64(file, buffer, length, offset)
+		f := m.file(fd)
+		if f == nil || f.folder {
+			m.X[10] = failed(eBADF)
+			return m.X[10]
+		}
+		was := f.pos
+		f.pos = saved[13]
+		n := plain(read, a1, a2)
+		f.pos = was
+		return n
+	}
+	if a2 > 1024 || !inMemory(a1, 16*a2) {
+		m.X[10] = failed(eINVAL)
+		return m.X[10]
+	}
+	number := uint64(read)
+	if call == 66 {
+		number = write
+	}
+	var total uint64
+	for i := range a2 {
+		base, _ := m.read(a1+16*i, 8)
+		length, _ := m.read(a1+16*i+8, 8)
+		if length == 0 {
+			continue
+		}
+		n := plain(number, base, length)
+		if m.again && total > 0 { // what there is, is enough
+			m.threads[m.current].blocked, m.again = false, false
+			break
+		}
+		if m.again {
+			return 0
+		}
+		if int64(n) < 0 {
+			if total == 0 {
+				return n
+			}
+			break
+		}
+		total += n
+		if n < length {
+			break
+		}
+	}
+	m.X[10] = total
+	return total
+}
 
 func (m *Machine) charge(moved uint64) { m.Cycles += moved / bytesAStep }

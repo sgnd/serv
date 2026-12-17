@@ -36,14 +36,16 @@ func (r *Runner) Start(hash [32]byte, code []byte, store state.Store) {
 // fails, writes a file or takes too long is started for every request.
 func (r *Runner) start(hash [32]byte, code []byte, store state.Store) {
 	r.hash, r.started, r.server, r.sum = hash, true, nil, nil
+	r.pack, r.broken = nil, errors.New("the code could not be read") // stays so when reading it panics
 	if r.pack, r.broken = unpack(code); r.broken != nil {
 		return
 	}
-	m, err := rv.LoadELF(r.pack.program, []string{"app"}, []string{"PORT=8080", "SERVER_SOFTWARE=serv", "SERV_URL=" + InsideURL}, nil)
+	// It reads what is stored; nothing it writes is kept.
+	files := &tree{store: store, pack: r.pack, frozen: true}
+	m, err := rv.LoadELF(r.pack.program, r.pack.args, []string{"PORT=8080", "SERVER_SOFTWARE=serv", "SERV_URL=" + InsideURL}, nil, files)
 	if err != nil {
 		return
 	}
-	m.Files = tree{store: store, pack: r.pack, frozen: true} // it reads what is stored; nothing it writes is kept
 	if s := services(store, true); s != nil {
 		m.Service = s
 	}
@@ -84,7 +86,7 @@ func (r *Runner) serve(method, target string, headers [][2]string, body []byte, 
 	}
 	limit -= work
 	m := r.server.Clone()
-	m.Files = tree{store: store, pack: r.pack}
+	m.Files = &tree{store: store, pack: r.pack}
 	if s := services(store, false); s != nil {
 		m.Service = s
 	}
