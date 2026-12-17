@@ -73,6 +73,7 @@ const (
 	sockPipe    // the end of a pipe that is read
 	sockPipeEnd // the end that is written
 	sockPair    // one of two that are connected with each other
+	sockSignals // where a process reads the signals it holds back
 	sockInput   // from here on: the standard three, and what is in /dev
 	sockOutput
 	sockErrors
@@ -118,6 +119,7 @@ type socket struct {
 	port    uint64    // its own, 0 when it has none yet
 	peer    uint64    // the one it is connected to
 	place   uint64    // of the container it was made in
+	signals uint64    // the ones that are read from it
 	from    uint64    // of the container at the other end
 	shares  bool      // others may listen on the same port
 	queue   []*socket // of a listener: the connections nobody has accepted yet
@@ -189,7 +191,7 @@ func (m *Machine) SetTime(wall uint64) {
 func (m *Machine) Pages() int { return m.Mapped() - m.saved + m.saved/32 }
 
 // Mapped is the number of pages the processes have, each with its own.
-func (m *Machine) Mapped() int { return len(m.pages) + m.others }
+func (m *Machine) Mapped() int { return len(m.pages) + m.others + m.commonPages() }
 
 // Response is what the program wrote to the last connection it closed.
 func (m *Machine) Response() []byte { return slices.Clone(m.response) }
@@ -289,6 +291,21 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 			return failed(eINVAL), true
 		}
 		return m.addSocket(&socket{kind: sockEvent, pos: a0 & 0xffffffff, waits: a1&nonBlocking == 0}, a1), true
+	case 74: // signalfd4(number or -1, signals, size, flags)
+		if a2 != 8 || !inMemory(a1, 8) {
+			return failed(eINVAL), true
+		}
+		which, _ := m.read(a1, 8)
+		which &^= bit(sigKILL) | bit(19)
+		if int32(a0) == -1 {
+			return m.addSocket(&socket{kind: sockSignals, signals: which, waits: m.X[13]&nonBlocking == 0}, m.X[13]), true
+		}
+		if s == nil || s.kind != sockSignals {
+			return failed(eINVAL), true
+		}
+		s.signals = which
+		m.happened(s)
+		return a0, true
 	case 59, 199: // pipe2(two numbers, flags), socketpair(family, kind, protocol, two numbers)
 		const local, stream = 1, 1
 		at, flags, kinds := a0, a1, [2]uint64{sockPipe, sockPipeEnd}
@@ -510,7 +527,7 @@ func (m *Machine) netCall() (ret uint64, handled bool) {
 				mode = 0o010600
 			case sockInput, sockOutput, sockErrors, sockNull, sockZero, sockRandom: // a device
 				mode = 0o020666
-			case sockPoller, sockEvent:
+			case sockPoller, sockEvent, sockSignals:
 				mode = 0o600
 			}
 			m.write(a1+16, 4, mode)
@@ -587,6 +604,8 @@ func (m *Machine) ready(s *socket) uint64 {
 			return events | pollOut | pollEnded
 		}
 		return events | b2u(s.other.left() <= pipeSize-pipePiece)*pollOut
+	case sockSignals: // those of who asks
+		return b2u((m.threads[m.current].pending|m.self().pending)&s.signals != 0) * pollIn
 	case sockPoller, sockPlain:
 		return 0
 	case sockDatagram:
@@ -839,6 +858,34 @@ func (m *Machine) pipeCall(s *socket, reads bool) uint64 {
 		return failed(eAGAIN)
 	}
 	switch {
+	case s.kind == sockSignals:
+		const size = 128 // of what is told about a signal
+		if !reads || n < size {
+			return failed(eINVAL)
+		}
+		p, t := m.self(), &m.threads[m.current]
+		told := uint64(0)
+		for told+size <= n {
+			there := (t.pending | p.pending) & s.signals
+			if there == 0 {
+				break
+			}
+			signal := uint64(bits.TrailingZeros64(there)) + 1
+			if t.pending&bit(signal) != 0 {
+				t.pending &^= bit(signal)
+			} else {
+				p.pending &^= bit(signal)
+			}
+			for i := uint64(0); i < size; i += 8 {
+				m.write(addr+told+i, 8, 0)
+			}
+			m.write(addr+told, 4, signal)
+			told += size
+		}
+		if told == 0 {
+			return wait()
+		}
+		return told
 	case s.kind == sockEvent && n < 8:
 		return failed(eINVAL)
 	case s.kind == sockEvent && reads:
@@ -923,7 +970,7 @@ func (m *Machine) hashSockets(state []byte, socks []*socket) []byte {
 	}
 	state = binary.BigEndian.AppendUint64(state, uint64(len(socks)))
 	for _, s := range socks {
-		for _, v := range []uint64{s.kind, s.news, s.pos, b2u(s.noMore), b2u(s.shut), b2u(s.waits), b2u(s.watched), s.port, s.peer, s.place, s.from, b2u(s.shares), place(s.other), uint64(len(s.watch)), uint64(len(s.queue))} {
+		for _, v := range []uint64{s.kind, s.news, s.pos, b2u(s.noMore), b2u(s.shut), b2u(s.waits), b2u(s.watched), s.port, s.peer, s.place, s.from, s.signals, b2u(s.shares), place(s.other), uint64(len(s.watch)), uint64(len(s.queue))} {
 			state = binary.BigEndian.AppendUint64(state, v)
 		}
 		for _, c := range s.queue {

@@ -101,6 +101,8 @@ type Machine struct {
 	digests   map[content][32]byte // of what is open and cannot change; only to save work
 	input     []byte               // what standard input gives
 	inputRead uint64               // how much of it was read
+	alarms    bool                 // some process may have an alarm
+	made      []string             // folders the program made, in order: they are there when they are empty too
 	output    []byte               // what was written to standard output, and to standard error
 	errors    []byte
 	randoms   uint64     // blocks of "random" bytes handed out
@@ -123,9 +125,10 @@ type Machine struct {
 	// the machine.
 	OnUnknownCall func(number uint64)
 
-	pages map[uint64]*page
-	mine  map[uint64]bool // the pages no copy of this machine shares: they can be written to as they are
-	lent  map[uint64]bool // the pages another process shares since one started the other
+	common *common // memory processes share for good; nil: there was never any
+	pages  map[uint64]*page
+	mine   map[uint64]bool // the pages no copy of this machine shares: they can be written to as they are
+	lent   map[uint64]bool // the pages another process shares since one started the other
 	// near remembers where pages are: looking one up in the map for every
 	// instruction would take most of the time. It holds nothing that pages
 	// does not, and is emptied when a page goes away.
@@ -160,7 +163,8 @@ func (m *Machine) at(addr uint64) *page {
 	if e.number == n+1 {
 		return e.page
 	}
-	p := m.pages[n]
+	pages, _ := m.where(n)
+	p := pages[n]
 	if p != nil {
 		e.number, e.page, e.writes = n+1, p, false
 	}
@@ -231,8 +235,9 @@ func (m *Machine) page(addr uint64) *page {
 	if e.number == n+1 && e.writes {
 		return e.page
 	}
-	p := m.pages[n]
-	if p == nil || !m.mine[n] {
+	pages, mine := m.where(n)
+	p := pages[n]
+	if p == nil || !mine[n] {
 		fresh := new(page)
 		if p != nil { // paid for by whoever made the copy of the machine
 			fresh.data = p.data
@@ -243,14 +248,16 @@ func (m *Machine) page(addr uint64) *page {
 		} else if m.Linux {
 			m.Cycles += pageSteps
 		}
-		if m.pages == nil {
-			m.pages = make(map[uint64]*page)
+		if pages == nil {
+			pages = make(map[uint64]*page)
+			m.pages = pages
 		}
-		if m.mine == nil {
-			m.mine = make(map[uint64]bool)
+		if mine == nil {
+			mine = make(map[uint64]bool)
+			m.mine = mine
 		}
 		p = fresh
-		m.pages[n], m.mine[n] = p, true
+		pages[n], mine[n] = p, true
 		if m.Room > 0 && m.Pages() > m.Room && m.Halt == Running {
 			m.Halt = FaultRoom
 		}
@@ -278,6 +285,7 @@ func (m *Machine) bytes(addr, n uint64) []byte {
 func (m *Machine) share(from *Machine) {
 	m.pages, m.mine = maps.Clone(from.pages), nil
 	from.mine = nil
+	m.common = from.common.clone()
 	clear(m.near[:])
 	clear(from.near[:])
 }
@@ -771,7 +779,7 @@ func (m *Machine) Step() {
 	m.PC = next
 	m.Cycles++
 	if m.Linux {
-		if m.ran++; m.resched || (m.ran >= quantum && len(m.threads) > 1) {
+		if m.ran++; m.resched || (m.ran >= quantum && (len(m.threads) > 1 || m.alarms)) {
 			m.schedule()
 		}
 	}

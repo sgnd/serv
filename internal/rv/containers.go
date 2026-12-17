@@ -38,6 +38,7 @@ func (m *Machine) settling(socks []*socket) bool {
 // Program is a program as a machine starts it.
 type Program struct {
 	Code   []byte // an ELF file
+	Name   string // of that file, from "/"; empty: the program cannot ask for it
 	Args   []string
 	Env    []string
 	Folder string // where it is started: a clean name, below Root
@@ -58,7 +59,7 @@ func Start(programs []Program, files Files, room int) (*Machine, error) {
 	for i, p := range programs {
 		if i == 0 {
 			me := m.self()
-			me.root = p.Root
+			me.root, me.runs = p.Root, p.Name
 			if err := m.begin(p.Code, p.Args, p.Env); err != nil {
 				return nil, err
 			}
@@ -95,7 +96,7 @@ func (m *Machine) add(p Program) error {
 	if err := next.begin(p.Code, p.Args, p.Env); err != nil {
 		return err
 	}
-	child := &process{root: p.Root, folder: p.Folder, numbers: next.process.numbers, memory: &memory{pages: next.pages, mine: next.mine, lent: map[uint64]bool{}}}
+	child := &process{root: p.Root, runs: p.Name, folder: p.Folder, numbers: next.process.numbers, memory: &memory{pages: next.pages, mine: next.mine, lent: map[uint64]bool{}}}
 	id, ok := m.addThread(thread{process: child, pc: next.PC, x: next.X, f: next.F})
 	if !ok {
 		return fmt.Errorf("more than %d threads", maxThreads)

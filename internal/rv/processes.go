@@ -40,6 +40,9 @@ type process struct {
 	main    bool     // its container was started with it, and ends with it
 	after   []uint64 // the containers that have to end well before it starts
 	numbers []number // of its files and sockets
+	runs    string   // the file of its program, as it calls it; empty when that is not known
+	user    uint64   // who it says it is; everyone may do everything
+	team    uint64   // the group of users
 	holds   int      // the thread, plus one, that sleeps until this process has memory of its own
 
 	ended  bool
@@ -47,6 +50,9 @@ type process struct {
 
 	actions [signals + 1]action // what it does when a signal comes
 	pending uint64              // signals that came and were not taken yet
+
+	orphan       uint64 // the signal it wants when its parent ends; 0: none
+	alarm, every uint64 // when SIGALRM comes, 0 for never, and again after how long
 }
 
 // memory is that of a process while it is not its turn. A process that was
@@ -55,6 +61,8 @@ type memory struct {
 	pages map[uint64]*page
 	mine  map[uint64]bool
 	lent  map[uint64]bool
+
+	common []uint64 // the pieces of shared memory it has, by id; see common.go
 }
 
 // self is the process whose turn it is.
@@ -118,6 +126,11 @@ func (m *Machine) leave(p *process) {
 	} else if !shared {
 		m.others -= len(p.memory.pages)
 	}
+	if !shared {
+		for len(p.memory.common) > 0 {
+			m.gives(p.memory, p.memory.common[0])
+		}
+	}
 	p.memory = &memory{}
 	if p.holds > 0 {
 		t := &m.threads[p.holds-1]
@@ -150,13 +163,14 @@ func (m *Machine) recount() {
 			all[p.memory] = p.memory.pages
 		}
 	}
-	seen := make(map[*page]bool, m.Mapped()-m.saved)
+	private := m.Mapped() - m.commonPages()
+	seen := make(map[*page]bool, private-m.saved)
 	for _, pages := range all {
 		for _, p := range pages {
 			seen[p] = true
 		}
 	}
-	m.saved = m.Mapped() - len(seen)
+	m.saved = private - len(seen)
 	if m.saved == 0 { // nobody shares any: it is as if nobody ever did
 		m.lent = nil
 		for _, p := range m.processes {
@@ -254,7 +268,7 @@ func (m *Machine) clone(flags, stack, parentTID, tls, childTID uint64) uint64 {
 			return failed(eNOMEM)
 		}
 	}
-	child := &process{parent: me, group: me.group, memory: me.memory, folder: m.Folder, root: me.root, place: me.place, actions: me.actions, numbers: slices.Clone(me.numbers)}
+	child := &process{parent: me, group: me.group, memory: me.memory, folder: m.Folder, root: me.root, runs: me.runs, place: me.place, actions: me.actions, numbers: slices.Clone(me.numbers), user: me.user, team: me.team}
 	m.Cycles += 1000 + 2*uint64(len(child.numbers))
 	t.process = child
 	tid, ok := m.addThread(t)
@@ -279,6 +293,7 @@ func (m *Machine) clone(flags, stack, parentTID, tls, childTID uint64) uint64 {
 		for n := range m.pages {
 			child.memory.lent[n] = true
 		}
+		m.takeCommon(me.memory, child.memory)
 		m.mine, m.lent = nil, maps.Clone(child.memory.lent)
 		m.saved += len(m.pages)
 		clear(m.near[:])
@@ -326,6 +341,8 @@ func (m *Machine) end(p *process, status uint64) {
 			o.parent = nil
 			if o.ended {
 				m.forget(o)
+			} else if o.orphan != 0 {
+				m.send(o, nil, o.orphan)
 			}
 		}
 	}
@@ -451,6 +468,19 @@ func (m *Machine) processCall() (ret uint64, handled bool) {
 		return uint64(m.current) + 1, true
 	case 95, 260: // waitid, wait4
 		return m.wait(), true
+	case 167: // prctl: only the signal for when the parent ends
+		const set, get = 1, 2
+		switch {
+		case a0 == set && a1 <= signals:
+			me.orphan = a1
+			return 0, true
+		case a0 == get && inMemory(a1, 4):
+			m.write(a1, 4, me.orphan)
+			return 0, true
+		case a0 == set || a0 == get:
+			return failed(eINVAL), true
+		}
+		return failed(eNOSYS), true
 	case 154: // setpgid(process, group)
 		p := named(a0)
 		if p == nil {
@@ -469,6 +499,26 @@ func (m *Machine) processCall() (ret uint64, handled bool) {
 	case 157: // setsid
 		me.group = me.id
 		return me.id, true
+	case 174, 175: // getuid, geteuid
+		return me.user, true
+	case 176, 177: // getgid, getegid
+		return me.team, true
+	case 144, 146, 145, 147: // setgid, setuid, setreuid, setresuid
+		if m.X[17] == 144 {
+			me.team = a0 & 0xffffffff
+		} else if id := a0 & 0xffffffff; id != 0xffffffff {
+			me.user = id
+		}
+		return 0, true
+	case 143, 149: // setregid, setresgid
+		if id := a0 & 0xffffffff; id != 0xffffffff {
+			me.team = id
+		}
+		return 0, true
+	case 158: // getgroups: none beside its own
+		return 0, true
+	case 159: // setgroups
+		return 0, true
 	}
 	return 0, false
 }
@@ -498,9 +548,9 @@ func (m *Machine) hashProcesses(state []byte) []byte {
 		if p.parent != nil {
 			parent = p.parent.id
 		}
-		add(p.id, parent, p.group, uint64(p.holds), b2u(p.ended), p.status, p.pending, p.place, b2u(p.main), uint64(len(p.after)))
+		add(p.id, parent, p.group, uint64(p.holds), b2u(p.ended), p.status, p.pending, p.place, b2u(p.main), uint64(len(p.after)), p.user, p.team, p.orphan, p.alarm, p.every)
 		add(p.after...)
-		state = append(append(state, p.root...), 0)
+		state = append(append(append(append(state, p.root...), 0), p.runs...), 0)
 		for _, a := range p.actions {
 			add(a.handler, a.flags, a.mask)
 		}
@@ -519,6 +569,10 @@ func (m *Machine) hashProcesses(state []byte) []byte {
 			state = append(state, root[:]...)
 			add(uint64(len(p.memory.lent)))
 		}
+		if !known || place == 0 {
+			add(uint64(len(p.memory.common)))
+			add(p.memory.common...)
+		}
 		add(uint64(len(p.numbers)))
 		for _, n := range p.numbers {
 			switch {
@@ -531,6 +585,7 @@ func (m *Machine) hashProcesses(state []byte) []byte {
 			}
 		}
 	}
+	state = m.hashCommon(state)
 	state = m.hashFiles(state, files)
 	state = m.hashSockets(state, socks)
 	add(m.settle, m.patience, m.grown, m.inputRead, m.randoms, uint64(len(m.input)))
@@ -588,12 +643,12 @@ func (m *Machine) cloneProcesses(c *Machine) {
 	}
 
 	made := map[*process]*process{}
-	memories := map[*memory]*memory{me.memory: {}}
+	memories := map[*memory]*memory{me.memory: {common: slices.Clone(me.memory.common)}}
 	c.processes = make([]*process, len(m.processes))
 	for i, p := range m.processes {
 		copied := *p
 		if memories[p.memory] == nil {
-			memories[p.memory] = &memory{pages: maps.Clone(p.memory.pages), lent: maps.Clone(p.memory.lent)}
+			memories[p.memory] = &memory{pages: maps.Clone(p.memory.pages), lent: maps.Clone(p.memory.lent), common: slices.Clone(p.memory.common)}
 			p.memory.mine = nil
 		}
 		copied.memory = memories[p.memory]

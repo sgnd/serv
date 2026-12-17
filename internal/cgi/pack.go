@@ -160,6 +160,7 @@ type pack struct {
 type run struct {
 	Start
 	program []byte
+	name    string   // of that file, in its container
 	args    []string // its name, and its arguments
 	folder  string   // where it is started: a clean name, below that of its container
 	after   []int    // Start.After, as places in the list from 1
@@ -495,7 +496,7 @@ func (p *pack) start(looked int) error {
 			s.Args = []string{ProgramName}
 		}
 		var err error
-		r.program, r.args, err = rv.FindProgram(read, name, s.Args)
+		r.program, r.args, r.name, err = rv.FindProgram(read, name, s.Args)
 		if err != nil || !bytes.HasPrefix(r.program, []byte("\x7fELF")) {
 			why := ""
 			if err != nil {

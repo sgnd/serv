@@ -101,7 +101,7 @@ func (p *pack) load(files *tree, each int) (*rv.Machine, error) {
 		if r.Container == "" && !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "PORT=") }) {
 			env = append(env, "PORT="+strconv.Itoa(rv.FrontPort))
 		}
-		programs = append(programs, rv.Program{Code: r.program, Args: r.args, Env: env, Folder: r.folder, Root: r.Container, After: r.after})
+		programs = append(programs, rv.Program{Code: r.program, Name: r.name, Args: r.args, Env: env, Folder: r.folder, Root: r.Container, After: r.after})
 	}
 	m, err := rv.Start(programs, files, p.room(each))
 	if err != nil {

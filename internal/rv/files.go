@@ -191,7 +191,7 @@ func (m *Machine) sum(f *openFile) [32]byte {
 
 // OpenSize is how many bytes the machine holds for the program outside its
 // memory: files and folders it has open, and what is in its sockets. A file
-// above MaxIO is one of the package, which is there once for all.
+// above MaxFile is one of the package, which is there once for all.
 func (m *Machine) OpenSize() uint64 {
 	const perNumber, perObject = 64, 512 // the work of copying and hashing them, as bytes
 	const perName = 16
@@ -206,7 +206,7 @@ func (m *Machine) OpenSize() uint64 {
 		for _, name := range f.entries {
 			n += uint64(len(name)) + perName
 		}
-		if (f.own || len(f.data) <= MaxIO) && !counted[f.stored] {
+		if (f.own || len(f.data) <= MaxFile) && !counted[f.stored] {
 			counted[f.stored] = true
 			n += uint64(len(f.data))
 		}
@@ -225,6 +225,8 @@ const (
 	maxLocks = 256 // of one file
 	// MaxFileName is the longest name of a file, in bytes.
 	MaxFileName = 200
+	// MaxFile is the most bytes of a file a program writes.
+	MaxFile = MaxIO
 	// MaxKept is the most bytes of files one run, or one request to a
 	// server, may have kept, every time a file is kept counted.
 	MaxKept = 64 << 20
@@ -244,17 +246,45 @@ const (
 	eNOTDIR      = 20
 	eROFS        = 30
 	eNOTEMPTY    = 39
+	eNOSPC       = 28
+	eOPNOTSUPP   = 95
 )
+
+// maxMade is the most folders a program makes.
+const maxMade = 4096
 
 // list asks Files for a folder, and charges the program for the answer.
 func (m *Machine) list(name string) ([]string, bool) {
-	l, ok := m.Files.(Lister)
-	if !ok {
-		return nil, false
+	var entries []string
+	var ok bool
+	if l, can := m.Files.(Lister); can {
+		var work uint64
+		entries, ok, work = l.List(name)
+		m.Cycles += work
 	}
-	entries, ok, work := l.List(name)
-	m.Cycles += work
-	return entries, ok
+	if len(m.made) == 0 {
+		return entries, ok
+	}
+	m.Cycles += uint64(len(m.made))
+	_, made := slices.BinarySearch(m.made, name)
+	below := name + "/"
+	if name == "" {
+		below = ""
+	}
+	added := false
+	for _, f := range m.made {
+		if rest, is := strings.CutPrefix(f, below); is && rest != "" && !strings.Contains(rest, "/") && !slices.Contains(entries, rest+"/") {
+			if !added {
+				entries, added = slices.Clone(entries), true
+			}
+			entries = append(entries, rest+"/")
+			m.Cycles += uint64(len(entries))
+		}
+	}
+	if added {
+		slices.Sort(entries)
+	}
+	return entries, ok || made || added
 }
 
 // belowFile reports whether a part on the way to name is a file.
@@ -315,6 +345,9 @@ func (m *Machine) readFile(name string) ([]byte, bool) {
 	return data, ok
 }
 
+// ownProgram is the name under which a program finds its own file.
+const ownProgram = "/proc/self/exe"
+
 // fileName reads a path from the program's memory. A relative path starts
 // at the open folder the number names, or else at the top. What is wrong
 // with it is told as an error number, or 0.
@@ -347,6 +380,9 @@ func (m *Machine) fileName(folder, addr uint64) (name string, wrong uint64) {
 		}
 	}
 	m.charge(uint64(16 * len(raw)))
+	if me := m.self(); string(raw) == ownProgram && me.runs != "" {
+		raw = []byte(me.runs)
+	}
 	name = m.rooted(strings.TrimPrefix(path.Clean("/"+string(raw)), "/"))
 	if len(name) <= MaxFileName {
 		if f, ok := m.Files.(Follower); ok { // from here on a file has one name
@@ -406,6 +442,11 @@ func (m *Machine) stat(addr uint64, name string, data []byte, folder bool) uint6
 	mode := uint64(0o100755) // who may do what is not kept: everyone may do everything
 	if folder {
 		mode = 0o040755
+	}
+	if me := m.self(); me.user != 0 { // its own, and nobody else's: some programs ask for that
+		mode &^= 0o077
+		m.write(addr+24, 4, me.user)
+		m.write(addr+28, 4, me.team)
 	}
 	number := fnv.New64a() // a loader takes two files with one number for the same file
 	number.Write([]byte(name))
@@ -473,7 +514,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eEXIST), true
 		case (a2&accessMask != 0 || !exists) && m.readOnly(name):
 			return failed(eROFS), true
-		case len(data) > MaxIO && a2&accessMask != 0:
+		case len(data) > MaxFile && a2&accessMask != 0:
 			return failed(eFBIG), true
 		}
 		f := folder
@@ -528,7 +569,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eBADF), true
 		case !inMemory(a1, a2):
 			return failed(eINVAL), true
-		case f.pos > MaxIO || a2 > MaxIO-f.pos:
+		case f.pos > MaxFile || a2 > MaxFile-f.pos:
 			return failed(eFBIG), true
 		}
 		if end := f.pos + a2; end > uint64(len(f.data)) {
@@ -553,17 +594,41 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case 2:
 			base = uint64(len(f.data))
 		}
-		if pos := base + a1; a2 <= 2 && pos <= max(MaxIO, uint64(len(f.data))) {
+		if pos := base + a1; a2 <= 2 && pos <= max(MaxFile, uint64(len(f.data))) {
 			f.pos = pos
 			return pos, true
 		}
 		return failed(eINVAL), true
+	case 45: // truncate(path, length)
+		name, wrong := m.fileName(atFolder, a0)
+		switch {
+		case wrong != 0:
+			return failed(wrong), true
+		case !m.exists(name):
+			return failed(eNOENT), true
+		}
+		const readWrite = 2
+		m.X[17], m.X[10], m.X[11], m.X[12], m.X[13] = 56, atFolder, a0, readWrite, 0
+		m.syscall()
+		if fd := m.X[10]; int64(fd) >= 0 {
+			m.X[17], m.X[10], m.X[11] = 46, fd, a1
+			m.syscall()
+			ret := m.X[10]
+			m.X[17], m.X[10] = 57, fd
+			m.syscall()
+			if int64(m.X[10]) < 0 && ret == 0 {
+				ret = m.X[10]
+			}
+			m.X[10] = ret
+		}
+		m.X[17], m.X[11], m.X[12] = 45, a1, a2
+		return m.X[10], true
 	case 46: // ftruncate(file, length)
 		f := m.file(a0)
 		switch {
 		case f == nil:
 			return 0, false
-		case !f.write || a1 > MaxIO:
+		case !f.write || a1 > MaxFile:
 			return failed(eINVAL), true
 		case a1 <= uint64(len(f.data)):
 			f.data = f.data[:a1]
@@ -574,7 +639,47 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		}
 		f.dirty = true
 		return 0, true
-	case 82: // fsync(file)
+	case 47: // fallocate(file, mode, offset, length): the file is at least so long
+		f := m.file(a0)
+		size := a2 + m.X[13]
+		switch {
+		case f == nil:
+			return 0, false
+		case a1 != 0:
+			return failed(eOPNOTSUPP), true
+		case !f.write || f.folder || m.X[13] == 0 || a2 > MaxFile || m.X[13] > MaxFile || size > MaxFile:
+			return failed(eINVAL), true
+		case size > uint64(len(f.data)):
+			more := size - uint64(len(f.data))
+			m.charge(more)
+			m.grew(more)
+			f.data, f.dirty = append(f.data, make([]byte, more)...), true
+		}
+		return 0, true
+	case 52, 55: // fchmod, fchown(file, ..): who may do what is not kept
+		if m.file(a0) == nil {
+			return 0, false
+		}
+		return 0, true
+	case 53, 54, 88: // fchmodat, fchownat, utimensat(folder, path, ..): nor is the time
+		if m.X[17] == 88 && a1 == 0 { // of an open file
+			if m.file(a0) == nil {
+				return failed(eBADF), true
+			}
+			return 0, true
+		}
+		name, wrong := m.fileName(a0, a1)
+		switch {
+		case wrong != 0:
+			return failed(wrong), true
+		case !m.exists(name):
+			return failed(eNOENT), true
+		}
+		return 0, true
+	case 81: // sync
+		m.flushAll()
+		return 0, true
+	case 82, 83, 84, 267: // fsync, fdatasync, sync_file_range, syncfs(file)
 		f := m.file(a0)
 		if f == nil {
 			return 0, false
@@ -698,6 +803,15 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case !m.exists(name):
 			return failed(eNOENT), true
 		}
+		if me := m.self(); me.runs != "" && inMemory(a1, uint64(len(ownProgram)+1)) && string(m.bytes(a1, uint64(len(ownProgram)+1))) == ownProgram+"\x00" {
+			text := []byte(me.runs)
+			text = text[:min(uint64(len(text)), m.X[13])]
+			if !inMemory(a2, uint64(len(text))) {
+				return failed(eFAULT), true
+			}
+			m.Load(a2, text)
+			return uint64(len(text)), true
+		}
 		return failed(eINVAL), true
 	case 25: // fcntl(file, command, value)
 		f := m.file(a0)
@@ -727,7 +841,12 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eEXIST), true
 		case m.belowFile(name):
 			return failed(eNOTDIR), true
+		case len(m.made) >= maxMade:
+			return failed(eNOSPC), true
 		}
+		at, _ := slices.BinarySearch(m.made, name)
+		m.made = slices.Insert(slices.Clone(m.made), at, name) // copies of the machine have the old list
+		m.Cycles += uint64(len(m.made))
 		return 0, true
 	case 38, 276: // renameat, renameat2(folder, path, folder, new path, flags): of a file
 		from, wrong1 := m.fileName(a0, a1)
@@ -822,7 +941,13 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case len(entries) > 0:
 			return failed(eNOTEMPTY), true
 		}
-		return failed(eROFS), true
+		at, made := slices.BinarySearch(m.made, name)
+		if !made {
+			return failed(eROFS), true
+		}
+		m.Cycles += uint64(len(m.made))
+		m.made = slices.Delete(slices.Clone(m.made), at, at+1) // as above
+		return 0, true
 	}
 	return 0, false
 }
@@ -835,6 +960,10 @@ func (m *Machine) hashFiles(state []byte, files []*openFile) []byte {
 		}
 	}
 	places := map[*stored]uint64{}
+	add(uint64(len(m.made)))
+	for _, name := range m.made {
+		state = append(append(state, name...), 0)
+	}
 	add(uint64(len(files)))
 	for _, f := range files {
 		add(f.pos, b2u(f.write), b2u(f.append), b2u(f.folder), places[f.stored])

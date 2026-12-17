@@ -14,6 +14,7 @@ const (
 
 	sigKILL = 9
 	sigPIPE = 13
+	sigALRM = 14
 	sigCHLD = 17
 
 	byDefault = 0 // a handler: what Linux does when the program says nothing
@@ -212,6 +213,31 @@ func (m *Machine) back() {
 	m.resched = true // a signal that waited can come now
 }
 
+// ring sends the alarms whose time has come, and tells the next one, or 0.
+func (m *Machine) ring() (next uint64) {
+	if !m.alarms {
+		return 0
+	}
+	m.alarms = false
+	for _, p := range m.processes {
+		if p.alarm == 0 || p.ended {
+			continue
+		}
+		if now := m.now(); now >= p.alarm {
+			p.alarm = b2u(p.every > 0) * (now + p.every)
+			m.send(p, nil, sigALRM)
+		}
+		if p.alarm != 0 {
+			m.alarms = true
+			if next == 0 || p.alarm < next {
+				next = p.alarm
+			}
+		}
+	}
+	m.resched = false // the turn is given out right after this
+	return next
+}
+
 // waitMask has the running thread let through other signals while it
 // waits; the mask at addr is the one for the wait.
 func (m *Machine) waitMask(addr uint64) {
@@ -233,6 +259,42 @@ func (m *Machine) signalCall() (ret uint64, handled bool) {
 	a0, a1, a2 := m.X[10], m.X[11], m.X[12]
 	p, t := m.self(), &m.threads[m.current]
 	switch m.X[17] {
+	case 102, 103: // getitimer(which, answer), setitimer(which, new, old): the one of the wall clock
+		old := a1
+		if m.X[17] == 103 {
+			old = a2
+		}
+		switch {
+		case a0 != 0 || m.X[17] == 103 && a1 == 0:
+			return failed(eINVAL), true
+		case old != 0 && !inMemory(old, 32), m.X[17] == 103 && !inMemory(a1, 32):
+			return failed(eFAULT), true
+		}
+		left := uint64(0)
+		if p.alarm != 0 {
+			left = max(p.alarm, m.now()+1000) - m.now()
+		}
+		var set [4]uint64
+		if m.X[17] == 103 {
+			for i := range set {
+				set[i], _ = m.read(a1+8*uint64(i), 8)
+			}
+			if set[0] > 1<<32 || set[2] > 1<<32 || set[1] >= 1e6 || set[3] >= 1e6 {
+				return failed(eINVAL), true
+			}
+		}
+		if old != 0 {
+			for i, v := range [4]uint64{p.every / 1e9, p.every % 1e9 / 1000, left / 1e9, left % 1e9 / 1000} {
+				m.write(old+8*uint64(i), 8, v)
+			}
+		}
+		if m.X[17] == 103 {
+			p.every, p.alarm = set[0]*1e9+set[1]*1000, 0
+			if in := set[2]*1e9 + set[3]*1000; in > 0 {
+				p.alarm, m.alarms = m.now()+in, true
+			}
+		}
+		return 0, true
 	case 134: // rt_sigaction(signal, new, old): handler, flags and mask
 		if a0 == 0 || a0 > signals || a1 != 0 && (a0 == sigKILL || a0 == 19) {
 			return failed(eINVAL), true

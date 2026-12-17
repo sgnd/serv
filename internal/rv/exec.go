@@ -21,19 +21,19 @@ const (
 )
 
 // FindProgram finds what to start for the file name with args (the first is
-// the name the program is given for itself): the ELF file, and its
-// arguments. As Linux does, a file that begins with "#!" is started by the
+// the name the program is given for itself): the ELF file, its arguments,
+// and the name of that file. As Linux does, a file that begins with "#!" is started by the
 // program it names, with at most one argument, and its own name after that.
 // read gives a file by its name.
-func FindProgram(read func(name string) ([]byte, bool), name string, args []string) ([]byte, []string, error) {
+func FindProgram(read func(name string) ([]byte, bool), name string, args []string) (code []byte, its []string, file string, err error) {
 	for range maxScripts + 1 {
 		code, ok := read(name)
 		if !ok {
-			return nil, nil, fmt.Errorf("%w %q", errNoProgram, name)
+			return nil, nil, "", fmt.Errorf("%w %q", errNoProgram, name)
 		}
 		line, script := bytes.CutPrefix(code, []byte("#!"))
 		if !script {
-			return code, args, nil
+			return code, args, name, nil
 		}
 		line, _, _ = bytes.Cut(line[:min(len(line), 256)], []byte("\n"))
 		text := strings.Trim(string(line), " \t\r")
@@ -42,7 +42,7 @@ func FindProgram(read func(name string) ([]byte, bool), name string, args []stri
 			by, arg = text[:i], strings.Trim(text[i:], " \t")
 		}
 		if by == "" {
-			return nil, nil, fmt.Errorf("%q names no program after \"#!\"", name)
+			return nil, nil, "", fmt.Errorf("%q names no program after \"#!\"", name)
 		}
 		next := []string{by}
 		if arg != "" {
@@ -54,7 +54,7 @@ func FindProgram(read func(name string) ([]byte, bool), name string, args []stri
 		}
 		name, args = by, next
 	}
-	return nil, nil, errors.New("a script is started by a script, and that one by another, too many times")
+	return nil, nil, "", errors.New("a script is started by a script, and that one by another, too many times")
 }
 
 var errNoProgram = errors.New("there is no program")
@@ -100,7 +100,7 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 		m.charge(uint64(len(data)))
 		return data, ok
 	}
-	program, args, err := FindProgram(read, "/"+m.seen(name), args)
+	program, args, file, err := FindProgram(read, "/"+m.seen(name), args)
 	worked()
 	switch {
 	case errors.Is(err, errNoProgram):
@@ -109,6 +109,9 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 		return answer(eNOEXEC)
 	}
 	m.flushAll() // what it wrote, the next program can read
+	if !strings.HasPrefix(file, "/") {
+		file = "/" + m.Folder + "/" + file
+	}
 
 	next := &Machine{Linux: true, Files: m.Files, Room: m.Room}
 	next.self().root = m.self().root
@@ -141,6 +144,7 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 	}
 	m.freeThreads()
 	m.leave(p)
+	p.runs = path.Clean(file)
 	m.pages, m.mine = next.pages, next.mine
 	m.X, m.PC, m.F, m.FCSR = next.X, next.PC, next.F, 0
 	m.reserved, m.again, m.resched = 0, false, false

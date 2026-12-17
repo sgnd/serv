@@ -235,7 +235,7 @@ func inMemory(addr, n uint64) bool {
 func (m *Machine) syscall() bool {
 	a0, a1, a2 := m.X[10], m.X[11], m.X[12]
 	fail := func(errno uint64) uint64 { return -errno }
-	if n := m.X[17]; n >= 65 && n <= 68 { // readv, writev, pread64, pwrite64
+	if n := m.X[17]; n >= 65 && n <= 70 || n == 286 || n == 287 { // readv, writev, pread64, pwrite64, preadv, pwritev, preadv2, pwritev2
 		if ret := m.vector(); !m.again { // else it is made once more, with what it was given
 			m.X[10] = ret
 		}
@@ -249,7 +249,7 @@ func (m *Machine) syscall() bool {
 		}
 		return false
 	}
-	for _, calls := range []func() (uint64, bool){m.numberCall, m.processCall, m.signalCall} {
+	for _, calls := range []func() (uint64, bool){m.numberCall, m.processCall, m.commonCall, m.signalCall} {
 		if ret, handled := calls(); handled {
 			if !m.again {
 				m.threads[m.current].unmask()
@@ -307,6 +307,7 @@ func (m *Machine) syscall() bool {
 		return true
 	case 222: // mmap(address, length, protection, flags, fd, offset)
 		const (
+			mapShared    = 1
 			mapFixed     = 0x10
 			mapAnonymous = 0x20
 		)
@@ -331,6 +332,16 @@ func (m *Machine) syscall() bool {
 		length := (a1 + PageSize - 1) &^ (PageSize - 1)
 		next := m.kernel(kMmapNext)
 		switch {
+		case m.X[13]&(mapShared|mapAnonymous) == mapShared|mapAnonymous && m.X[13]&mapFixed == 0: // for this process and those it starts
+			p, wrong := m.newPiece(a1)
+			if p == nil {
+				ret = fail(wrong)
+				break
+			}
+			m.has(p)
+			ret = p.from
+		case m.X[13]&mapFixed != 0 && a0 < commonEnd && a0+length > commonBase:
+			ret = fail(eINVAL)
 		case m.X[13]&mapFixed != 0: // over what is there
 			if a0%PageSize != 0 || a1 == 0 {
 				ret = fail(eINVAL)
@@ -357,6 +368,9 @@ func (m *Machine) syscall() bool {
 	case 215: // munmap(address, length): the memory is gone, and reads as zero when handed out again
 		length := (a1 + PageSize - 1) &^ (PageSize - 1)
 		next := m.kernel(kMmapNext)
+		if p := m.pieceAt(a0); p != nil && p.length == length {
+			m.gives(m.self().memory, p.id)
+		}
 		if a0 >= mmapBase && a0%PageSize == 0 && a0 <= next && length <= next-a0 {
 			m.drop(a0, length)
 			if a0+length == next { // the newest piece: its addresses are free again
@@ -411,7 +425,7 @@ func (m *Machine) syscall() bool {
 			ret = m.wake(a0, a2)
 			moved := uint64(0)
 			for i := range m.threads {
-				if t := &m.threads[i]; moved < m.X[13] && t.blocked && !t.dead && t.futex == a0 && a0 != 0 && m.owner(t) == m.self() {
+				if t := &m.threads[i]; moved < m.X[13] && t.blocked && !t.dead && t.futex == a0 && a0 != 0 && (m.owner(t) == m.self() || isCommon(a0>>pageBits)) {
 					t.futex = m.X[14]
 					moved++
 				}
@@ -478,8 +492,8 @@ func (m *Machine) syscall() bool {
 		}
 	case 214: // brk: a program asks for memory with mmap
 	case 99, // set_robust_list
-		174, 175, 176, 177, // getuid, geteuid, getgid, getegid
 		166,      // umask
+		223,      // fadvise64
 		226, 233: // mprotect, madvise
 	case 29: // ioctl: there is no terminal
 		ret = fail(eNOTTY)
@@ -520,7 +534,7 @@ func (m *Machine) syscall() bool {
 		}
 	case 90, 216, 425: // capget, mremap, io_uring_setup: not there, and programs cope
 		ret = fail(eNOSYS)
-	case 167, 258: // prctl, riscv_hwprobe: not there, and programs cope
+	case 258: // riscv_hwprobe: not there, and programs cope
 		ret = fail(eNOSYS)
 	default:
 		ret = fail(eNOSYS) // the same answer on every node
@@ -696,7 +710,7 @@ func (m *Machine) wake(addr, count uint64) uint64 {
 	m.Cycles += uint64(len(m.threads)) / 8
 	for i := range m.threads {
 		t := &m.threads[i]
-		if woken < count && t.blocked && !t.dead && t.futex == addr && addr != 0 && (addr == anySocket || m.owner(t).memory == me.memory) {
+		if woken < count && t.blocked && !t.dead && t.futex == addr && addr != 0 && (addr == anySocket || isCommon(addr>>pageBits) || m.owner(t).memory == me.memory) {
 			t.blocked, t.futex, t.deadline = false, 0, 0
 			woken++
 		}
@@ -716,7 +730,10 @@ func (m *Machine) schedule() {
 	}
 look:
 	for {
-		earliest, sleeper := uint64(0), -1
+		earliest, sleeper := m.ring(), -1
+		if earliest != 0 {
+			sleeper = 0
+		}
 		m.Cycles += uint64(len(m.threads)) / 4
 		for k := 1; k <= len(m.threads); k++ {
 			i := (m.current + k) % len(m.threads)
@@ -813,7 +830,7 @@ const (
 	pageSteps = 128
 )
 
-// vector is readv, writev and pread64: each is the plain call, for every
+// vector is readv, writev, pread64 and their kin: each is the plain call, for every
 // piece or from another place.
 func (m *Machine) vector() uint64 {
 	const read, write, seek = 63, 64, 62
@@ -840,6 +857,26 @@ func (m *Machine) vector() uint64 {
 		n := plain(call-4, a1, a2)
 		f.pos = was
 		return n
+	}
+	if call >= 69 { // (file, pieces, count, offset, -, flags)
+		f := m.file(fd)
+		switch {
+		case f == nil || f.folder:
+			m.X[10] = failed(eBADF)
+			return m.X[10]
+		case call >= 286 && saved[15] != 0:
+			m.X[10] = failed(eOPNOTSUPP)
+			return m.X[10]
+		case call < 286 || int64(saved[13]) != -1: // else from where the file is
+			was := f.pos
+			f.pos = saved[13]
+			defer func() { f.pos = was }()
+		}
+		if saved[17] == 70 || saved[17] == 287 {
+			call = 66
+		} else {
+			call = 65
+		}
 	}
 	if a2 > 1024 || !inMemory(a1, 16*a2) {
 		m.X[10] = failed(eINVAL)
