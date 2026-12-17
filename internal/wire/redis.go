@@ -4,29 +4,31 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sgnd/serv/internal/state"
 )
 
-// The Redis protocol: the cache and the queue of an app the way existing
-// Redis clients speak to them. A string of Redis is a value of the cache
-// (SET, GET, DEL, EXISTS, EXPIRE, TTL, MGET); a list of Redis is a queue
-// (RPUSH, LPOP, LLEN: in at the end, out at the front). Strings and lists
-// have names of their own, so one name can be both.
+// The Redis protocol: what existing Redis clients say to the cache and the
+// queue of an app, and to hashes, sets and sorted sets beside them. What a
+// command does is in package state; here are the words on the connection,
+// and the transactions.
 //
-// Every write is an entry in the log: it is on the chain, readable by
-// anyone, and paid for. There are no passwords, so it is for a local
-// address only. Not there: counters (INCR), hashes, sets, sorted
-// sets, streams, publish and subscribe, transactions, scripts, scans.
+// What a command changes is an entry in the log: it is on the chain,
+// readable by anyone, and paid for. A command that changes nothing is none.
+// There are no passwords, so it is for a local address only. Not there:
+// waiting (BLPOP), streams, publish and subscribe, scripts.
 
 const (
-	redisArgs = 64 // of one command
+	redisArgs = 1024      // of one command
+	redisSize = 512 << 10 // bytes of one command, and of those of a transaction
+	redisMany = 1024      // commands of a transaction
 )
 
 // ErrRedis is a command that cannot be read: the connection is closed.
@@ -43,11 +45,15 @@ func ReadRedis(in *bufio.Reader) ([][]byte, error) {
 	if count == 0 {
 		return nil, fmt.Errorf("%w: no words", ErrRedis)
 	}
-	args := make([][]byte, 0, count)
+	var args [][]byte
+	total := 0
 	for range count {
 		size, err := redisLen(in, '$', state.MaxValue)
 		if err != nil {
 			return nil, err
+		}
+		if total += size + 32; total > redisSize {
+			return nil, fmt.Errorf("%w: it has more than %d bytes", ErrRedis, redisSize)
 		}
 		word := make([]byte, size+2)
 		if _, err := io.ReadFull(in, word); err != nil {
@@ -100,56 +106,69 @@ func (r resp) fail(format string, a ...any) {
 	_, _ = r.w.WriteString("-ERR " + text + "\r\n")
 }
 
-// forever is the time to live of a string set without one.
-const forever = math.MaxUint64
+// Redis is one connection of a Redis client.
+type Redis struct {
+	// Inside is for a connection that only the app itself can make: a
+	// password is taken there, whatever it is.
+	Inside bool
 
-// Redis answers one command. It reports whether the client said goodbye.
-func Redis(ctx context.Context, s Store, w *bufio.Writer, args [][]byte) (quit bool) {
+	open    bool       // after MULTI
+	broken  bool       // a command after MULTI was refused
+	waiting [][][]byte // the commands after MULTI
+	watched [][][]byte // the conditions of WATCH, as commands
+	size    int        // bytes of both
+}
+
+// own are the commands that are answered here: the fewest and the most words
+// after the name; -1 is any number.
+var own = map[string][2]int{
+	"PING": {0, 1}, "ECHO": {1, 1}, "QUIT": {0, 0}, "SELECT": {1, 1}, "HELLO": {0, -1}, "AUTH": {1, 2}, "RESET": {0, 0},
+	"CLIENT": {1, -1}, "COMMAND": {0, -1}, "INFO": {0, -1}, "CONFIG": {2, -1}, "TIME": {0, 0},
+	"MULTI": {0, 0}, "EXEC": {0, 0}, "DISCARD": {0, 0}, "WATCH": {1, -1}, "UNWATCH": {0, 0},
+}
+
+// Answer answers one command. It reports whether the client said goodbye.
+func (c *Redis) Answer(ctx context.Context, s Store, w *bufio.Writer, words [][]byte) (quit bool) {
 	r := resp{w}
-	name := strings.ToUpper(string(args[0]))
-	args = args[1:]
-	now := s.Now()
-
-	arity := map[string][2]int{ // fewest and most words after the name; -1: any number
-		"PING": {0, 1}, "ECHO": {1, 1}, "QUIT": {0, 0}, "SELECT": {1, 1}, "HELLO": {0, -1},
-		"CLIENT": {1, -1}, "COMMAND": {0, -1}, "INFO": {0, -1},
-		"GET": {1, 1}, "SET": {2, 4}, "SETEX": {3, 3}, "PSETEX": {3, 3}, "MGET": {1, -1},
-		"DEL": {1, -1}, "UNLINK": {1, -1}, "EXISTS": {1, -1},
-		"EXPIRE": {2, 2}, "PEXPIRE": {2, 2}, "TTL": {1, 1}, "PTTL": {1, 1},
-		"RPUSH": {2, -1}, "LPOP": {1, 1}, "LLEN": {1, 1},
+	name := strings.ToUpper(string(words[0]))
+	args := words[1:]
+	want, mine := own[name]
+	known, fits := mine, len(args) >= want[0] && (want[1] < 0 || len(args) <= want[1])
+	if !mine && !strings.HasPrefix(name, " ") { // a name with a space is not for clients
+		known, fits = state.RedisCommand(name, len(args))
 	}
-	want, known := arity[name]
-	if !known {
+	refused := true
+	switch why := s.Unpaid(); {
+	case !known:
 		r.fail("unknown command '%s': serv does not have it yet", printable(name))
-		return false
-	}
-	if len(args) < want[0] || want[1] >= 0 && len(args) > want[1] {
+	case !fits:
 		r.fail("wrong number of arguments for '%s'", strings.ToLower(name))
-		return false
-	}
-	if why := s.Unpaid(); why != "" && name != "PING" && name != "QUIT" {
+	case why != "" && name != "PING" && name != "QUIT":
 		r.fail("%s", why)
+	case c.open && !mine && (len(c.waiting) == redisMany || c.size+size(words) > redisSize):
+		r.fail("a transaction is at most %d commands and %d bytes", redisMany, redisSize)
+	case c.open && mine && !slices.Contains([]string{"EXEC", "DISCARD", "MULTI", "WATCH", "QUIT", "RESET"}, name):
+		r.fail("%s has no place in a transaction", name)
+	default:
+		refused = false
+	}
+	if refused {
+		c.broken = c.broken || c.open
 		return false
 	}
-	for _, key := range keysOf(name, args) {
-		if len(key) == 0 || len(key) > state.MaxKey || bytes.IndexByte(key, 0) >= 0 {
-			r.fail("a key is 1 to %d bytes, none of them 0", state.MaxKey)
+	if !mine {
+		if c.open {
+			c.waiting = append(c.waiting, words)
+			c.size += size(words)
+			r.simple("QUEUED")
 			return false
 		}
-	}
-	// write sends one entry to the log; it answers the error itself.
-	write := func(entry []byte) (state.Result, bool) {
-		res, err := s.Write(ctx, entry)
-		if err != nil {
-			r.fail("the write failed: %v", err)
-			return res, false
+		if reply, _, err := s.Redis(ctx, [][][]byte{words}); err != nil {
+			r.fail("%v", err)
+		} else {
+			_, _ = w.Write(reply)
 		}
-		return res, true
-	}
-	get := func(key []byte) ([]byte, bool) { return s.Cache(string(key)) }
-	set := func(key, value []byte, ttl uint64) bool {
-		_, ok := write(state.EncodeCacheSet(string(key), value, ttl))
-		return ok
+		return false
 	}
 
 	switch name {
@@ -170,8 +189,14 @@ func Redis(ctx context.Context, s Store, w *bufio.Writer, args [][]byte) (quit b
 		} else {
 			r.ok()
 		}
+	case "AUTH":
+		if !c.Inside {
+			r.fail("there are no passwords: anyone who reaches this address is let in")
+		} else {
+			r.ok()
+		}
 	case "HELLO":
-		if len(args) > 1 || len(args) == 1 && string(args[0]) != "2" {
+		if len(args) > 0 && string(args[0]) != "2" || len(args) > 1 && !c.Inside {
 			_, _ = w.WriteString("-NOPROTO this node speaks version 2 of the protocol, without passwords\r\n")
 			return false
 		}
@@ -181,151 +206,133 @@ func Redis(ctx context.Context, s Store, w *bufio.Writer, args [][]byte) (quit b
 			r.bulk([]byte(pair[1]))
 		}
 	case "CLIENT": // names and library notes of a client: taken, not kept
-		r.ok()
-	case "COMMAND": // a client asking what there is, to complete what is typed
+		switch strings.ToUpper(string(args[0])) {
+		case "ID":
+			r.int(1)
+		case "GETNAME":
+			r.null()
+		default:
+			r.ok()
+		}
+	case "COMMAND", "CONFIG": // a client asking what there is
 		r.array(0)
 	case "INFO":
 		r.bulk([]byte("# Server\r\nserver_name:serv\r\nredis_version:7.0.0\r\nredis_mode:standalone\r\n"))
+	case "TIME":
+		r.array(2)
+		r.bulk(strconv.AppendUint(nil, s.Now(), 10))
+		r.bulk([]byte("0"))
 
-	case "GET":
-		if v, ok := get(args[0]); ok {
-			r.bulk(v)
-		} else {
-			r.null()
-		}
-	case "MGET":
-		r.array(len(args))
-		for _, key := range args {
-			if v, ok := get(key); ok {
-				r.bulk(v)
-			} else {
-				r.null()
-			}
-		}
-	case "SET", "SETEX", "PSETEX":
-		key, value, ttl := args[0], args[1], uint64(forever)
-		unit, amount := "", []byte(nil)
-		switch {
-		case name == "SETEX":
-			unit, amount, value = "EX", args[1], args[2]
-		case name == "PSETEX":
-			unit, amount, value = "PX", args[1], args[2]
-		case len(args) == 4:
-			unit, amount = strings.ToUpper(string(args[2])), args[3]
-		case len(args) == 3:
-			r.fail("this option of SET is not there yet; there are EX and PX")
+	case "RESET":
+		c.end()
+		r.simple("RESET")
+	case "MULTI":
+		if c.open {
+			r.fail("MULTI calls can not be nested")
 			return false
 		}
-		if unit != "" {
-			var ok bool
-			if ttl, ok = seconds(unit, amount); !ok {
-				r.fail("the time to live is EX or PX and a number above 0")
-				return false
-			}
-		}
-		if set(key, value, ttl) {
-			r.ok()
-		}
-	case "DEL", "UNLINK":
-		removed := int64(0)
-		for _, key := range args {
-			if _, ok := get(key); !ok {
-				continue
-			}
-			if !set(key, nil, 0) { // a value that has run out at once
-				return false
-			}
-			removed++
-		}
-		r.int(removed)
-	case "EXISTS":
-		found := int64(0)
-		for _, key := range args {
-			if _, ok := get(key); ok {
-				found++
-			}
-		}
-		r.int(found)
-	case "EXPIRE", "PEXPIRE":
-		unit := map[string]string{"EXPIRE": "EX", "PEXPIRE": "PX"}[name]
-		ttl, ok := seconds(unit, args[1])
-		if !ok {
-			r.fail("the time to live is a number above 0")
+		c.open = true
+		r.ok()
+	case "DISCARD":
+		if !c.open {
+			r.fail("DISCARD without MULTI")
 			return false
 		}
-		v, ok := get(args[0])
-		if !ok {
-			r.int(0)
-			return false
-		}
-		// Read, then written again: another writer in between is overwritten.
-		if set(args[0], v, ttl) {
-			r.int(1)
-		}
-	case "TTL", "PTTL":
-		expiry, ok := s.CacheExpiry(string(args[0]))
-		switch {
-		case !ok || now >= expiry:
-			r.int(-2)
-		case expiry == forever:
-			r.int(-1)
-		case name == "PTTL":
-			r.int(int64(min(expiry-now, math.MaxInt64/1000)) * 1000)
-		default:
-			r.int(int64(min(expiry-now, math.MaxInt64)))
-		}
-
-	case "RPUSH":
-		for _, msg := range args[1:] {
-			if _, ok := write(state.EncodeQueuePush(string(args[0]), msg)); !ok {
-				return false
-			}
-		}
-		r.int(int64(min(s.QueueLen(string(args[0])), math.MaxInt64)))
-	case "LPOP":
-		if s.QueueLen(string(args[0])) == 0 { // a worker asking an empty queue again and again pays nothing
-			r.null()
-			return false
-		}
-		res, ok := write(state.EncodeQueuePop(string(args[0])))
-		switch {
-		case !ok:
-		case res.Found:
-			r.bulk(res.Value)
-		default:
-			r.null()
-		}
-	case "LLEN":
-		r.int(int64(min(s.QueueLen(string(args[0])), math.MaxInt64)))
+		c.end()
+		r.ok()
+	case "EXEC":
+		c.exec(ctx, s, r)
+	case "UNWATCH":
+		c.end()
+		r.ok()
+	case "WATCH":
+		c.watch(ctx, s, r, args)
 	}
 	return false
 }
 
-// keysOf returns the words of a command that are keys.
-func keysOf(name string, args [][]byte) [][]byte {
-	switch name {
-	case "GET", "SET", "SETEX", "PSETEX", "EXPIRE", "PEXPIRE", "TTL", "PTTL", "RPUSH", "LPOP", "LLEN":
-		return args[:1]
-	case "MGET", "DEL", "UNLINK", "EXISTS":
-		return args
+// end forgets a transaction.
+func (c *Redis) end() { *c = Redis{Inside: c.Inside} }
+
+// watch remembers what is behind some names now.
+func (c *Redis) watch(ctx context.Context, s Store, r resp, keys [][]byte) {
+	if c.open {
+		r.fail("WATCH inside MULTI is not allowed")
+		return
 	}
-	return nil
+	for _, key := range keys {
+		if len(c.watched) == redisMany || c.size+len(key)+200 > redisSize {
+			r.fail("too many keys are watched")
+			return
+		}
+		reply, _, err := s.Redis(ctx, [][][]byte{state.RedisMark(key)})
+		if err != nil {
+			r.fail("%v", err)
+			return
+		}
+		_, mark, ok := bytes.Cut(reply, []byte("\r\n"))
+		if reply[0] != '$' || !ok || len(mark) < 2 {
+			_, _ = r.w.Write(reply) // the name is none
+			return
+		}
+		condition := state.RedisMarked(key, mark[:len(mark)-2])
+		c.watched = append(c.watched, condition)
+		c.size += size(condition)
+	}
+	r.ok()
 }
 
-// seconds reads a time to live: whole seconds (EX), or milliseconds (PX)
-// rounded up, because the clock of the log counts seconds.
-func seconds(unit string, amount []byte) (uint64, bool) {
-	v, err := strconv.ParseUint(string(amount), 10, 62)
-	if err != nil || v == 0 {
-		return 0, false
+func (c *Redis) exec(ctx context.Context, s Store, r resp) {
+	t := *c
+	if !t.open {
+		r.fail("EXEC without MULTI")
+		return
 	}
-	switch unit {
-	case "EX":
-		return v, true
-	case "PX":
-		return (v + 999) / 1000, true
+	c.end()
+	if t.broken {
+		_, _ = r.w.WriteString("-EXECABORT Transaction discarded because of previous errors.\r\n")
+		return
 	}
-	return 0, false
+	if len(t.waiting) == 0 {
+		r.array(0)
+		return
+	}
+	reply, _, err := s.Redis(ctx, append(t.watched, t.waiting...))
+	switch {
+	case errors.Is(err, state.ErrRedisChanged):
+		r.array(-1)
+	case err != nil:
+		r.fail("%v", err)
+	default:
+		r.array(len(t.waiting))
+		_, _ = r.w.Write(reply)
+	}
+}
+
+// size is about how many bytes the words of a command are.
+func size(words [][]byte) int {
+	n := 64
+	for _, w := range words {
+		n += len(w) + 32
+	}
+	return n
+}
+
+// Clone returns a copy that shares nothing that changes.
+func (c *Redis) Clone() *Redis {
+	copied := *c
+	copied.waiting, copied.watched = slices.Clone(c.waiting), slices.Clone(c.watched)
+	return &copied
+}
+
+// Size is about how many bytes the connection holds.
+func (c *Redis) Size() uint64 { return 128 + uint64(c.size) }
+
+// Hash is one of all that the connection remembers.
+func (c *Redis) Hash() [32]byte {
+	b := fmt.Appendf(nil, "%t %t %t %d %d", c.Inside, c.open, c.broken, len(c.waiting), len(c.watched))
+	b = append(b, state.EncodeRedis(c.waiting)...)
+	return sha256.Sum256(append(b, state.EncodeRedis(c.watched)...))
 }
 
 // printable is s, short and without bytes that would change the answer.

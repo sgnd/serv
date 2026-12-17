@@ -79,7 +79,8 @@ func (n *Node) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /_serv/queue/{name}", func(w http.ResponseWriter, r *http.Request) {
 		var l uint64
-		n.View(func(m *state.Machine) { l = m.QueueLen(r.PathValue("name")) })
+		now := n.Now()
+		n.View(func(m *state.Machine) { l = m.QueueLen(r.PathValue("name"), now) })
 		_, _ = io.WriteString(w, strconv.FormatUint(l, 10))
 	})
 	mux.HandleFunc("POST /_serv/queue/{name}", func(w http.ResponseWriter, r *http.Request) {

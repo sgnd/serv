@@ -3,6 +3,7 @@ package cgi
 import (
 	"encoding/binary"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -43,9 +44,14 @@ func BenchmarkPrice(b *testing.B) {
 	}
 	whole := services(state.Scratch(sqldb.Engine{}, 1))
 	talk := whole.Dial(postgresPort)
+	asks := whole.Dial(redisPort)
 	say := func(port uint64, sent string) func() uint64 {
 		return func() uint64 {
-			_, used, cost, _ := whole.Answer(port, talk, []byte(sent))
+			with := talk
+			if port == redisPort {
+				with = asks
+			}
+			_, used, cost, _ := whole.Answer(port, with, []byte(sent))
 			if used == 0 {
 				b.Fatal("not answered")
 			}
@@ -61,6 +67,31 @@ func BenchmarkPrice(b *testing.B) {
 	sql("INSERT INTO many WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 20000) SELECT x FROM c")()
 	redis("*3\r\n$3\r\nSET\r\n$1\r\na\r\n$1\r\na\r\n")()
 	redis("*3\r\n$3\r\nSET\r\n$1\r\nb\r\n$40000\r\n" + strings.Repeat("b", 40000) + "\r\n")()
+	words := func(all ...string) string {
+		b := fmt.Sprintf("*%d\r\n", len(all))
+		for _, w := range all {
+			b += fmt.Sprintf("$%d\r\n%s\r\n", len(w), w)
+		}
+		return b
+	}
+	for i := range 40 { // two sets, a sorted set and a list of 40,000
+		set, scores, list := []string{"SADD", "set"}, []string{"ZADD", "scores"}, []string{"RPUSH", "list"}
+		for j := range 500 {
+			name := fmt.Sprintf("m%07d", (i*500+j)*7919%1_000_003)
+			set, list = append(set, name), append(list, name)
+			scores = append(scores, strconv.Itoa(j*31%97), name)
+		}
+		for _, all := range [][]string{set, scores, list} {
+			redis(words(all...))()
+		}
+		redis(words(append([]string{"SADD", "other"}, set[2:]...)...))()
+	}
+	long := strings.Repeat("a", 20_000)
+	redis(words("SADD", "long", long))()
+	many := []string{"SADD", "small"}
+	for i := range 1000 {
+		many = append(many, strconv.Itoa(i))
+	}
 	made := &tree{store: shelf{}, pack: p, listed: true}
 	for i := range 200_000 {
 		made.names = append(made.names, fmt.Sprintf("z%06d", i))
@@ -79,6 +110,21 @@ func BenchmarkPrice(b *testing.B) {
 		"a value of the cache":  redis("*2\r\n$3\r\nGET\r\n$1\r\na\r\n"),
 		"many large values":     redis("*41\r\n$4\r\nMGET\r\n" + strings.Repeat("$1\r\nb\r\n", 40)),
 		"set a large value":     redis("*3\r\n$3\r\nSET\r\n$1\r\nb\r\n$40000\r\n" + strings.Repeat("b", 40000) + "\r\n"),
+		"count":                 redis(words("INCR", "n")),
+		"add to a large set":    redis(words("SADD", "set", "new")),
+		"remove and add": func() uint64 {
+			return redis(words("SREM", "set", "m0000000"))() + redis(words("SADD", "set", "m0000000"))()
+		},
+		"two large sets":        redis(words("SINTERSTORE", "into", "set", "other")),
+		"a rank":                redis(words("ZRANK", "scores", "m0000000")),
+		"a part by score":       redis(words("ZRANGEBYSCORE", "scores", "5", "6")),
+		"cut scores":            redis(words("ZCOUNT", "scores", "5", "6")),
+		"a list in part":        redis(words("LRANGE", "list", "0", "9999")),
+		"search a list":         redis(words("LREM", "list", "0", "none")),
+		"a pattern":             redis(words("SSCAN", "long", "0", "MATCH", strings.Repeat("a*", 500)+"b")),
+		"all names":             redis(words("KEYS", "*")),
+		"pick many":             redis(words("SRANDMEMBER", "set", "2000")),
+		"many words":            func() uint64 { return redis(words(many...))() + redis(words("DEL", "small"))() },
 		"a small query":         sql("SELECT 1"),
 		"read many rows":        sql("SELECT n, n, n FROM many"),
 		"work of the database":  sql("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<400000) SELECT max(x) FROM c"),

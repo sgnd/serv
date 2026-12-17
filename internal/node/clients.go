@@ -36,20 +36,19 @@ func (n served) Unpaid() string {
 	return ""
 }
 
-func (n served) Cache(key string) (v []byte, ok bool) {
-	now := n.Now()
-	n.View(func(m *state.Machine) { v, ok = m.Cache(key, now) })
-	return v, ok
-}
-
-func (n served) CacheExpiry(key string) (expiry uint64, ok bool) {
-	n.View(func(m *state.Machine) { expiry, ok = m.CacheExpiry(key) })
-	return expiry, ok
-}
-
-func (n served) QueueLen(name string) (length uint64) {
-	n.View(func(m *state.Machine) { length = m.QueueLen(name) })
-	return length
+// Redis implements wire.Store. Commands that change nothing are answered
+// from the state; others are an entry of the log.
+func (n served) Redis(ctx context.Context, commands [][][]byte) (reply []byte, _ uint64, err error) {
+	now, writes := n.Now(), false
+	n.View(func(m *state.Machine) { reply, writes, err = m.TryRedis(now, commands) })
+	if err != nil || !writes {
+		return reply, 0, err
+	}
+	res, err := n.Write(ctx, state.EncodeRedis(commands))
+	if err != nil {
+		return nil, 0, fmt.Errorf("the write failed: %w", err)
+	}
+	return res.Value, 0, nil
 }
 
 func (n served) SQLQuery(sql string, args []byte) (answer []byte, err error) {
@@ -139,6 +138,7 @@ func serveConns(ctx context.Context, ln net.Listener, name string, limit int, ha
 // redis answers the commands of one connection.
 func (n *Node) redis(ctx context.Context, c net.Conn) {
 	in, out := bufio.NewReaderSize(c, 4096), bufio.NewWriter(c)
+	var talk wire.Redis
 	for {
 		_ = c.SetReadDeadline(time.Now().Add(redisIdle))
 		args, err := wire.ReadRedis(in)
@@ -152,7 +152,7 @@ func (n *Node) redis(ctx context.Context, c net.Conn) {
 		// Set for every command: an answer larger than the buffer is sent while it is written.
 		_ = c.SetWriteDeadline(time.Now().Add(2 * redisTimeout))
 		cmdCtx, cancel := context.WithTimeout(ctx, redisTimeout)
-		quit := wire.Redis(cmdCtx, served{n}, out, args)
+		quit := talk.Answer(cmdCtx, served{n}, out, args)
 		cancel()
 		if in.Buffered() == 0 || quit { // answers of commands sent together go out together
 			if out.Flush() != nil || quit {

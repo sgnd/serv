@@ -32,6 +32,7 @@ const (
 	OpSitePut   byte = 10 // path, content type, SHA-256 of each blob the file is made of
 	OpSiteDel   byte = 11 // path
 	OpSQL       byte = 12 // SQL statements, arguments as a JSON array (may be empty)
+	OpRedis     byte = 13 // how many commands of Redis; for each how many words, and the words
 )
 
 const (
@@ -133,10 +134,11 @@ const (
 	pKV    = "k\x00"
 	pCache = "c\x00" // value: expiry (8 bytes) ‖ data
 	pQueue = "q\x00" // key: name ‖ NUL ‖ index (8 bytes)
-	pMeta  = "m\x00" // value: head index (8 bytes) ‖ tail index (8 bytes)
+	pMeta  = "m\x00" // value: head index (8 bytes) ‖ tail index (8 bytes) ‖ expiry (8 bytes, when it has one)
 	pBlob  = "b\x00" // key: sha256 of the data
 	pApp   = "a\x00" // keys: pending, code, hash
 	pSite  = "s\x00" // key: path; value: length of the content type (1 byte) ‖ content type ‖ blob hashes
+	pRedis = "r\x00" // hashes, sets and sorted sets: kind (1 byte) ‖ expiry (8 bytes) ‖ items as two fields each
 	pSQL   = "d\x00" // key: "main"; value: the image of the database
 )
 
@@ -271,6 +273,8 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 	switch e.Data[0] {
 	case OpKVSet, OpKVDel, OpCacheSet, OpQueuePush, OpQueuePop, OpBlobPut:
 		return serve(m, e.Time, e.Data)
+	case OpRedis:
+		return m.applyRedis(e)
 	case OpSitePut:
 		path, ctype, hashes := r.name(), r.bytes(255, "content type"), r.value()
 		if !r.done() {
@@ -398,22 +402,22 @@ func serve(d values, now uint64, data []byte) (Result, error) {
 		if !r.done() {
 			return Result{}, r.fail()
 		}
-		head, tail := queueBounds(d, name)
+		head, tail, expiry := queueBounds(d, name, now)
 		d.put(queueKey(name, tail), msg)
-		setQueueBounds(d, name, head, tail+1)
+		d.put(pMeta+name, queueMeta(head, tail+1, expiry))
 	case OpQueuePop:
 		name := r.name()
 		if !r.done() {
 			return Result{}, r.fail()
 		}
-		head, tail := queueBounds(d, name)
+		head, tail, expiry := queueBounds(d, name, now)
 		if head == tail {
 			return Result{}, nil
 		}
 		k := queueKey(name, head)
 		msg, _ := d.get(k)
 		d.del(k)
-		setQueueBounds(d, name, head+1, tail)
+		d.put(pMeta+name, queueMeta(head+1, tail, expiry))
 		return Result{Value: msg, Found: true}, nil
 	case OpBlobPut:
 		data := r.value()
@@ -602,11 +606,11 @@ func cacheExpiry(d values, key string) (uint64, bool) {
 	return binary.BigEndian.Uint64(v), true
 }
 
-// QueueLen returns the number of messages waiting in the queue.
-func (m *Machine) QueueLen(name string) uint64 { return queueLen(m, name) }
+// QueueLen returns the number of messages waiting in the queue now.
+func (m *Machine) QueueLen(name string, now uint64) uint64 { return queueLen(m, name, now) }
 
-func queueLen(d values, name string) uint64 {
-	head, tail := queueBounds(d, name)
+func queueLen(d values, name string, now uint64) uint64 {
+	head, tail, _ := queueBounds(d, name, now)
 	return tail - head
 }
 
@@ -646,16 +650,30 @@ func queueKey(name string, i uint64) string {
 	return string(binary.BigEndian.AppendUint64([]byte(pQueue+name+"\x00"), i))
 }
 
-func queueBounds(d values, name string) (head, tail uint64) {
+// queueBounds tells where a queue begins and ends, and the second at which
+// it runs out; a queue that has is empty.
+func queueBounds(d values, name string, now uint64) (head, tail, expiry uint64) {
 	v, ok := d.get(pMeta + name)
 	if !ok {
-		return 0, 0
+		return 0, 0, never
 	}
-	return binary.BigEndian.Uint64(v), binary.BigEndian.Uint64(v[8:])
+	head, tail, expiry = binary.BigEndian.Uint64(v), binary.BigEndian.Uint64(v[8:]), never
+	if len(v) == 24 {
+		expiry = binary.BigEndian.Uint64(v[16:])
+	}
+	if now >= expiry {
+		return tail, tail, never
+	}
+	return head, tail, expiry
 }
 
-func setQueueBounds(d values, name string, head, tail uint64) {
-	d.put(pMeta+name, binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, head), tail))
+// queueMeta is what is stored of these three. An empty queue has no expiry.
+func queueMeta(head, tail, expiry uint64) []byte {
+	v := binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, head), tail)
+	if expiry != never && head != tail {
+		v = binary.BigEndian.AppendUint64(v, expiry)
+	}
+	return v
 }
 
 // reader decodes the fields of an entry and remembers the first failure.

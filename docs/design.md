@@ -163,6 +163,9 @@ speaks the first two, for a program inside and for a client of a node
 alike. Nothing listens there but the machine itself: it answers while the
 program sends, from the data as the request sees it, so every node gives
 the same answer and what was written is kept or dropped with the request.
+The commands of Redis run in the state machine, not in front of it: an
+entry of the log holds the commands as they were said, so two clients that
+count at the same time count twice, and a transaction is one entry.
 A connection that stays open between requests is a part of the machine:
 what is remembered of it (prepared statements, an open transaction) is
 copied, hashed and counted as memory. A transaction is a copy of the
