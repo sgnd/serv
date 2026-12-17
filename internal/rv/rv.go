@@ -93,6 +93,9 @@ type Machine struct {
 	// Service answers what the program sends to a port of its own computer
 	// it connected to; see net.go. Nil: nothing listens anywhere.
 	Service Service
+	// Front is the port requests from outside go to; 0: FrontPort, or where
+	// the program listens.
+	Front uint64
 	// FilesLost counts files whose content could not be kept.
 	FilesLost uint64
 	digests   map[content][32]byte // of what is open and cannot change; only to save work
@@ -109,6 +112,7 @@ type Machine struct {
 	saved     int        // how many pages of all processes are there twice or more, and take no room
 	looks     uint64     // counts calls of objects
 	grown     uint64     // see grew
+	dialed    uint64     // connections that were given a port
 	epoch     uint64     // nanoseconds the wall clock is ahead of the clock that counts
 
 	// OnUnknownCall, when set, is told of system calls the machine does not

@@ -763,7 +763,7 @@ look:
 				earliest, sleeper = t.deadline, i
 			}
 		}
-		if m.rest() { // a server: it waits for a request, or is told its request has ended
+		if m.rest(sleeper >= 0) { // a server: it waits for a request, or is told its request has ended
 			if m.Halt != Running {
 				return
 			}

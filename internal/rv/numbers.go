@@ -180,6 +180,13 @@ func (m *Machine) objects() (files []*openFile, socks []*socket) {
 			s.look, s.order = m.looks, uint64(len(socks))
 		}
 	}
+	defer func() { // after all that has a number: what waits to be accepted
+		for i := 0; i < len(socks); i++ {
+			for _, c := range socks[i].queue {
+				one(c)
+			}
+		}
+	}()
 	for _, p := range m.processes {
 		for _, n := range p.numbers {
 			switch {
@@ -202,7 +209,9 @@ func (m *Machine) walk() (files []*openFile, socks []*socket) {
 	for _, p := range m.processes {
 		m.Cycles += uint64(len(p.numbers)) / 4
 	}
-	return m.objects()
+	files, socks = m.objects()
+	m.Cycles += uint64(len(socks)) / 4 // also those without a number
+	return files, socks
 }
 
 func (m *Machine) walkFiles() []*openFile {

@@ -82,7 +82,7 @@ func (m *Machine) datagram(s *socket) uint64 {
 		return got
 	}
 
-	port := s.port
+	port := s.peer
 	if name != 0 {
 		to, ok := m.read(name, 8)
 		if !ok || nameLen < 16 {
