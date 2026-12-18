@@ -2,7 +2,6 @@ package node
 
 import (
 	"bufio"
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
@@ -159,11 +158,11 @@ func (n *Node) hasObjects(bucket string) bool {
 
 func (n *Node) getObject(w http.ResponseWriter, r *http.Request, path string) {
 	var f state.SiteFile
-	var data []byte
+	var parts [][]byte
 	var ok bool
 	n.View(func(m *state.Machine) {
 		if f, ok = m.Site(path); ok {
-			data, _, _ = m.SiteData(path)
+			parts, _, _ = m.SiteData(path)
 		}
 	})
 	if !ok {
@@ -175,8 +174,8 @@ func (n *Node) getObject(w http.ResponseWriter, r *http.Request, path string) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("ETag", etag(f.Parts))
-	w.Header().Set("Last-Modified", epoch.Format(http.TimeFormat))  // tools need one; the time of change is not stored
-	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data)) // ranges, HEAD, If-None-Match
+	w.Header().Set("Last-Modified", epoch.Format(http.TimeFormat)) // tools need one; the time of change is not stored
+	http.ServeContent(w, r, "", time.Time{}, newPieces(parts))     // ranges, HEAD, If-None-Match
 }
 
 // body reads the object from a request. Newer tools send it in pieces with

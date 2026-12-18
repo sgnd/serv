@@ -782,11 +782,11 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 			p.settle()
 		}
 		if err := p.execute(ctx, po); err != nil {
-			p.waiting = nil // the error is the answer to both
+			p.waiting, p.columnsOf = nil, pgResult{} // the error is the answer to both
 			return err
 		}
 		if po == p.waiting {
-			p.waiting, po.typed = nil, true
+			p.waiting, p.columnsOf, po.typed = nil, pgResult{}, true
 			p.describe(po.res, po)
 		}
 		if po.stmt.sql == "" {
@@ -826,8 +826,9 @@ func (p *Postgres) extended(ctx context.Context, kind byte, body []byte) error {
 // columns are told as text.
 func (p *Postgres) settle() {
 	if p.waiting != nil {
-		p.waiting = nil
-		p.describe(p.columnsOf, &pgPortal{})
+		named := p.columnsOf
+		p.waiting, p.columnsOf = nil, pgResult{}
+		p.describe(named, &pgPortal{})
 	}
 }
 
@@ -1089,7 +1090,7 @@ func splitSQL(text string) ([]sqlStatement, error) {
 	}
 	end := func() {
 		if sql := strings.TrimSpace(cur.String()); content && sql != "" { // some space is more than one byte
-			out = append(out, sqlStatement{sql: sql, params: params})
+			out = append(out, sqlStatement{sql: strings.Clone(sql), params: params}) // without the memory of the space around it
 		}
 		cur.Reset()
 		params, content, head, last, before = 0, false, nil, "", ""

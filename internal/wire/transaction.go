@@ -218,7 +218,7 @@ func (p *Postgres) savepoint(word, name string) (pgResult, error) {
 	if !p.inTx {
 		return pgResult{}, pgErr("25P01", "%s can only be used after BEGIN", word)
 	}
-	name = pgName(name)
+	name = strings.Clone(pgName(name)) // without the text it is a part of
 	p.database()
 	tx := p.tx
 	p.work += 100 * uint64(len(tx.points)+1)

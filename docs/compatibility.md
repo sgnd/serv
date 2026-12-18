@@ -9,8 +9,10 @@ to speak what popular tools already speak (the S3 API, the Redis protocol,
 the Postgres protocol, container images), not only an API of its own.
 
 State: v0.21.0, checked on a local chain only. A log is read by nodes of one
-version: steps and hashes changed with v0.20, so nodes of v0.19 and v0.20 on
-one log do not agree, and an app that failed for too many steps may run now.
+version: steps and hashes changed with v0.20.0 and again with v0.20.1, so nodes
+of v0.19, v0.20.0 and v0.20.1 on one log do not agree, and an app that failed
+for too many steps may run now. The log of a private app is opened by nodes of
+v0.21.0 only: older ones do not know sealed entries.
 
 ## Apps
 

@@ -284,6 +284,7 @@ is secp256k1, which a quantum computer gets from a signature.
 - **Someone must run nodes.** Until the operator network exists, that is you, on any computer. That computer is replaceable; it is not yet "nobody's".
 - **A reader trusts the node it asks** until state roots are checked on the chain.
 - **An app of WebAssembly can loop forever** when it is written to: there is no metering for it yet, so only deploy code you trust. A question to it ends after ten seconds, and Linux programs have a limit of steps.
+- **An app of WebAssembly can differ between kinds of processor** in two ways: how deep its calls may go, and the bits of a number that is not one (NaN) when the app stores them. A Linux program has neither.
 - **Apps in one node share that computer.** When it has no memory left the node ends, with all its apps. And apps at names of one domain (`shop.example.com`, `blog.example.com`) can set cookies for each other in a browser, as any two sites there can: give apps that do not trust each other domains of their own.
 - **The services of an app have no sign-in.** They listen on a local address of their own, apart from the one visitors use.
 - **Signatures are the chain's own (secp256k1), not post-quantum.** That waits on the chains.

@@ -322,7 +322,7 @@ func (s *inside) http(sent []byte) (answer []byte, used int, cost uint64, last b
 	} else {
 		out, err = s.store.SQLQuery(req.SQL, req.Args)
 	}
-	cost = sqlSteps + uint64(s.store.SQLSize())/sqlImageStep + s.store.SQLWork()*sqlWorkSteps
+	cost = sqlSteps + uint64(s.store.SQLSize())/sqlImageStep + s.store.SQLWork()*sqlWorkSteps + 4*uint64(len(out))
 	switch {
 	case err != nil:
 		return reply(400, err.Error(), last), used, cost, last

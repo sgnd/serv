@@ -47,8 +47,8 @@ func (p *Postgres) measure() uint64 {
 	for name, st := range p.stmts {
 		n += each + uint64(len(name)+len(st.sql)+4*len(st.types))
 	}
-	for name, po := range p.portals {
-		n += each + uint64(len(name)+len(po.stmt.sql)+2*len(po.formats)) + po.res.size
+	portal := func(po *pgPortal) {
+		n += each + uint64(len(po.stmt.sql)+2*len(po.formats)) + po.res.size
 		for _, a := range po.args {
 			n += 32
 			if s, ok := a.(string); ok {
@@ -58,6 +58,18 @@ func (p *Postgres) measure() uint64 {
 		for _, name := range po.res.columns {
 			n += 16 + uint64(len(name))
 		}
+	}
+	named := false // the one that waits
+	for name, po := range p.portals {
+		n += uint64(len(name))
+		portal(po)
+		named = named || po == p.waiting
+	}
+	if p.waiting != nil && !named {
+		portal(p.waiting)
+	}
+	for _, name := range p.columnsOf.columns {
+		n += 16 + uint64(len(name))
 	}
 	if p.tx != nil {
 		n += p.tx.held()

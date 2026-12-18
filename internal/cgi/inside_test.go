@@ -119,7 +119,7 @@ func TestTheServiceInsideReadsRequests(t *testing.T) {
 	// Two requests sent together are answered one at a time.
 	both := whole + post("/_serv/sql/query", `{"sql":"SELECT 1"}`)
 	answer, used, cost, last := s.Answer(InsidePort, nil, []byte(both))
-	if last || used != len(whole) || !strings.HasSuffix(string(answer), "\r\n\r\n{\"changes\":1}") || cost != sqlSteps+100 {
+	if last || used != len(whole) || !strings.HasSuffix(string(answer), "\r\n\r\n{\"changes\":1}") || cost != sqlSteps+100+4*13 {
 		t.Errorf("the first of two: used %d of %d, cost %d, %q", used, len(whole), cost, answer)
 	}
 	answer, used, _, _ = s.Answer(InsidePort, nil, []byte(both[used:]))

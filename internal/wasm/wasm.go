@@ -44,7 +44,17 @@ type engine struct {
 	rt wazero.Runtime
 
 	mu       sync.Mutex
-	compiled map[[32]byte]wazero.CompiledModule
+	compiled map[[32]byte]*module
+	uses     uint64
+}
+
+// maxCompiled is how many apps stay compiled that do not run just now.
+const maxCompiled = 64
+
+type module struct {
+	wazero.CompiledModule
+	running int
+	used    uint64 // the larger the later
 }
 
 // call is what the host functions of one running instance work on.
@@ -72,7 +82,7 @@ func New(ctx context.Context) (*Runtime, error) {
 
 func newEngine(ctx context.Context, config wazero.RuntimeConfig) (*engine, error) {
 	rt := wazero.NewRuntimeWithConfig(ctx, config)
-	r := &engine{rt: rt, compiled: make(map[[32]byte]wazero.CompiledModule)}
+	r := &engine{rt: rt, compiled: make(map[[32]byte]*module)}
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
 		return nil, errors.Join(fmt.Errorf("setting up WASI: %w", err), rt.Close(ctx))
 	}
@@ -107,6 +117,7 @@ func (r *Runtime) Run(codeHash [32]byte, code []byte, req state.Request, store s
 	if err != nil {
 		return nil, err
 	}
+	defer e.leave(compiled)
 	c := &call{req: req, store: store}
 	ctx := context.WithValue(context.Background(), callKey{}, c)
 	if req.Query {
@@ -116,7 +127,7 @@ func (r *Runtime) Run(codeHash [32]byte, code []byte, req state.Request, store s
 	}
 	// No name: instances of one module may run side by side. _initialize is
 	// the start function of a WASI reactor; a module without one is fine.
-	mod, err := e.rt.InstantiateModule(ctx, compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions("_initialize"))
+	mod, err := e.rt.InstantiateModule(ctx, compiled.CompiledModule, wazero.NewModuleConfig().WithName("").WithStartFunctions("_initialize"))
 	if err != nil {
 		return nil, fmt.Errorf("starting the app: %w", err)
 	}
@@ -131,18 +142,45 @@ func (r *Runtime) Run(codeHash [32]byte, code []byte, req state.Request, store s
 	return c.response, nil
 }
 
-func (r *engine) compile(hash [32]byte, code []byte) (wazero.CompiledModule, error) {
+// compile gives the code to run; leave has to follow. Of the code that does
+// not run, what was not used for the longest time is forgotten.
+func (r *engine) compile(hash [32]byte, code []byte) (*module, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.uses++
 	if m, ok := r.compiled[hash]; ok {
+		m.running++
+		m.used = r.uses
 		return m, nil
+	}
+	for len(r.compiled) >= maxCompiled {
+		var old [32]byte
+		var least *module
+		for h, m := range r.compiled {
+			if m.running == 0 && (least == nil || m.used < least.used) {
+				old, least = h, m
+			}
+		}
+		if least == nil {
+			break
+		}
+		delete(r.compiled, old)
+		if err := least.Close(context.Background()); err != nil {
+			return nil, fmt.Errorf("forgetting the code of an app: %w", err)
+		}
 	}
 	m, err := r.rt.CompileModule(context.Background(), code)
 	if err != nil {
 		return nil, fmt.Errorf("app code is not a valid WebAssembly module: %w", err)
 	}
-	r.compiled[hash] = m
-	return m, nil
+	r.compiled[hash] = &module{m, 1, r.uses}
+	return r.compiled[hash], nil
+}
+
+func (r *engine) leave(m *module) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m.running--
 }
 
 // The host functions. A panic here stops the app; wazero turns it into the

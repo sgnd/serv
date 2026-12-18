@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/sgnd/serv/internal/chain"
@@ -126,4 +127,32 @@ func FuzzApplyNeverPanics(f *testing.F) {
 		_, _ = m.Apply(chain.Entry{Time: ^uint64(0) - 1, Data: data}) // only a panic fails this test
 		m.Root()
 	})
+}
+
+// Code comes in parts. A part costs what it is, not what came before it.
+func TestCodeInParts(t *testing.T) {
+	m := &Machine{}
+	code := bytes.Repeat([]byte("0123456789"), 1000)
+	for part := range slices.Chunk(code, 7) {
+		apply(t, m, 1, EncodeAppChunk(part))
+	}
+	if _, err := m.Apply(chain.Entry{Data: EncodeAppChunk(nil)}); err == nil {
+		t.Error("a part with nothing in it is taken")
+	}
+	sum := sha256.Sum256(code)
+	apply(t, m, 1, EncodeAppCommit(sum))
+	if !bytes.Equal(m.data.at(pApp+"code"), code) {
+		t.Error("the code differs")
+	}
+	for k := range m.data.from(pApp + "part") {
+		t.Errorf("%q is left", k)
+	}
+	// Parts of code that was not meant are gone as well.
+	apply(t, m, 1, EncodeAppChunk([]byte("x")))
+	if _, err := m.Apply(chain.Entry{Data: EncodeAppCommit(sum)}); err == nil {
+		t.Error("other code is taken")
+	}
+	if many, size := m.parts(); many != 0 || size != 0 {
+		t.Errorf("%d parts of %d bytes are left", many, size)
+	}
 }

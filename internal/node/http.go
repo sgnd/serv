@@ -250,7 +250,8 @@ func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/")
-	var data, out []byte
+	var parts [][]byte
+	var out []byte
 	var ctype string
 	var found bool
 	var err error
@@ -262,7 +263,7 @@ func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 			candidates = []string{path, strings.TrimSuffix(path, "/") + "/index.html"}
 		}
 		for _, p := range candidates {
-			if data, ctype, found = m.SiteData(p); found {
+			if parts, ctype, found = m.SiteData(p); found {
 				return
 			}
 		}
@@ -281,7 +282,11 @@ func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 	case found:
 		w.Header().Set("Content-Type", ctype)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = w.Write(data)
+		for _, part := range parts {
+			if _, err := w.Write(part); err != nil {
+				return // the client went
+			}
+		}
 	case errors.Is(err, state.ErrNoApp):
 		http.NotFound(w, r)
 	case err != nil:
