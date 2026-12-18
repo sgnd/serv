@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -219,5 +220,22 @@ func TestAReadingKeyThatLeadsNowhere(t *testing.T) {
 	}
 	if key, err := readingKey(true, t.Output()); key != nil || err == nil {
 		t.Errorf("%v, %v", key, err)
+	}
+}
+
+// A program that serv starts on this computer, such as docker, gets neither
+// key of serv, and the rest of the environment as it is.
+func TestProgramsGetNoKeys(t *testing.T) {
+	t.Setenv("SERV_KEY", "the key of the account")
+	t.Setenv("SERV_READ_KEY", "serv-read-secret-0123456789")
+	t.Setenv("SERV_TEST_OTHER", "kept")
+	env := withoutKey()
+	for _, kv := range env {
+		if name, _, _ := strings.Cut(kv, "="); name == "SERV_KEY" || name == "SERV_READ_KEY" {
+			t.Errorf("a program gets %s", name)
+		}
+	}
+	if !slices.Contains(env, "SERV_TEST_OTHER=kept") {
+		t.Error("a program loses the rest of the environment")
 	}
 }
