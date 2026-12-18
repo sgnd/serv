@@ -362,3 +362,62 @@ func TestManyWritersAndAChainNodeThatIsBehind(t *testing.T) {
 	}
 	all.Wait()
 }
+
+// A private app keeps the rules of a public one: the same entries give the
+// same state, also for what is counted in parts (the code of an app, the
+// files of a site) and for entries that do nothing.
+func TestAPrivateAppKeepsTheRulesOfAPublicOne(t *testing.T) {
+	ctx := context.Background()
+	at := func() uint64 { return 1_700_000_000 }
+	owner := chain.Address{1}
+	open := New(&chain.Mem{Now: at}, chain.AppID{9}, owner, nil)
+	sealed := New(&chain.Mem{Now: at}, chain.AppID{9}, owner, nil)
+	key := readingKey(t)
+	sealed.Read(owner, key)
+	if _, err := sealed.SetReaders(ctx, []seal.Public{key.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	if open.Private() || !sealed.Private() {
+		t.Fatalf("private: %v and %v", open.Private(), sealed.Private())
+	}
+	code := make([]byte, 3*state.MaxValue+5) // four parts, the last one small
+	for i := range code {
+		code[i] = byte(i * 7)
+	}
+	page := bytes.Repeat([]byte("<p>serv</p>"), 20_000)
+	for name, n := range map[string]*Node{"public": open, "private": sealed} {
+		for _, entry := range [][]byte{
+			state.EncodeKVSet("customer", []byte("a name")),
+			state.EncodeSQL("CREATE TABLE orders (what TEXT, price REAL); INSERT INTO orders VALUES ('coffee', 2.5)", nil),
+			state.EncodeQueuePush("q", []byte("job")),
+		} {
+			if _, err := n.Write(ctx, entry); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		if _, err := n.Write(ctx, state.EncodeAppChunk(nil)); !errors.Is(err, state.ErrBadEntry) {
+			t.Errorf("%s: an empty part of the code: %v", name, err)
+		}
+		if _, err := n.Write(ctx, state.EncodeSQL("SELECT nonsense", nil)); !errors.Is(err, state.ErrSQL) {
+			t.Errorf("%s: bad SQL: %v", name, err)
+		}
+		if _, err := n.Deploy(ctx, code); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, err := n.DeploySite(ctx, map[string]File{"index.html": {ContentType: "text/html", Data: page}}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	root := func(n *Node) (r chain.Hash) {
+		n.View(func(m *state.Machine) { r = m.Root() })
+		return r
+	}
+	if root(open) != root(sealed) {
+		t.Errorf("the same entries give another state: %x and %x", root(open), root(sealed))
+	}
+	public, ok := open.AppHash()
+	private, alsoOK := sealed.AppHash()
+	if !ok || !alsoOK || public != private {
+		t.Errorf("the code of the app: %x (%v) and %x (%v)", public, ok, private, alsoOK)
+	}
+}
