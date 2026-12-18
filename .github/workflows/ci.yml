@@ -55,7 +55,7 @@ jobs:
           go-version-file: go.mod
       # The full run with the race detector takes about an hour: it belongs to
       # a release. Here the packages where things happen at the same time.
-      - run: go test -race -timeout 50m ./cmd/... ./internal/node ./internal/evm ./internal/wasm ./internal/state ./internal/wire
+      - run: go test -race -timeout 50m ./cmd/... ./internal/node ./internal/seal ./internal/evm ./internal/wasm ./internal/state ./internal/wire
 
   chain:
     runs-on: ubuntu-24.04

@@ -230,8 +230,16 @@ Each app has a data key of 256 bits. An entry is sealed with it before it
 goes to the chain (XChaCha20-Poly1305, random 192-bit nonces), bound to the
 app, the number of the key and the account that sends it: nobody can send a
 copied entry again as their own. It is filled up in size first. The state
-machine and the prices do not change, and the head of the log is over the
-sealed bytes, so anybody can still check the order.
+machine does not change, and the head of the log is over the sealed bytes,
+so anybody can still check the order.
+
+Each write costs more gas, since more bytes go to the chain. A sealed entry
+is at least 305 bytes: the data filled up to 256, and 49 for the number of
+the key, the nonce, the length and the tag. Above 256 bytes it is at most
+6.25% and 49 bytes larger than the data. So an entry of a private app holds
+49 bytes less than one of a public app (65,487). Who may read is an entry
+too: 1,309 bytes for one reader, and 1,200 more for each further one, written
+again when a reader is taken off.
 
 The first entry of a private log gives the data key to its readers, sealed
 for each with HPKE (ML-KEM-768 and X25519 together): what is on a chain can
@@ -263,7 +271,23 @@ or that you trust. A node that runs already sees the lie: every new data key
 must hold the one before it.
 
 The reading key is made by serv, apart from the key of the account: that one
-is secp256k1, which a quantum computer gets from a signature.
+is secp256k1, which a quantum computer gets from a signature. Neither key is
+in the environment of a program serv starts (a build command, docker), or in
+an app it deploys. The file of the reading key is not hidden from programs
+of the same user of the computer: they can read it, as any file of that user.
+
+Every writer of a private app runs serv v0.21.0 or later. An older node knows
+nothing of sealing: it writes what its visitors send in the open, to the
+chain for good, and the other nodes leave those entries out. Before an
+account runs an older version, its owner takes it off as a writer in the
+contract.
+
+Anybody can create an app of any name, name your reading key and let your
+account write to it. What you then write is sealed for the readers that
+account names. So `serv up` writes only into an app of its own account, or
+of the account its file names under `owner:`, and stops otherwise before it
+writes anything. `serv node` runs any app, as it must for a node of
+somebody else, and says when the app belongs to another account.
 
 ## From here to the goal
 

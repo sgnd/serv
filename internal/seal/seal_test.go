@@ -2,10 +2,13 @@ package seal
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/chacha20poly1305"
 
 	"github.com/sgnd/serv/internal/chain"
 )
@@ -125,6 +128,12 @@ func TestEntriesThatDoNothing(t *testing.T) {
 	}
 	if got, ok, err := l.Open(chain.Entry{Sender: owner, Data: good}); !ok || err != nil || string(got) != "\x01hello" {
 		t.Errorf("after all that: %q, %v", got, err)
+	}
+	// Another app that has the same data key does not take it either.
+	twin := For(chain.AppID{9}, owner, mine)
+	twin.keys = slices.Clone(l.keys)
+	if _, ok, err := twin.Open(chain.Entry{Sender: owner, Data: good}); ok || !errors.Is(err, ErrBad) {
+		t.Errorf("an entry of another app with the same data key: %v, %v", ok, err)
 	}
 	if _, ok, err := For(app, owner, mine).Open(chain.Entry{Sender: owner, Data: good}); ok || !errors.Is(err, ErrBad) {
 		t.Errorf("before the keys: %v", err)
@@ -256,10 +265,10 @@ func TestKeysAsText(t *testing.T) {
 	if err != nil || pub.id != p.public.id {
 		t.Fatalf("the public one: %v", err)
 	}
-	if _, err := ParsePublic(secret); err == nil || strings.Contains(err.Error(), secret[len(privateMark):]) {
+	if _, err := ParsePublic(secret); err == nil || strings.Contains(err.Error(), secret[len(PrivateMark):]) {
 		t.Errorf("a secret key as a public one: %v", err)
 	}
-	for _, text := range []string{"", p.Public().String(), secret[:40], privateMark + "zz"} {
+	for _, text := range []string{"", p.Public().String(), secret[:40], PrivateMark + "zz"} {
 		if _, err := ParsePrivate(text); err == nil {
 			t.Errorf("%.30q is taken", text)
 		}
@@ -276,7 +285,7 @@ func TestSizesAreFilledUp(t *testing.T) {
 	classes := map[int]bool{}
 	for n := range MaxData + 1 {
 		p := padded(n)
-		if p < n || p > MaxData || n > 256 && p > n+n/8 {
+		if p < n || p > MaxData || n > 256 && p > n+n/16 {
 			t.Fatalf("%d is filled up to %d", n, p)
 		}
 		classes[p] = true
@@ -304,6 +313,75 @@ func FuzzOpen(f *testing.F) {
 		_, ok, err := l.Open(chain.Entry{Sender: owner, Data: data})
 		if ok && !bytes.Equal(data, good) || !ok && err == nil && !bytes.Equal(data, keys) {
 			t.Errorf("%x is taken", data)
+		}
+	})
+}
+
+// sealedText seals text as it is, without the length and the filling that
+// Seal puts in front: what a writer with the data key could send.
+func sealedText(t testing.TB, l *Log, sender chain.Address, text []byte) []byte {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	number := uint32(len(l.keys) - 1)
+	out := make([]byte, sealHead)
+	out[0] = opSealed
+	binary.BigEndian.PutUint32(out[1:], number)
+	aead, err := chacha20poly1305.NewX(l.keys[number][:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return aead.Seal(out, out[5:], text, l.sentBy(number, sender))
+}
+
+// A writer who has the data key says that an entry is longer than it is.
+func TestALengthThatIsTooLarge(t *testing.T) {
+	mine := reader(t)
+	l := For(app, owner, mine)
+	keys, err := l.Readers([]Public{mine.Public()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	take(t, l, keys)
+	for name, text := range map[string][]byte{
+		"one byte more": binary.BigEndian.AppendUint32(nil, 257), // and 256 follow
+		"the most":      binary.BigEndian.AppendUint32(nil, 1<<32-1),
+		"no length":     nil,
+		"half a length": {0, 0},
+	} {
+		if name != "no length" && name != "half a length" {
+			text = append(text, make([]byte, 256)...)
+		}
+		if _, ok, err := l.Open(chain.Entry{Sender: other, Data: sealedText(t, l, other, text)}); ok || !errors.Is(err, ErrBad) {
+			t.Errorf("%s: %v, %v", name, ok, err)
+		}
+	}
+	exact := append(binary.BigEndian.AppendUint32(nil, 3), "abc"...)
+	if got, ok, err := l.Open(chain.Entry{Sender: other, Data: sealedText(t, l, other, exact)}); !ok || err != nil || string(got) != "abc" {
+		t.Errorf("an entry without filling: %q, %v", got, err)
+	}
+}
+
+// Whatever a writer who has the data key seals, Open does not fall over, and
+// gives only bytes that were sealed.
+func FuzzOpenSealed(f *testing.F) {
+	p, err := New()
+	if err != nil {
+		f.Fatal(err)
+	}
+	l := For(app, owner, p)
+	keys, _ := l.Readers([]Public{p.Public()})
+	_, _, _ = l.Open(chain.Entry{Sender: owner, Data: keys})
+	f.Add(append(binary.BigEndian.AppendUint32(nil, 4), "data"...))
+	f.Add(binary.BigEndian.AppendUint32(nil, 5))
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, text []byte) {
+		data, ok, err := l.Open(chain.Entry{Sender: owner, Data: sealedText(t, l, owner, text)})
+		switch {
+		case ok && (err != nil || len(text) < 4 || !bytes.Equal(data, text[4:][:len(data)])):
+			t.Errorf("%x gives %x", text, data)
+		case !ok && !errors.Is(err, ErrBad):
+			t.Errorf("%x: %v", text, err)
 		}
 	})
 }

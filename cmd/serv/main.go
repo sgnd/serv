@@ -69,7 +69,9 @@ Usage:
         Bring up everything one file describes: for each app, build it, start
         a node, put its code and its static site on the chain, and serve.
         The services of a compose file become one app; docker builds them.
-        Run it again after a change: only what changed is written.
+        Run it again after a change: only what changed is written. An app
+        of another account is written into only when the file names it
+        under "owner".
 
   serv run [-input file] [-limit steps] program [arguments]
         Run a program in serv's own machine (RISC-V). The program is an
@@ -210,7 +212,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
-	n, banner, err := openApp(ctx, client, *app, runner(rt), &privacy{public: *public, keep: true}, stdout)
+	n, banner, err := openApp(ctx, client, *app, runner(rt), &privacy{public: *public, keep: true}, chain.Address{}, stdout)
 	if err != nil {
 		return err
 	}
@@ -335,7 +337,7 @@ func openHosted(ctx context.Context, client *evm.Client, app, rent string) (*nod
 		return nil, nil, err
 	}
 	free := func() { _ = rt.Close(context.Background()) } // nothing to do about it
-	n, _, err := openApp(ctx, client, app, runner(rt), nil, io.Discard)
+	n, _, err := openApp(ctx, client, app, runner(rt), nil, chain.Address{}, io.Discard)
 	if err == nil && rent != "" {
 		err = askRent(ctx, n, client, rent, app, io.Discard)
 	}
@@ -382,10 +384,14 @@ func runner(rt *wasm.Runtime) state.Runner {
 // openApp returns a node for app on the client's chain, in sync with it. An
 // app nobody created yet is created with the client's account as its owner.
 // want says who may read an app of this account; nil takes it as it is.
-func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runner, want *privacy, stdout io.Writer) (*node.Node, string, error) {
+// must is the account the app has to belong to; nobody: any account.
+func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runner, want *privacy, must chain.Address, stdout io.Writer) (*node.Node, string, error) {
 	id := appID(app)
 	owner, err := client.Owner(ctx, id)
 	if err != nil {
+		return nil, "", err
+	}
+	if err := belongs(app, owner, client.Address(), must); err != nil {
 		return nil, "", err
 	}
 	if owner == (chain.Address{}) {
@@ -438,6 +444,7 @@ type appConfig struct {
 	Site     string   `yaml:"site"`      // folder of the static site
 	Public   bool     `yaml:"public"`    // everybody can read it on the chain; absent: it is private
 	Readers  []string `yaml:"readers"`   // who else can read it: public reading keys (serv key), or files with one
+	Owner    string   `yaml:"owner"`     // the account the app belongs to, when it is not this one
 }
 
 func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -470,7 +477,11 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("%s: no apps", *file)
 	}
 	listens := make(map[string]string)
+	owners := make(map[string]chain.Address)
 	for name, app := range cfg.Apps {
+		if owners[name], err = ownerFrom(app.Owner); err != nil {
+			return fmt.Errorf("%s: app %q: %w", *file, name, err)
+		}
 		if app.Listen == "" {
 			return fmt.Errorf("%s: app %q has no \"listen\"", *file, name)
 		}
@@ -530,7 +541,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		n, banner, err := nodeFor(ctx, client, name, rent, runner(rt), privacy{public: app.Public, readers: readers}, stdout)
+		n, banner, err := nodeFor(ctx, client, name, rent, runner(rt), privacy{public: app.Public, readers: readers}, owners[name], stdout)
 		if err != nil {
 			return err
 		}
@@ -603,12 +614,16 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 // nodeFor returns a node for the app: on the client's chain, and while its
 // rent is paid when rent names the contract for that; without a client on a
-// chain in memory.
-func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state.Runner, want privacy, stdout io.Writer) (*node.Node, string, error) {
+// chain in memory. It writes into an app of another account only when owner
+// names that account.
+func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state.Runner, want privacy, owner chain.Address, stdout io.Writer) (*node.Node, string, error) {
 	if client == nil {
 		return node.New(&chain.Mem{}, appID(app), chain.Address{}, rt), fmt.Sprintf("app %q, chain in memory (lost on exit)", app), nil
 	}
-	n, banner, err := openApp(ctx, client, app, rt, &want, stdout)
+	if owner == (chain.Address{}) {
+		owner = client.Address()
+	}
+	n, banner, err := openApp(ctx, client, app, rt, &want, owner, stdout)
 	if err == nil && rent != "" {
 		err = askRent(ctx, n, client, rent, app, stdout)
 	}

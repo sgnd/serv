@@ -13,9 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/compose"
 	"github.com/sgnd/serv/internal/evm"
 	"github.com/sgnd/serv/internal/image"
+	"github.com/sgnd/serv/internal/seal"
 	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/wasm"
 )
@@ -66,12 +68,16 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	}
 	onChain := p.Chain != nil && p.Chain.RPC != ""
 	var want privacy
+	var owner chain.Address
 	if onChain {
 		readers, err := readersFrom(p.Chain.Readers, root.ReadFile)
 		if err != nil {
 			return fmt.Errorf("%s: %w", file, err)
 		}
 		want = privacy{public: p.Chain.Public, readers: readers}
+		if owner, err = ownerFrom(p.Chain.Owner); err != nil {
+			return fmt.Errorf("%s: x-serv: %w", file, err)
+		}
 	}
 	if want.public {
 		fmt.Fprintln(stdout, "serv: the app is public: anyone can read the files of the images and the values of all variables, for good")
@@ -112,7 +118,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 		}
 		rent, follow = p.Chain.Rent, 2*time.Second
 	}
-	n, banner, err := nodeFor(ctx, client, p.Name, rent, runner(rt), want, stdout)
+	n, banner, err := nodeFor(ctx, client, p.Name, rent, runner(rt), want, owner, stdout)
 	if err != nil {
 		return err
 	}
@@ -143,16 +149,22 @@ func composeEnv(root *os.Root, stdout io.Writer) (env func(string) (string, bool
 	for _, name := range unset {
 		fmt.Fprintf(stdout, "serv: .env: the variable %s is not set: it stands for nothing\n", name)
 	}
+	secret := func(text string) {
+		keys = append(keys, text)
+		if digits, ok := strings.CutPrefix(strings.TrimSpace(text), seal.PrivateMark); ok { // also when only they were copied
+			keys = append(keys, digits)
+		}
+	}
 	for _, e := range slices.Concat(pairs, os.Environ()) {
 		name, value, _ := strings.Cut(e, "=")
 		values[name] = value
 		if isSecret(name) && value != "" {
-			keys = append(keys, value)
+			secret(value)
 		}
 	}
 	if key, err := readingKey(false, io.Discard); err == nil && key != nil { // the one in its file too
 		if text, err := key.Text(); err == nil {
-			keys = append(keys, text)
+			secret(text)
 		}
 	}
 	for _, name := range secrets { // what is in the file goes to every node

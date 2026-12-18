@@ -80,9 +80,9 @@ type Public struct {
 }
 
 // The texts keys are written as begin with what they are, so that one is
-// not taken for the other.
+// not taken for the other. Hex digits follow.
 const (
-	privateMark = "serv-read-secret-"
+	PrivateMark = "serv-read-secret-"
 	publicMark  = "serv-read-public-"
 )
 
@@ -112,12 +112,12 @@ func (p *Private) Text() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return privateMark + hex.EncodeToString(b), nil
+	return PrivateMark + hex.EncodeToString(b), nil
 }
 
 // ParsePrivate reads what Text wrote. An error never repeats the text.
 func ParsePrivate(text string) (*Private, error) {
-	b, err := unmark(text, privateMark, "secret")
+	b, err := unmark(text, PrivateMark, "secret")
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +130,7 @@ func ParsePrivate(text string) (*Private, error) {
 
 // IsPrivate reports whether text is meant to be a secret key: it must not be
 // shown then.
-func IsPrivate(text string) bool { return strings.HasPrefix(strings.TrimSpace(text), privateMark) }
+func IsPrivate(text string) bool { return strings.HasPrefix(strings.TrimSpace(text), PrivateMark) }
 
 // String is the public key as text.
 func (p Public) String() string { return publicMark + hex.EncodeToString(p.key.Bytes()) }
@@ -575,7 +575,7 @@ func (l *Log) derive(what string, number uint32, key [keySize]byte) []byte {
 
 // padded is the size an entry of n bytes is filled up to: at least 256
 // bytes, and above that a number whose binary form has few digits that
-// count. It costs at most 12%, and tells little about n.
+// count. It costs at most 6.25%, and tells little about n.
 func padded(n int) int {
 	if n <= 256 {
 		return 256

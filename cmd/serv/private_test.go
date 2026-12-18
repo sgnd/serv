@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/evm"
 	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/seal"
 	"github.com/sgnd/serv/internal/state"
@@ -54,6 +58,15 @@ func TestTheReadingKeyIsMadeOnce(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("%q: %v, %v", found, info, err)
 	}
+	if runtime.GOOS != "windows" { // a key others can read is told about
+		if err := os.Chmod(found, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		log.Reset()
+		if err := run(t.Context(), []string{"key"}, &again, &log); err != nil || !strings.Contains(log.String(), "chmod 600") {
+			t.Errorf("%v, %s", err, log.String())
+		}
+	}
 	if err := os.WriteFile(found, []byte("serv-read-secret-12"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +93,7 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	open := func(app string, want *privacy) (*node.Node, error) {
-		n, _, err := openApp(ctx, mine, app, nil, want, &out)
+		n, _, err := nodeFor(ctx, mine, app, "", nil, *want, chain.Address{}, &out) // as serv up does
 		return n, err
 	}
 	a, err := open("shop", &privacy{})
@@ -110,7 +123,7 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	second := func() (*node.Node, error) {
 		t.Setenv("SERV_READ_KEY", secret)
 		defer t.Setenv("SERV_READ_KEY", "")
-		n, _, err := openApp(ctx, theirs, "shop", nil, &privacy{}, &out)
+		n, _, err := openApp(ctx, theirs, "shop", nil, &privacy{}, chain.Address{}, &out) // as serv node does
 		return n, err
 	}
 	if _, err := second(); !errors.Is(err, seal.ErrNoKey) || !strings.Contains(err.Error(), "serv key") {
@@ -170,7 +183,7 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	theirOpen := func(app string, want *privacy) error {
 		t.Setenv("SERV_READ_KEY", secret)
 		defer t.Setenv("SERV_READ_KEY", "")
-		_, _, err := openApp(ctx, theirs, app, nil, want, &out)
+		_, _, err := openApp(ctx, theirs, app, nil, want, chain.Address{}, &out)
 		return err
 	}
 	if err := mine.CreateApp(ctx, appID("taken")); err != nil {
@@ -185,6 +198,39 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 		t.Errorf("a public app of somebody else: %v", err)
 	}
 
+	// Somebody else takes a name first, names this reading key and lets this
+	// account write: what serv up writes would be sealed with their data key.
+	me, err := readingKey(false, &out)
+	if err != nil || me == nil {
+		t.Fatalf("the reading key of this computer: %v", err)
+	}
+	if err := theirOpen("api", &privacy{readers: []seal.Public{me.Public()}}); err != nil {
+		t.Fatal(err)
+	}
+	addr := mine.Address()
+	allow := evm.CallData("setWriter(bytes32,address,bool)", evm.Bytes32(appID("api")), evm.Word(addr[:]), evm.Word([]byte{1}))
+	if err := theirs.Send(ctx, theirs.Contract(), allow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := open("api", &privacy{}); err == nil || !strings.Contains(err.Error(), "owner: "+theirs.Address().String()) {
+		t.Errorf("serv up writes into an app of somebody else: %v", err)
+	}
+	// When the file names that account, it is meant.
+	out.Reset()
+	shared, _, err := nodeFor(ctx, mine, "api", "", nil, privacy{}, theirs.Address(), &out)
+	if err != nil || !shared.Private() || !strings.Contains(out.String(), "not to your account") {
+		t.Fatalf("an app the file says is of somebody else: %v, %s", err, out.String())
+	}
+	if _, _, err := nodeFor(ctx, mine, "shop", "", nil, privacy{}, theirs.Address(), &out); err == nil {
+		t.Error("the file names another owner than the one the app has")
+	}
+	if _, _, err := nodeFor(ctx, mine, "nowhere", "", nil, privacy{}, theirs.Address(), &out); err == nil {
+		t.Error("an app the file says is of somebody else is created")
+	}
+	if who, err := mine.Owner(ctx, appID("nowhere")); err != nil || who != (chain.Address{}) {
+		t.Errorf("nowhere belongs to %s, %v", who, err)
+	}
+
 	// Without a word about readers they stay; with a list, who is missing is named.
 	if _, err := open("shop", &privacy{readers: readers}); err != nil {
 		t.Fatal(err)
@@ -195,6 +241,37 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	}
 	if _, err := open("shop", &privacy{}); err != nil || !strings.Contains(out.String(), "taken off, they read nothing that comes after this: "+other.Public().Name()) {
 		t.Errorf("%v, %s", err, out.String())
+	}
+}
+
+// serv up writes only into an app of its account, or of the one its file
+// names: anybody can take a name first and name your reading key.
+func TestAnAppOfSomebodyElse(t *testing.T) {
+	me, them, nobody := chain.Address{1}, chain.Address{2}, chain.Address{}
+	for _, c := range []struct {
+		name        string
+		owner, must chain.Address
+		ok          bool
+		says        string
+	}{
+		{"mine", me, me, true, ""},
+		{"new", nobody, me, true, ""},
+		{"serv node", them, nobody, true, ""},
+		{"serv node, new", nobody, nobody, true, ""},
+		{"named", them, them, true, ""},
+		{"taken", them, me, false, `"owner: 0x0200000000000000000000000000000000000000"`},
+		{"named, new", nobody, them, false, "does not exist yet"},
+		{"named, of another", me, them, false, "not to 0x02"},
+	} {
+		err := belongs("api", c.owner, me, c.must)
+		if (err == nil) != c.ok || err != nil && !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	for text, ok := range map[string]bool{"": true, "0x0200000000000000000000000000000000000000": true, "0x0000000000000000000000000000000000000000": false, "0x02": false} {
+		if _, err := ownerFrom(text); (err == nil) != ok {
+			t.Errorf("owner %q: %v", text, err)
+		}
 	}
 }
 
@@ -237,5 +314,44 @@ func TestProgramsGetNoKeys(t *testing.T) {
 	}
 	if !slices.Contains(env, "SERV_TEST_OTHER=kept") {
 		t.Error("a program loses the rest of the environment")
+	}
+}
+
+// The reading key, in its file or in SERV_READ_KEY, is among what the files
+// of a compose app may not hold, also when only its digits were copied; no
+// container sees SERV_READ_KEY as a variable.
+func TestComposeLooksForTheReadingKey(t *testing.T) {
+	alone(t)
+	key, err := readingKey(true, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := seal.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close() //nolint:errcheck // read only
+	for _, k := range []*seal.Private{key, other} {
+		text, err := k.Text()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if k == other {
+			t.Setenv("SERV_READ_KEY", text)
+		}
+		env, keys, err := composeEnv(root, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(keys, text) || !slices.Contains(keys, text[len(seal.PrivateMark):]) {
+			t.Errorf("a reading key is not looked for: %d texts", len(keys))
+		}
+		if _, ok := env("SERV_READ_KEY"); ok {
+			t.Error("a container can name SERV_READ_KEY")
+		}
 	}
 }

@@ -61,3 +61,23 @@ func TestVisitorsDoNotReachTheServices(t *testing.T) {
 		t.Errorf("the owner reads %d %s", w.Code, w.Body)
 	}
 }
+
+// A page of another site in a browser on this computer reads nothing of the
+// services, not even whether something is there; the user's own tools do.
+func TestAnotherSiteReadsNoServices(t *testing.T) {
+	n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{1}, nil)
+	if _, err := n.Write(t.Context(), state.EncodeKVSet("x", []byte("inside"))); err != nil {
+		t.Fatal(err)
+	}
+	for site, code := range map[string]int{"cross-site": http.StatusForbidden, "same-site": http.StatusForbidden, "same-origin": http.StatusOK, "none": http.StatusOK, "": http.StatusOK} {
+		r := httptest.NewRequest(http.MethodGet, "/_serv/kv/x", nil)
+		if site != "" {
+			r.Header.Set("Sec-Fetch-Site", site)
+		}
+		w := httptest.NewRecorder()
+		n.Services().ServeHTTP(w, r)
+		if w.Code != code || code != http.StatusOK && strings.Contains(w.Body.String(), "inside") {
+			t.Errorf("%q: %d %s", site, w.Code, w.Body)
+		}
+	}
+}

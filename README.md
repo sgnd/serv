@@ -63,6 +63,7 @@ x-serv:
   contract: "0x..."         # the log contract; absent: a new one
   front: web                # the service requests from outside go to, when several have ports
   readers: [node.pub]       # who else can read the app; see "Who can read an app"
+  owner: "0x..."            # the account the app belongs to, when it is not yours
   public: true              # everybody can read it, the images and all variables too
 ```
 
@@ -119,6 +120,16 @@ apps:
 Take a reader out, run `serv up` again, and serv prints who is taken off: it reads nothing that is written once your other nodes know, a few seconds later. What it read before, it has read. And a node that runs an app sees what the app sees: name only those you trust with the data.
 
 An app that everybody may read and check says `public: true` (`serv node -public`). An app is private from its first entry on or never.
+
+`serv up` writes only into an app of your account. Anybody can create a name first, name your reading key and let your account write: what you write would be sealed for their readers. When you do mean to write into an app of another account, say so under the app (in a compose file under `x-serv`):
+
+```yaml
+apps:
+  shop:
+    owner: "0x..."   # the account the app belongs to
+```
+
+Each node that writes to a private app runs serv v0.21.0 or later: an older one writes in the open. A private app costs more gas per write: see "Private apps" in [`docs/design.md`](docs/design.md).
 
 ### The services by hand
 

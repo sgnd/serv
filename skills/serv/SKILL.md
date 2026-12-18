@@ -28,12 +28,13 @@ Read what `serv up` prints: it names most parts of a compose file that do nothin
 
 With an empty `contract` every `serv up` puts a new log contract on the chain, which costs money. Write the address it prints into the file after the first run.
 
-An app on a chain is private: only its owner and the readers the owner names can read it. The first `serv up` makes a reading key on this computer and says in which file it is; tell the user to keep a copy of that file, since without it what the app holds can be lost for good. A node of somebody else runs the app only when it is named: they give what `serv key` prints, and it goes under `readers:`.
+An app on a chain is private: only its owner and the readers the owner names can read it. The first `serv up` makes a reading key on this computer and says in which file it is; tell the user to keep a copy of that file, since without it what the app holds can be lost for good. A node of somebody else runs the app only when it is named: they give what `serv key` prints, and it goes under `readers:`. `serv up` refuses an app that belongs to another account; `owner: "0x..."` under the app says that writing into it is meant. Every node that writes to a private app runs serv v0.21.0 or later.
 
 ## Ask the user first
 
 - Before anything goes to a public chain. It costs money, and it stays there for good.
 - Before a file says `public: true`: everybody can then read the app and all its variables, passwords too, for good.
+- Before a file says `owner:` for an account that is not the user's: what is written then is sealed for the readers that account names.
 - For the key of the account: the user sets `SERV_KEY` in their own shell. Never ask for its value, print it, or write it to a file.
 - The same for the reading key: `SERV_READ_KEY`, or the file `serv/read.key` in the folder for settings. Only what `serv key` prints may be shown and shared.
 
