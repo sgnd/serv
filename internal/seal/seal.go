@@ -62,6 +62,9 @@ var (
 	// ErrOld is the ErrBad of an entry that was sealed right before the app
 	// got a new data key. It can be written again.
 	ErrOld = fmt.Errorf("%w: sealed with a data key of before", ErrBad)
+	// ErrUnsealed is the ErrBad of an entry that is not sealed in an app that
+	// is private: its writer runs a serv older than v0.21.0.
+	ErrUnsealed = fmt.Errorf("%w: it is not sealed, and the app is private", ErrBad)
 	// ErrOpen means that an entry would go out in the open, and neither the
 	// log nor who runs the node says that this app is a public one.
 	ErrOpen = errors.New("nothing says yet whether the app is private: its owner writes first")
@@ -337,7 +340,7 @@ func (l *Log) Open(e chain.Entry) (data []byte, ok bool, err error) {
 		data, err := l.open(e)
 		return data, err == nil, err
 	case len(l.keys) > 0:
-		return nil, false, fmt.Errorf("%w: it is not sealed, and the app is private", ErrBad)
+		return nil, false, ErrUnsealed
 	}
 	return e.Data, true, nil
 }

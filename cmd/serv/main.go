@@ -102,8 +102,9 @@ Usage:
         chain (a stablecoin); the people who use the app pay nothing.
         deploy: put a new rent contract on the chain; this account sets the
         rate, never below the floor. pay: buy hours (a month is 30 days) for
-        the app of that name in that log contract; anyone may pay, and what
-        was paid is not paid back.
+        the app of that name in that log contract; it prints the account the
+        app belongs to first, so that a wrong name is seen before the money
+        moves. Anyone may pay, and what was paid is not paid back.
         Amounts are in the smallest unit of the token. A node started with
         -rent serves an app only while its rent is paid.
 
@@ -250,23 +251,23 @@ func host(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	apps, err := readApps(string(text))
-	if err != nil {
-		return fmt.Errorf("%s: %w", *list, err)
-	}
 	client, err := dialEVM(ctx, *rpc, *contractHex, stdout)
 	if err != nil {
 		return err
+	}
+	apps, err := readApps(string(text), client.Address())
+	if err != nil {
+		return fmt.Errorf("%s: %w", *list, err)
 	}
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		return fmt.Errorf("listening on %s: %w", *addr, err)
 	}
 	h := &node.Host{Follow: followEvery, Open: func(ctx context.Context, app node.App) (*node.Node, func(), error) {
-		return openHosted(ctx, client, app, *rent)
+		return openHosted(ctx, client, app, *rent, wasm.New)
 	}}
 	fmt.Fprintf(stdout, "serv: http://<app>.localhost:%d, %d apps of %s, account %s\n", ln.Addr().(*net.TCPAddr).Port, len(apps), *list, client.Address())
-	return serveList(ctx, h, ln, *list, string(text), apps)
+	return serveList(ctx, h, ln, *list, string(text), apps, client.Address())
 }
 
 // stopTime is how long requests have to end when the node stops, and then
@@ -274,8 +275,8 @@ func host(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 var stopTime = 5 * time.Second
 
 // serveList serves apps, what the file list says in text, on ln until ctx
-// ends, and the others it says later.
-func serveList(ctx context.Context, h *node.Host, ln net.Listener, list, text string, apps []node.App) error {
+// ends, and the others it says later. me is the account of the node.
+func serveList(ctx context.Context, h *node.Host, ln net.Listener, list, text string, apps []node.App, me chain.Address) error {
 	srv := webServer(h)
 	// Requests in work may still end well after ctx did: see below.
 	running, stopAll := context.WithCancel(context.WithoutCancel(ctx))
@@ -319,7 +320,7 @@ func serveList(ctx context.Context, h *node.Host, ln net.Listener, list, text st
 			continue
 		}
 		taken = last
-		if apps, err := readApps(last); err != nil {
+		if apps, err := readApps(last, me); err != nil {
 			slog.Error("the list of apps is wrong; what runs goes on", "file", list, "err", err)
 		} else {
 			h.Set(running, apps)
@@ -328,9 +329,10 @@ func serveList(ctx context.Context, h *node.Host, ln net.Listener, list, text st
 }
 
 // readApps reads the list of serv host: on each line the name of an app, and
-// after it the account it belongs to when that is not this one. An empty line
-// and one that begins with # say nothing.
-func readApps(text string) ([]node.App, error) {
+// after it the account it belongs to when that is not this one. The account
+// of the node, me, on a line says what no account says: they are one owner. An
+// empty line and one that begins with # say nothing.
+func readApps(text string, me chain.Address) ([]node.App, error) {
 	var apps []node.App
 	for i, line := range strings.Split(text, "\n") {
 		words := strings.Fields(line)
@@ -350,6 +352,9 @@ func readApps(text string) ([]node.App, error) {
 			if app.Owner, err = ownerFrom(words[1]); err != nil {
 				return nil, fmt.Errorf("line %d: owner: %w", i+1, err)
 			}
+			if app.Owner == me {
+				app.Owner = chain.Address{}
+			}
 		}
 		if j := slices.IndexFunc(apps, func(a node.App) bool { return a.Name == name }); j >= 0 {
 			if apps[j] != app {
@@ -364,8 +369,9 @@ func readApps(text string) ([]node.App, error) {
 
 // openHosted opens an app that is on the chain already, of the account its
 // line in the list names, or of this account when it names none. It has a
-// runtime of its own, so that stopping it frees what its code took.
-func openHosted(ctx context.Context, client *evm.Client, app node.App, rent string) (*node.Node, func(), error) {
+// runtime of its own, made by newRuntime, so that stopping it frees what its
+// code took.
+func openHosted(ctx context.Context, client *evm.Client, app node.App, rent string, newRuntime func(context.Context) (*wasm.Runtime, error)) (*node.Node, func(), error) {
 	owner, err := client.Owner(ctx, appID(app.Name))
 	if err != nil {
 		return nil, nil, err
@@ -377,8 +383,12 @@ func openHosted(ctx context.Context, client *evm.Client, app node.App, rent stri
 	if must == (chain.Address{}) {
 		must = client.Address()
 	}
+	// Before the runtime: an app that is refused is tried again and again.
+	if err := belongs(app.Name, owner, client.Address(), must); err != nil {
+		return nil, nil, err
+	}
 	client.Forget(appID(app.Name))
-	rt, err := wasm.New(context.Background())
+	rt, err := newRuntime(context.Background())
 	if err != nil {
 		return nil, nil, err
 	}

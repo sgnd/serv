@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -419,5 +420,121 @@ func TestAPrivateAppKeepsTheRulesOfAPublicOne(t *testing.T) {
 	private, alsoOK := sealed.AppHash()
 	if !ok || !alsoOK || public != private {
 		t.Errorf("the code of the app: %x (%v) and %x (%v)", public, ok, private, alsoOK)
+	}
+}
+
+// lines is a log that a test reads; nodes write to it from their own goroutines.
+type lines struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lines) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// logged makes the default log of the process a text that the test reads.
+func logged(t *testing.T) *lines {
+	t.Helper()
+	was, out := slog.Default(), &lines{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(out, nil)))
+	t.Cleanup(func() { slog.SetDefault(was) })
+	return out
+}
+
+// A node older than v0.21.0 knows nothing of sealing, and its account writes in
+// the open to a private app. Nothing in code can stop it, but a new node says
+// so, once for each account, and what it says changes nothing it computes.
+func TestAnOldWriterIsSaidOnce(t *testing.T) {
+	ctx := t.Context()
+	out := logged(t)
+	c, app := &chain.Mem{}, chain.AppID{7}
+	owner, old, other := chain.Address{1}, chain.Address{2}, chain.Address{3}
+	key := readingKey(t)
+	a := New(c, app, owner, nil)
+	a.Read(owner, key)
+	if _, err := a.SetReaders(ctx, []seal.Public{key.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	inTheOpen := func(who chain.Address) {
+		t.Helper()
+		if _, err := c.Append(ctx, app, who, state.EncodeKVSet("k", []byte("in the open"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, who := range []chain.Address{old, old, other, old} {
+		inTheOpen(who)
+	}
+	if _, err := a.Write(ctx, state.EncodeKVSet("sealed", []byte("v"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	said := func(who chain.Address) int { return strings.Count(out.String(), "account="+who.String()) }
+	if said(old) != 1 || said(other) != 1 || said(owner) != 0 {
+		t.Errorf("once for each account that writes in the open, and for none that seals: %s", out)
+	}
+	for _, want := range []string{"level=WARN", "older than v0.21.0", "off as a writer"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the line does not say %q: %s", want, out)
+		}
+	}
+	a.View(func(m *state.Machine) {
+		if v, ok := m.KV("k"); ok {
+			t.Errorf("what was written in the open is kept: %q", v)
+		}
+		if v, _ := m.KV("sealed"); string(v) != "v" {
+			t.Errorf("what was sealed is lost: %q", v)
+		}
+	})
+
+	// Again later: the same account is not said again, a new one is.
+	inTheOpen(old)
+	inTheOpen(chain.Address{4})
+	if err := a.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if said(old) != 1 || said(chain.Address{4}) != 1 {
+		t.Errorf("later: %s", out)
+	}
+}
+
+// What a log can make a node hold is limited: accounts that write in the open
+// are remembered up to a number, and the node says so once when that is reached.
+func TestOldWritersAreNotRememberedWithoutLimit(t *testing.T) {
+	ctx := t.Context()
+	out := logged(t)
+	c, app, owner := &chain.Mem{}, chain.AppID{7}, chain.Address{1}
+	key := readingKey(t)
+	a := New(c, app, owner, nil)
+	a.Read(owner, key)
+	if _, err := a.SetReaders(ctx, []seal.Public{key.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 * maxUnsealed {
+		if _, err := c.Append(ctx, app, chain.Address{byte(i), byte(i >> 8), 9}, state.EncodeKVSet("k", nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(a.unsealed); n != maxUnsealed {
+		t.Errorf("%d accounts are remembered, at most %d", n, maxUnsealed)
+	}
+	if n, want := strings.Count(out.String(), "level=WARN"), maxUnsealed+1; n != want {
+		t.Errorf("%d lines, want %d: one for each account that is remembered, and one that says the rest is not", n, want)
+	}
+	if !strings.Contains(out.String(), "no more accounts are said") {
+		t.Error("the node does not say that it stops")
 	}
 }

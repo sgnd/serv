@@ -95,7 +95,7 @@ When the owner named its reading key (see below), it replays the log and serves 
 
 ### Many apps in one node
 
-Put the apps that are on the chain in a file, one on a line, and one node serves them all, each at its own name. A line holds the name of the app, and after it the account the app belongs to when that is not the account of the node:
+Put the apps that are on the chain in a file, one on a line, and one node serves them all, each at its own name. A line holds the name of the app, and after it the account the app belongs to when that is not the account of the node (the address of the node's own account there says the same as none):
 
 ```sh
 printf 'shop\nblog 0x...\n' > apps.txt
@@ -103,7 +103,7 @@ serv host -rpc <url> -contract 0x... -apps apps.txt
 curl http://shop.localhost:7378/
 ```
 
-Add a line and that app starts; take one out and it stops; change the account on a line and the app starts anew. An app of another account than its line says is not served, and the node says what to write; the other apps go on. The others go on: an app that is asked much leaves turns for those that are asked little. While the chain does not answer, reading goes on and writing waits. `go test -v -run TestTwentyApps ./internal/cgi` measures what twenty apps take on your computer.
+Add a line and that app starts; take one out and it stops; change the account on a line and the app starts anew. An app of another account than its line says is not served, and the node says what to write; the other apps go on. An app that is asked much leaves turns for those that are asked little. While the chain does not answer, reading goes on and writing waits. `go test -v -run TestTwentyApps ./internal/cgi` measures what twenty apps take on your computer.
 
 ### Who can read an app
 
@@ -365,7 +365,7 @@ serv rent status -rpc <url> -rent 0x... -contract 0x... -app shop
 serv node -rpc <url> -contract 0x... -rent 0x... -app shop         # serves while the rent is paid
 ```
 
-In `serv.yaml` the rent contract is `rent:` under `chain:`. A node that asks rent answers `402 Payment Required` once the paid hours are over; `/_serv/status` still says until when the rent was paid. The rate can never be set below the floor the contract was created with. What was paid is not paid back. `-contract` is the log contract the app lives in: the same name in another log is another app. What is not there yet is in [the list of what works](docs/compatibility.md).
+`serv rent pay` first prints the account the app belongs to, so a wrong name shows before any money moves. It does not refuse: anyone may pay for any app. In `serv.yaml` the rent contract is `rent:` under `chain:`. A node that asks rent answers `402 Payment Required` once the paid hours are over; `/_serv/status` still says until when the rent was paid. The rate can never be set below the floor the contract was created with. What was paid is not paid back. `-contract` is the log contract the app lives in: the same name in another log is another app. What is not there yet is in [the list of what works](docs/compatibility.md).
 
 ## Redis and Postgres clients
 

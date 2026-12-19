@@ -280,7 +280,10 @@ Every writer of a private app runs serv v0.21.0 or later. An older node knows
 nothing of sealing: it writes what its visitors send in the open, to the
 chain for good, and the other nodes leave those entries out. Before an
 account runs an older version, its owner takes it off as a writer in the
-contract.
+contract. A node that is newer sees it: when an account sends an entry that is
+not sealed to a private app, the node logs one warning for that account, says
+that the account is to be taken off as a writer, and leaves the entry out as
+before. It remembers at most 64 accounts, and says once when it stops saying.
 
 Anybody can create an app of any name, name your reading key and let your
 account write to it. What you then write is sealed for the readers that

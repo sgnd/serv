@@ -450,7 +450,8 @@ func TestAnAppOfSomebodyElse(t *testing.T) {
 		{"named", them, them, true, ""},
 		{"taken", them, me, false, `"owner: 0x0200000000000000000000000000000000000000"`},
 		{"taken, the line of a host", them, me, false, `"api 0x0200000000000000000000000000000000000000"`},
-		{"must is nobody", them, nobody, false, "not to 0x0000"},
+		{"must is nobody", them, nobody, false, "names nobody"},
+		{"must is nobody, new", nobody, nobody, false, "names nobody"},
 		{"named, new", nobody, them, false, "does not exist yet"},
 		{"named, of another", me, them, false, "not to 0x02"},
 	} {

@@ -107,11 +107,17 @@ func rentCommand(ctx context.Context, args []string, stdout, stderr io.Writer) e
 			return errors.New("-max is a whole number of the smallest unit of the token")
 		}
 	}
-	if owner, err := evm.Dial(ctx, *rpc, "", log); err != nil {
+	// Anybody may pay for any app, so the owner is told, not checked: a wrong
+	// name shows here, before the money moves.
+	reader, err := evm.Dial(ctx, *rpc, "", log)
+	if err != nil {
 		return err
-	} else if who, err := owner.Owner(ctx, id); err != nil || who == (chain.Address{}) {
+	}
+	who, err := reader.Owner(ctx, id)
+	if err != nil || who == (chain.Address{}) {
 		return fmt.Errorf("there is no app %q in the log contract %s; nothing was paid", *app, log)
 	}
+	fmt.Fprintf(stdout, "serv: app %q belongs to %s (log contract %s); paying for it\n", *app, who, log)
 	cost, until, err := client.PayRent(ctx, rent, log, id, *hours, most)
 	if err != nil {
 		return err
