@@ -135,33 +135,33 @@ func readersFrom(list []string, read func(string) ([]byte, error)) ([]seal.Publi
 	return readers, nil
 }
 
-// belongs checks, before anything is written, that the app is the one a file
-// means: of the account the file names, or of this account when it names
-// none. Anybody can take a name first, name your reading key and let your
-// account write: what you write would then be sealed for their readers.
-// owner is nobody for an app that does not exist yet; must is nobody where
-// any owner will do (serv node).
+// belongs checks, before anything is written, that the app is the one meant:
+// of the account "owner" of a file or -owner of serv node names, or of this
+// account when they name none. Anybody can take a name first, name your
+// reading key and let your account write: what you write would then be
+// sealed for their readers. owner is nobody for an app that does not exist
+// yet; must is nobody where any owner will do (serv host).
 func belongs(app string, owner, me, must chain.Address) error {
 	var nobody chain.Address
 	switch {
 	case must == nobody, owner == must, owner == nobody && must == me:
 		return nil
 	case owner == nobody:
-		return fmt.Errorf("app %q does not exist yet, and the file says it belongs to %s: that account creates it first", app, must)
+		return fmt.Errorf("app %q does not exist yet, and \"owner\" says it belongs to %s: that account creates it first", app, must)
 	case must == me:
-		return fmt.Errorf("app %q belongs to %s, not to your account: what you write would be sealed for the readers that account names. Use another name; or, when you mean to write into that app, say so with \"owner: %s\"", app, owner, owner)
+		return fmt.Errorf("app %q belongs to %s, not to your account: what you write would be sealed for the readers that account names. Use another name; or, when you mean to write into that app or to follow it, say so with \"owner: %s\" (serv node: -owner %s)", app, owner, owner, owner)
 	}
-	return fmt.Errorf("app %q belongs to %s, not to %s as the file says", app, owner, must)
+	return fmt.Errorf("app %q belongs to %s, not to %s as \"owner\" says", app, owner, must)
 }
 
-// ownerFrom reads "owner" of a file: nobody when it is empty.
+// ownerFrom reads "owner" of a file or -owner: nobody when it is empty.
 func ownerFrom(text string) (chain.Address, error) {
 	if text == "" {
 		return chain.Address{}, nil
 	}
 	a, err := evm.ParseAddress(text)
 	if err == nil && a == (chain.Address{}) {
-		err = errors.New("owner: the address of nobody")
+		err = errors.New("the address of nobody")
 	}
 	return a, err
 }

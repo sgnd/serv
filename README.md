@@ -85,10 +85,10 @@ The private key of the account that pays for writes is read from `SERV_KEY`:
 SERV_KEY=<private key> go run ../../cmd/serv up
 ```
 
-The first run puts the log contract on the chain and prints its address; write it into `contract`. A second node on another computer, with its own account, needs only that address:
+The first run puts the log contract on the chain and prints its address; write it into `contract`. A second node on another computer, with its own account, needs that address and the account the app belongs to:
 
 ```sh
-SERV_KEY=<another key> go run ./cmd/serv node -rpc http://127.0.0.1:8545 -contract <address> -app guestbook -addr 127.0.0.1:7379
+SERV_KEY=<another key> go run ./cmd/serv node -rpc http://127.0.0.1:8545 -contract <address> -app guestbook -owner <account of the first node> -addr 127.0.0.1:7379
 ```
 
 When the owner named its reading key (see below), it replays the log and serves the same site and the same answers. It cannot write until the owner allows its account in the contract.
@@ -121,7 +121,7 @@ Take a reader out, run `serv up` again, and serv prints who is taken off: it rea
 
 An app that everybody may read and check says `public: true` (`serv node -public`). An app is private from its first entry on or never.
 
-`serv up` writes only into an app of your account. Anybody can create a name first, name your reading key and let your account write: what you write would be sealed for their readers. When you do mean to write into an app of another account, say so under the app (in a compose file under `x-serv`):
+`serv up` and `serv node` write only into an app of your account. Anybody can create a name first, name your reading key and let your account write: what you write would be sealed for their readers. When you do mean to write into an app of another account, or to run a node of it, say so under the app (in a compose file under `x-serv`), or with `serv node -owner 0x...`:
 
 ```yaml
 apps:

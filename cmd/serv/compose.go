@@ -76,7 +76,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 		}
 		want = privacy{public: p.Chain.Public, readers: readers}
 		if owner, err = ownerFrom(p.Chain.Owner); err != nil {
-			return fmt.Errorf("%s: x-serv: %w", file, err)
+			return fmt.Errorf("%s: x-serv: owner: %w", file, err)
 		}
 	}
 	if want.public {

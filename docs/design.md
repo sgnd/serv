@@ -284,10 +284,11 @@ contract.
 
 Anybody can create an app of any name, name your reading key and let your
 account write to it. What you then write is sealed for the readers that
-account names. So `serv up` writes only into an app of its own account, or
-of the account its file names under `owner:`, and stops otherwise before it
-writes anything. `serv node` runs any app, as it must for a node of
-somebody else, and says when the app belongs to another account.
+account names. So `serv up` and `serv node` write only into an app of their
+own account, or of the account that `owner:` in the file or `-owner` names,
+and stop otherwise before they write anything. A node of somebody else
+names that account with `-owner`, and says that the app is not of its own.
+`serv host` runs the apps its list names, of any account.
 
 ## From here to the goal
 
