@@ -39,12 +39,6 @@ const (
 	// has that file: those people give them in docker-compose.yml.
 	hosts = "127.0.0.1 localhost serv db database postgres postgresql pg redis cache queue\n"
 
-	// What one statement costs a request, in steps: the work of opening
-	// the database is in its size.
-	sqlSteps     = 200_000
-	sqlWorkSteps = 1500 // for every thousand of its work, see sqldb.MaxWork
-	sqlImageStep = 16   // bytes of the database for a step
-
 	maxInsideHead = 8 << 10
 	maxInsideBody = state.MaxValue - 64 // as the node takes from a client outside
 	// An answer and its head fit what a connection holds, with room for a
@@ -162,16 +156,10 @@ func (c *counted) spent() error {
 	return nil
 }
 
-// valueSteps is what a look at a stored value costs beside its bytes.
-const valueSteps = 300
-
-// sql is what a statement costs before it runs, and ran what its work does.
-func (c *counted) sql(image []byte) { c.cost += sqlSteps + uint64(len(image))/sqlImageStep }
-func (c *counted) ran()             { c.cost += c.SQLWork() * sqlWorkSteps }
-
-// rows counts an answer of the database: it is read, held and written again.
-func (c *counted) rows(answer []byte) {
-	c.cost += 4 * uint64(len(answer))
+// ran charges a statement that ran on a database of size bytes, with what it
+// took and the answer it gave. The answer is read, held and written again.
+func (c *counted) ran(size int, answer []byte) {
+	c.cost += state.SQLPrice(uint64(size), c.SQLWork(), uint64(len(answer)))
 	c.told += len(answer)
 }
 
@@ -182,15 +170,14 @@ func (c *counted) Redis(ctx context.Context, commands [][][]byte) ([]byte, uint6
 }
 
 func (c *counted) Write(ctx context.Context, entry []byte) (state.Result, error) {
-	c.cost += 4*valueSteps + uint64(len(entry))/4
+	c.cost += 4*state.ValueSteps + uint64(len(entry))/4
 	if len(entry) > 0 && entry[0] == state.OpSQL {
 		if err := c.spent(); err != nil {
 			return state.Result{}, err
 		}
-		c.sql(c.SQLImage())
+		image := c.SQLImage()
 		res, err := c.Database.Write(ctx, entry)
-		c.ran()
-		c.rows(res.Value)
+		c.ran(len(image), res.Value)
 		return res, err
 	}
 	return c.Database.Write(ctx, entry)
@@ -206,7 +193,7 @@ func (c *counted) SQLColumns(sql string) ([]string, bool, error) {
 
 func (c *counted) SQLImage() []byte {
 	image := c.Database.SQLImage()
-	c.cost += valueSteps + uint64(len(image))/64 // it may be compared
+	c.cost += state.ValueSteps + uint64(len(image))/64 // it may be compared
 	return image
 }
 
@@ -214,10 +201,8 @@ func (c *counted) SQLQueryOn(image []byte, sql string, args []byte) ([]byte, err
 	if err := c.spent(); err != nil {
 		return nil, err
 	}
-	c.sql(image)
 	answer, err := c.Database.SQLQueryOn(image, sql, args)
-	c.ran()
-	c.rows(answer)
+	c.ran(len(image), answer)
 	if len(answer) > maxInsideAnswer {
 		return nil, errors.New("the answer is larger than " + strconv.Itoa(maxInsideAnswer) + " bytes: ask for fewer rows")
 	}
@@ -228,19 +213,17 @@ func (c *counted) SQLColumnsOn(image []byte, sql string) ([]string, bool, error)
 	if err := c.spent(); err != nil {
 		return nil, false, err
 	}
-	c.sql(image)
-	defer c.ran()
-	return c.Database.SQLColumnsOn(image, sql)
+	columns, reads, err := c.Database.SQLColumnsOn(image, sql)
+	c.ran(len(image), nil)
+	return columns, reads, err
 }
 
 func (c *counted) SQLExecOn(image []byte, sql string, args []byte) ([]byte, []byte, error) {
 	if err := c.spent(); err != nil {
 		return nil, nil, err
 	}
-	c.sql(image)
 	newImage, answer, err := c.Database.SQLExecOn(image, sql, args)
-	c.ran()
-	c.rows(answer)
+	c.ran(len(image), answer)
 	return newImage, answer, err
 }
 
@@ -322,7 +305,7 @@ func (s *inside) http(sent []byte) (answer []byte, used int, cost uint64, last b
 	} else {
 		out, err = s.store.SQLQuery(req.SQL, req.Args)
 	}
-	cost = sqlSteps + uint64(s.store.SQLSize())/sqlImageStep + s.store.SQLWork()*sqlWorkSteps + 4*uint64(len(out))
+	cost = state.SQLPrice(uint64(s.store.SQLSize()), s.store.SQLWork(), uint64(len(out)))
 	switch {
 	case err != nil:
 		return reply(400, err.Error(), last), used, cost, last

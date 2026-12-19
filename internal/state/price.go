@@ -1,0 +1,28 @@
+package state
+
+// The prices of work, in steps. Every runtime that counts a request takes
+// them from here, so that the same work costs the same wherever it runs, and
+// every node charges alike.
+
+// MaxRequestSteps is the most steps one request may take: about ten seconds
+// of the RISC-V machine. Bytes that system calls move count as steps.
+const MaxRequestSteps = 500_000_000
+
+// ValueSteps is what a look at a stored value costs beside its bytes.
+const ValueSteps = 300
+
+const (
+	// What one statement of SQL costs a request: the work of opening the
+	// database is in its size.
+	sqlSteps       = 200_000
+	sqlImageStep   = 16   // bytes of the database for a step
+	sqlWorkSteps   = 1500 // for every thousand turns of the loops inside SQLite, the unit of SQLWork
+	sqlAnswerSteps = 4    // for every byte of the answer: it is read, held and written again
+)
+
+// SQLPrice is what one statement of SQL costs a request, in steps. size is
+// the bytes of the database it ran on, work what it took in thousands of
+// turns (see SQLStore) and answer the bytes it answered with.
+func SQLPrice(size, work, answer uint64) uint64 {
+	return sqlSteps + size/sqlImageStep + work*sqlWorkSteps + sqlAnswerSteps*answer
+}

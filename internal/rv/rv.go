@@ -248,11 +248,11 @@ func (m *Machine) page(addr uint64) *page {
 		if p != nil { // paid for by whoever made the copy of the machine
 			fresh.data = p.data
 			if m.lent[n] { // and this one by who writes to what processes share
-				m.Cycles += pageSteps
+				m.Cycles += PageSteps
 				m.unshare(n)
 			}
 		} else if m.Linux {
-			m.Cycles += pageSteps
+			m.Cycles += PageSteps
 		}
 		if pages == nil {
 			pages = make(map[uint64]*page)
@@ -757,7 +757,7 @@ func (m *Machine) Step() {
 		}
 		writes = false
 		if m.Linux {
-			m.Cycles += callSteps
+			m.Cycles += CallSteps
 			if !m.syscall() {
 				return
 			}
