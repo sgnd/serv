@@ -45,11 +45,13 @@ func TestTwentyAppsInOneNode(t *testing.T) {
 	ctx := t.Context()
 	id := func(name string) chain.AppID { return chain.AppID([]byte(fmt.Sprintf("%-32s", name))) }
 	var names []string
+	var list []node.App
 	roots := map[string]node.Status{}
 	var deployed, written time.Duration
 	for i := range apps {
 		name := fmt.Sprint("app", i)
 		names = append(names, name)
+		list = append(list, node.App{Name: name})
 		n := node.New(c, id(name), chain.Address{1}, &Runner{})
 		began := time.Now()
 		if _, err := n.Deploy(ctx, code); err != nil {
@@ -72,15 +74,15 @@ func TestTwentyAppsInOneNode(t *testing.T) {
 	before := heap()
 	var mu sync.Mutex
 	nodes := map[string]*node.Node{}
-	h := &node.Host{Follow: time.Second, Open: func(ctx context.Context, name string) (*node.Node, func(), error) {
-		n := node.New(c, id(name), chain.Address{2}, &Runner{})
+	h := &node.Host{Follow: time.Second, Open: func(ctx context.Context, app node.App) (*node.Node, func(), error) {
+		n := node.New(c, id(app.Name), chain.Address{2}, &Runner{})
 		mu.Lock()
-		nodes[name] = n
+		nodes[app.Name] = n
 		mu.Unlock()
 		return n, func() {}, n.Sync(ctx)
 	}}
 	began := time.Now()
-	h.Set(ctx, names)
+	h.Set(ctx, list)
 	for running := 0; running < apps; time.Sleep(10 * time.Millisecond) {
 		running = 0
 		for _, is := range h.Apps() {

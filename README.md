@@ -95,15 +95,15 @@ When the owner named its reading key (see below), it replays the log and serves 
 
 ### Many apps in one node
 
-Put the names of apps that are on the chain in a file, one on a line, and one node serves them all, each at its own name:
+Put the apps that are on the chain in a file, one on a line, and one node serves them all, each at its own name. A line holds the name of the app, and after it the account the app belongs to when that is not the account of the node:
 
 ```sh
-printf 'shop\nblog\n' > apps.txt
+printf 'shop\nblog 0x...\n' > apps.txt
 serv host -rpc <url> -contract 0x... -apps apps.txt
 curl http://shop.localhost:7378/
 ```
 
-Add a name and that app starts; take one out and it stops. The others go on: an app that is asked much leaves turns for those that are asked little. While the chain does not answer, reading goes on and writing waits. `go test -v -run TestTwentyApps ./internal/cgi` measures what twenty apps take on your computer.
+Add a line and that app starts; take one out and it stops; change the account on a line and the app starts anew. An app of another account than its line says is not served, and the node says what to write; the other apps go on. The others go on: an app that is asked much leaves turns for those that are asked little. While the chain does not answer, reading goes on and writing waits. `go test -v -run TestTwentyApps ./internal/cgi` measures what twenty apps take on your computer.
 
 ### Who can read an app
 
@@ -121,7 +121,7 @@ Take a reader out, run `serv up` again, and serv prints who is taken off: it rea
 
 An app that everybody may read and check says `public: true` (`serv node -public`). An app is private from its first entry on or never.
 
-`serv up` and `serv node` write only into an app of your account. Anybody can create a name first, name your reading key and let your account write: what you write would be sealed for their readers. When you do mean to write into an app of another account, or to run a node of it, say so under the app (in a compose file under `x-serv`), or with `serv node -owner 0x...`:
+`serv up`, `serv node` and `serv host` write only into an app of your account. Anybody can create a name first, name your reading key and let your account write: what you write would be sealed for their readers. When you do mean to write into an app of another account, or to run a node of it, say so under the app (in a compose file under `x-serv`), with `serv node -owner 0x...`, or on the line of the app in the list of `serv host` (`shop 0x...`):
 
 ```yaml
 apps:

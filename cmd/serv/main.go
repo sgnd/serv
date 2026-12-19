@@ -64,9 +64,12 @@ Usage:
         account.
 
   serv host   -rpc url -contract 0x... -apps file [-rent 0x...] [-addr host:port]
-        Run one node for many apps that are on the chain already: the names
-        in the file, one on a line. App shop is served at shop.localhost and
-        the port. Change the file, and apps start and stop; the others go on.
+        Run one node for many apps that are on the chain already: one app on
+        a line of the file, its name, and after it the account it belongs to
+        when that is not this one ("shop 0x..."). An app of another account
+        than the line says is not served; the others are. App shop is served
+        at shop.localhost and the port. Change the file, and apps start and
+        stop; the others go on.
 
   serv up     [-f serv.yaml | docker-compose.yml]
         Bring up everything one file describes: for each app, build it, start
@@ -234,7 +237,7 @@ func host(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	rpc := fs.String("rpc", "", "JSON-RPC address of an EVM node")
 	contractHex := fs.String("contract", "", "address of the log contract")
-	list := fs.String("apps", "", "file with the names of the apps, one on a line; it is read again when it changes")
+	list := fs.String("apps", "", "file with one app on a line: its name, and the account it belongs to when that is not this one; it is read again when it changes")
 	addr := fs.String("addr", "127.0.0.1:7378", "address to listen on; app shop is at shop.localhost and that port")
 	rent := fs.String("rent", "", "address of the rent contract; empty: the node asks no rent")
 	if err := fs.Parse(args); err != nil {
@@ -247,7 +250,7 @@ func host(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	apps, err := node.ReadApps(string(text))
+	apps, err := readApps(string(text))
 	if err != nil {
 		return fmt.Errorf("%s: %w", *list, err)
 	}
@@ -259,7 +262,7 @@ func host(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("listening on %s: %w", *addr, err)
 	}
-	h := &node.Host{Follow: followEvery, Open: func(ctx context.Context, app string) (*node.Node, func(), error) {
+	h := &node.Host{Follow: followEvery, Open: func(ctx context.Context, app node.App) (*node.Node, func(), error) {
 		return openHosted(ctx, client, app, *rent)
 	}}
 	fmt.Fprintf(stdout, "serv: http://<app>.localhost:%d, %d apps of %s, account %s\n", ln.Addr().(*net.TCPAddr).Port, len(apps), *list, client.Address())
@@ -272,7 +275,7 @@ var stopTime = 5 * time.Second
 
 // serveList serves apps, what the file list says in text, on ln until ctx
 // ends, and the others it says later.
-func serveList(ctx context.Context, h *node.Host, ln net.Listener, list, text string, apps []string) error {
+func serveList(ctx context.Context, h *node.Host, ln net.Listener, list, text string, apps []node.App) error {
 	srv := webServer(h)
 	// Requests in work may still end well after ctx did: see below.
 	running, stopAll := context.WithCancel(context.WithoutCancel(ctx))
@@ -316,7 +319,7 @@ func serveList(ctx context.Context, h *node.Host, ln net.Listener, list, text st
 			continue
 		}
 		taken = last
-		if apps, err := node.ReadApps(last); err != nil {
+		if apps, err := readApps(last); err != nil {
 			slog.Error("the list of apps is wrong; what runs goes on", "file", list, "err", err)
 		} else {
 			h.Set(running, apps)
@@ -324,25 +327,65 @@ func serveList(ctx context.Context, h *node.Host, ln net.Listener, list, text st
 	}
 }
 
-// openHosted opens an app that is on the chain already. It has a runtime of
-// its own, so that stopping it frees what its code took.
-func openHosted(ctx context.Context, client *evm.Client, app, rent string) (*node.Node, func(), error) {
-	owner, err := client.Owner(ctx, appID(app))
+// readApps reads the list of serv host: on each line the name of an app, and
+// after it the account it belongs to when that is not this one. An empty line
+// and one that begins with # say nothing.
+func readApps(text string) ([]node.App, error) {
+	var apps []node.App
+	for i, line := range strings.Split(text, "\n") {
+		words := strings.Fields(line)
+		if len(words) == 0 || words[0][0] == '#' {
+			continue
+		}
+		name := words[0]
+		if len(name) > 63 || name[0] == '-' || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+			return nil, fmt.Errorf("line %d: %q cannot be part of an address: lower-case letters, digits and hyphens can", i+1, name)
+		}
+		if len(words) > 2 {
+			return nil, fmt.Errorf("line %d: a line holds the name of an app, and after it the account it belongs to when that is not this one, not %q", i+1, strings.TrimSpace(line))
+		}
+		app := node.App{Name: name}
+		if len(words) == 2 {
+			var err error
+			if app.Owner, err = ownerFrom(words[1]); err != nil {
+				return nil, fmt.Errorf("line %d: owner: %w", i+1, err)
+			}
+		}
+		if j := slices.IndexFunc(apps, func(a node.App) bool { return a.Name == name }); j >= 0 {
+			if apps[j] != app {
+				return nil, fmt.Errorf("line %d: app %q is in the list already, with another owner", i+1, name)
+			}
+			continue
+		}
+		apps = append(apps, app)
+	}
+	return apps, nil
+}
+
+// openHosted opens an app that is on the chain already, of the account its
+// line in the list names, or of this account when it names none. It has a
+// runtime of its own, so that stopping it frees what its code took.
+func openHosted(ctx context.Context, client *evm.Client, app node.App, rent string) (*node.Node, func(), error) {
+	owner, err := client.Owner(ctx, appID(app.Name))
 	if err != nil {
 		return nil, nil, err
 	}
 	if owner == (chain.Address{}) {
 		return nil, nil, errors.New("nobody created this app on the chain yet")
 	}
-	client.Forget(appID(app))
+	must := app.Owner
+	if must == (chain.Address{}) {
+		must = client.Address()
+	}
+	client.Forget(appID(app.Name))
 	rt, err := wasm.New(context.Background())
 	if err != nil {
 		return nil, nil, err
 	}
 	free := func() { _ = rt.Close(context.Background()) } // nothing to do about it
-	n, _, err := openApp(ctx, client, app, runner(rt), nil, chain.Address{}, io.Discard)
+	n, _, err := openApp(ctx, client, app.Name, runner(rt), nil, must, io.Discard)
 	if err == nil && rent != "" {
-		err = askRent(ctx, n, client, rent, app, io.Discard)
+		err = askRent(ctx, n, client, rent, app.Name, io.Discard)
 	}
 	if err != nil {
 		free()
@@ -387,7 +430,7 @@ func runner(rt *wasm.Runtime) state.Runner {
 // openApp returns a node for app on the client's chain, in sync with it. An
 // app nobody created yet is created with the client's account as its owner.
 // want says who may read an app of this account; nil takes it as it is.
-// must is the account the app has to belong to; nobody: any account.
+// must is the account the app has to belong to.
 func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runner, want *privacy, must chain.Address, stdout io.Writer) (*node.Node, string, error) {
 	id := appID(app)
 	owner, err := client.Owner(ctx, id)
