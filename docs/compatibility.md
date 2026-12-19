@@ -14,7 +14,9 @@ of v0.19, v0.20.0 and v0.20.1 on one log do not agree, and an app that failed
 for too many steps may run now. The log of a private app is opened by nodes of
 v0.21.0 only: older ones do not know sealed entries, and one that may write
 writes in the open, for good. Every writer of a private app runs v0.21.0 or
-later, or is taken off as a writer before it runs an older version.
+later, or is taken off as a writer before it runs an older version. A node
+logs a warning, once for each account, when one writes to a private app in
+the open.
 
 ## Apps
 

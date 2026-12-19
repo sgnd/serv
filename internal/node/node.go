@@ -6,8 +6,10 @@ package node
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -48,6 +50,10 @@ type Node struct {
 	// takes to answer them, and never while the chain is asked.
 	applying sync.Mutex
 	machine  state.Machine
+	// The accounts that were said to write to a private app in the open, at
+	// most maxUnsealed. Only apply uses them, with applying held.
+	unsealed     map[chain.Address]bool
+	unsealedFull bool // the limit was reached, and said
 
 	mu        sync.Mutex // held for moments only
 	rent      Rent       // nil: this node asks no rent
@@ -373,6 +379,9 @@ func (n *Node) apply(entries []chain.Entry) error {
 			opened.Data = data
 			res, err = n.machine.Apply(opened) // a bad entry is a no-op on every node
 		case errors.Is(err, seal.ErrBad): // so is one that nobody who may write sealed
+			if errors.Is(err, seal.ErrUnsealed) {
+				n.saidUnsealed(e)
+			}
 			err = fmt.Errorf("%w: %w", state.ErrBadEntry, err)
 		case err != nil: // this node cannot go on; the others do
 			n.shut.Store(errors.Is(err, seal.ErrNoKey))
@@ -397,6 +406,30 @@ func (n *Node) apply(entries []chain.Entry) error {
 		n.shut.Store(false)
 	}
 	return nil
+}
+
+// maxUnsealed is how many accounts a node remembers that it said something
+// about: what a log can make a node hold is limited.
+const maxUnsealed = 64
+
+// saidUnsealed says, once for each account, that its entry e is not sealed in
+// a private app. Such an entry does nothing on any node, so this changes
+// nothing a node computes: it only tells the owner what to do. n.applying is
+// held. After maxUnsealed accounts it says once that it says no more.
+func (n *Node) saidUnsealed(e chain.Entry) {
+	switch {
+	case n.unsealed[e.Sender] || n.unsealedFull:
+		return
+	case len(n.unsealed) == maxUnsealed:
+		n.unsealedFull = true
+		slog.Warn("more accounts write to a private app in the open than this node says; no more accounts are said", "limit", maxUnsealed)
+		return
+	case n.unsealed == nil:
+		n.unsealed = map[chain.Address]bool{}
+	}
+	n.unsealed[e.Sender] = true
+	slog.Warn("a writer sends entries that are not sealed to a private app: its account runs a serv older than v0.21.0 and writes in the open; the node leaves them out; the owner of the app takes that account off as a writer (setWriter in the log contract)",
+		"account", e.Sender.String(), "app", hex.EncodeToString(n.app[:]), "entry", e.Seq)
 }
 
 // told keeps what an entry gave back for the writers it may be of. n.mu is held.
