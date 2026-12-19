@@ -102,8 +102,9 @@ Usage:
         chain (a stablecoin); the people who use the app pay nothing.
         deploy: put a new rent contract on the chain; this account sets the
         rate, never below the floor. pay: buy hours (a month is 30 days) for
-        the app of that name in that log contract; anyone may pay, and what
-        was paid is not paid back.
+        the app of that name in that log contract; it prints the account the
+        app belongs to first, so that a wrong name is seen before the money
+        moves. Anyone may pay, and what was paid is not paid back.
         Amounts are in the smallest unit of the token. A node started with
         -rent serves an app only while its rent is paid.
 

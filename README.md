@@ -365,7 +365,7 @@ serv rent status -rpc <url> -rent 0x... -contract 0x... -app shop
 serv node -rpc <url> -contract 0x... -rent 0x... -app shop         # serves while the rent is paid
 ```
 
-In `serv.yaml` the rent contract is `rent:` under `chain:`. A node that asks rent answers `402 Payment Required` once the paid hours are over; `/_serv/status` still says until when the rent was paid. The rate can never be set below the floor the contract was created with. What was paid is not paid back. `-contract` is the log contract the app lives in: the same name in another log is another app. What is not there yet is in [the list of what works](docs/compatibility.md).
+`serv rent pay` first prints the account the app belongs to, so a wrong name shows before any money moves. It does not refuse: anyone may pay for any app. In `serv.yaml` the rent contract is `rent:` under `chain:`. A node that asks rent answers `402 Payment Required` once the paid hours are over; `/_serv/status` still says until when the rent was paid. The rate can never be set below the floor the contract was created with. What was paid is not paid back. `-contract` is the log contract the app lives in: the same name in another log is another app. What is not there yet is in [the list of what works](docs/compatibility.md).
 
 ## Redis and Postgres clients
 
