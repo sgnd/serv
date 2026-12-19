@@ -95,7 +95,7 @@ When the owner named its reading key (see below), it replays the log and serves 
 
 ### Many apps in one node
 
-Put the apps that are on the chain in a file, one on a line, and one node serves them all, each at its own name. A line holds the name of the app, and after it the account the app belongs to when that is not the account of the node:
+Put the apps that are on the chain in a file, one on a line, and one node serves them all, each at its own name. A line holds the name of the app, and after it the account the app belongs to when that is not the account of the node (the address of the node's own account there says the same as none):
 
 ```sh
 printf 'shop\nblog 0x...\n' > apps.txt
@@ -103,7 +103,7 @@ serv host -rpc <url> -contract 0x... -apps apps.txt
 curl http://shop.localhost:7378/
 ```
 
-Add a line and that app starts; take one out and it stops; change the account on a line and the app starts anew. An app of another account than its line says is not served, and the node says what to write; the other apps go on. The others go on: an app that is asked much leaves turns for those that are asked little. While the chain does not answer, reading goes on and writing waits. `go test -v -run TestTwentyApps ./internal/cgi` measures what twenty apps take on your computer.
+Add a line and that app starts; take one out and it stops; change the account on a line and the app starts anew. An app of another account than its line says is not served, and the node says what to write; the other apps go on. An app that is asked much leaves turns for those that are asked little. While the chain does not answer, reading goes on and writing waits. `go test -v -run TestTwentyApps ./internal/cgi` measures what twenty apps take on your computer.
 
 ### Who can read an app
 

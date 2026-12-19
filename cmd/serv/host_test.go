@@ -40,7 +40,7 @@ func TestServeListFollowsTheListAndStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- serveList(ctx, h, ln, list, "a\n", []node.App{{Name: "a"}}) }()
+	go func() { done <- serveList(ctx, h, ln, list, "a\n", []node.App{{Name: "a"}}, chain.Address{1}) }()
 	status := func(app string) int {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ln.Addr().String()+"/_serv/status", nil)
 		if err != nil {
@@ -92,9 +92,21 @@ func TestServeListFollowsTheListAndStops(t *testing.T) {
 
 func TestReadApps(t *testing.T) {
 	const them = "0x0200000000000000000000000000000000000000"
-	got, err := readApps("# shops\nshop\r\n\n  blog-2 " + them + "\nshop\nblog-2\t" + them + "\n")
+	me := chain.Address{1}
+	got, err := readApps("# shops\nshop\r\n\n  blog-2 "+them+"\nshop\nblog-2\t"+them+"\n", me)
 	if want := []node.App{{Name: "shop"}, {Name: "blog-2", Owner: chain.Address{2}}}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("%v, %v", got, err)
+	}
+	// The address of the host itself on a line says the same as no address.
+	for _, c := range []struct{ name, text string }{
+		{"alone", "shop " + me.String() + "\n"},
+		{"after the name", "shop\nshop " + me.String() + "\n"},
+		{"before the name", "shop " + me.String() + "\nshop\n"},
+		{"twice", "shop " + me.String() + "\nshop " + me.String() + "\n"},
+	} {
+		if got, err := readApps(c.text, me); err != nil || !slices.Equal(got, []node.App{{Name: "shop"}}) {
+			t.Errorf("%s: %v, %v", c.name, got, err)
+		}
 	}
 	for _, c := range []struct{ line, says string }{
 		{"Shop", "lower-case letters"},
@@ -108,7 +120,7 @@ func TestReadApps(t *testing.T) {
 		{"a " + them + " b", "after it the account"},
 		{"ok " + them, "another owner"},
 	} {
-		if _, err := readApps("ok\n" + c.line); err == nil || !strings.Contains(err.Error(), "line 2: ") || !strings.Contains(err.Error(), c.says) {
+		if _, err := readApps("ok\n"+c.line, me); err == nil || !strings.Contains(err.Error(), "line 2: ") || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%q: %v", c.line, err)
 		}
 	}

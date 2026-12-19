@@ -140,10 +140,13 @@ func readersFrom(list []string, read func(string) ([]byte, error)) ([]seal.Publi
 // list of serv host names, or of this account when they name none. Anybody
 // can take a name first, name your reading key and let your account write:
 // what you write would then be sealed for their readers. owner is nobody for
-// an app that does not exist yet.
+// an app that does not exist yet. A call that names nobody as the account it
+// must belong to is refused.
 func belongs(app string, owner, me, must chain.Address) error {
 	var nobody chain.Address
 	switch {
+	case must == nobody:
+		return fmt.Errorf("app %q: the call names nobody as the account it belongs to", app)
 	case owner == must, owner == nobody && must == me:
 		return nil
 	case owner == nobody:

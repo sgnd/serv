@@ -67,7 +67,27 @@ type call struct {
 
 type callKey struct{}
 
-func New(ctx context.Context) (*Runtime, error) {
+// firstRuntime lets the first runtime of the process be made alone. wazero
+// keeps its version in a variable that its first runtime sets and every runtime
+// reads, without a lock. Each writer stores the same text and serv has no file
+// cache that the text is used for, so no result can change; the race detector
+// reports it when two apps of a host start together.
+var firstRuntime sync.Once
+
+// New makes a runtime. It is safe to call at the same time from many goroutines.
+func New(ctx context.Context) (r *Runtime, err error) {
+	first := false
+	firstRuntime.Do(func() {
+		first = true
+		r, err = newRuntime(ctx)
+	})
+	if !first {
+		r, err = newRuntime(ctx)
+	}
+	return r, err
+}
+
+func newRuntime(ctx context.Context) (*Runtime, error) {
 	config := wazero.NewRuntimeConfig().WithMemoryLimitPages(memoryPages)
 	entries, err := newEngine(ctx, config)
 	if err != nil {

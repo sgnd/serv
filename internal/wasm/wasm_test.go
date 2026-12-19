@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sgnd/serv/internal/chain"
@@ -195,4 +196,37 @@ func TestAnAppUsesTheSQLService(t *testing.T) {
 	if got := query(t, late, "GET /notes"); got != want || late.Status().Root != n.Status().Root {
 		t.Errorf("the node that replayed the log: %s, same root: %v", got, late.Status().Root == n.Status().Root)
 	}
+}
+
+// Two apps of a host that start together make two runtimes at once, and the
+// race detector reports nothing. What it once reported is a variable of the
+// library under the runtime, which its first runtime in a process sets: so the
+// test needs a process that has made none, and runs itself again in one.
+func TestTwoRuntimesAtOnce(t *testing.T) {
+	const child = "SERV_TEST_TWO_RUNTIMES"
+	if os.Getenv(child) == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTwoRuntimesAtOnce$", "-test.count=1")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("two runtimes at once: %v\n%s", err, out)
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 2 {
+		wg.Go(func() {
+			<-start
+			rt, err := wasm.New(context.Background())
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if err := rt.Close(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
 }
