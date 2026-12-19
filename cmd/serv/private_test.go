@@ -434,9 +434,9 @@ func TestANodeNamesTheOwner(t *testing.T) {
 	})
 }
 
-// serv up and serv node write only into an app of their account, or of the
-// one the file or -owner names: anybody can take a name first and name your
-// reading key.
+// serv up, serv node and serv host write only into an app of their account,
+// or of the one the file, -owner or the line in the list names: anybody can
+// take a name first and name your reading key.
 func TestAnAppOfSomebodyElse(t *testing.T) {
 	me, them, nobody := chain.Address{1}, chain.Address{2}, chain.Address{}
 	for _, c := range []struct {
@@ -447,10 +447,10 @@ func TestAnAppOfSomebodyElse(t *testing.T) {
 	}{
 		{"mine", me, me, true, ""},
 		{"new", nobody, me, true, ""},
-		{"serv host", them, nobody, true, ""},
-		{"any owner, new", nobody, nobody, true, ""},
 		{"named", them, them, true, ""},
 		{"taken", them, me, false, `"owner: 0x0200000000000000000000000000000000000000"`},
+		{"taken, the line of a host", them, me, false, `"api 0x0200000000000000000000000000000000000000"`},
+		{"must is nobody", them, nobody, false, "not to 0x0000"},
 		{"named, new", nobody, them, false, "does not exist yet"},
 		{"named, of another", me, them, false, "not to 0x02"},
 	} {

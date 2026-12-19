@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sgnd/serv/internal/chain"
 )
 
 // Host serves many apps in one node. It is told which, again and again, and
@@ -20,7 +22,7 @@ type Host struct {
 	// Open gives a copy of the app that has applied its log, and what frees
 	// the copy when it is stopped. An app that cannot be opened is tried
 	// again later; the others do not wait for it.
-	Open func(ctx context.Context, app string) (n *Node, free func(), err error)
+	Open func(ctx context.Context, app App) (n *Node, free func(), err error)
 	// Follow is how often a copy asks the chain for what is new.
 	Follow time.Duration
 	// Retry is the first wait before an app that failed is opened again; it
@@ -35,8 +37,16 @@ type Host struct {
 	opening chan struct{}      // the logs it replays at the same time
 }
 
+// App is one app a Host serves: its name, and the account it belongs to as
+// who runs the Host says; nobody when they say none. Open checks the owner.
+type App struct {
+	Name  string
+	Owner chain.Address
+}
+
 // hosted is a copy of one app in a Host.
 type hosted struct {
+	app  App
 	ctx  context.Context // ends when the copy is told to stop
 	stop context.CancelFunc
 	done chan struct{} // closed when the copy is gone
@@ -46,11 +56,12 @@ type hosted struct {
 	h  http.Handler
 }
 
-// Set makes apps the ones that run. It waits neither for those that start nor
-// for those that stop; Wait does that. An app that is asked for again while
-// its old copy is still there starts when that is gone. What runs ends with
-// ctx too, requests included.
-func (h *Host) Set(ctx context.Context, apps []string) {
+// Set makes apps the ones that run; no two have the same name. It waits
+// neither for those that start nor for those that stop; Wait does that. An
+// app that is asked for again, or with another owner, while its old copy is
+// still there starts when that is gone. What runs ends with ctx too, requests
+// included.
+func (h *Host) Set(ctx context.Context, apps []App) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.copies == nil {
@@ -60,27 +71,27 @@ func (h *Host) Set(ctx context.Context, apps []string) {
 		h.opening = make(chan struct{}, max(1, runtime.NumCPU()/2))
 	}
 	for name, c := range h.copies {
-		if !slices.Contains(apps, name) {
+		if !slices.Contains(apps, c.app) {
 			c.stop()
 			h.leaving[name] = c
 			delete(h.copies, name)
 		}
 	}
-	for _, name := range apps {
-		if h.copies[name] != nil {
+	for _, app := range apps {
+		if h.copies[app.Name] != nil {
 			continue
 		}
 		ctx, stop := context.WithCancel(ctx)
-		c := &hosted{ctx: ctx, stop: stop, done: make(chan struct{})}
-		h.copies[name] = c
-		before := h.leaving[name]
+		c := &hosted{app: app, ctx: ctx, stop: stop, done: make(chan struct{})}
+		h.copies[app.Name] = c
+		before := h.leaving[app.Name]
 		go func() {
-			defer h.left(name, c)
+			defer h.left(app.Name, c)
 			defer stop()
 			if before != nil {
 				<-before.done
 			}
-			h.run(ctx, name, c)
+			h.run(ctx, app, c)
 		}()
 	}
 }
@@ -125,8 +136,8 @@ func (h *Host) Apps() map[string]bool {
 }
 
 // run keeps a copy of the app until ctx ends.
-func (h *Host) run(ctx context.Context, name string, c *hosted) {
-	n, free := h.open(ctx, name)
+func (h *Host) run(ctx context.Context, app App, c *hosted) {
+	n, free := h.open(ctx, app)
 	if n == nil {
 		return // ctx ended
 	}
@@ -148,14 +159,14 @@ func (h *Host) run(ctx context.Context, name string, c *hosted) {
 			return
 		case <-tick.C:
 			if err := n.Sync(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("following the chain failed", "app", name, "err", err)
+				slog.Error("following the chain failed", "app", app.Name, "err", err)
 			}
 		}
 	}
 }
 
 // open opens the app, however often that takes; n is nil when ctx ended.
-func (h *Host) open(ctx context.Context, name string) (n *Node, free func()) {
+func (h *Host) open(ctx context.Context, app App) (n *Node, free func()) {
 	wait := h.Retry
 	if wait == 0 {
 		wait = time.Second
@@ -167,16 +178,16 @@ func (h *Host) open(ctx context.Context, name string) (n *Node, free func()) {
 			return nil, nil
 		}
 		began := time.Now()
-		n, free, err := h.Open(ctx, name)
+		n, free, err := h.Open(ctx, app)
 		<-h.opening
 		if err == nil {
-			slog.Info("app started", "app", name, "entries", n.now.Load().next, "took", time.Since(began).Round(time.Millisecond))
+			slog.Info("app started", "app", app.Name, "entries", n.now.Load().next, "took", time.Since(began).Round(time.Millisecond))
 			return n, free
 		}
 		if ctx.Err() != nil {
 			return nil, nil
 		}
-		slog.Error("starting an app failed", "app", name, "again in", wait, "err", err)
+		slog.Error("starting an app failed", "app", app.Name, "again in", wait, "err", err)
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
@@ -213,23 +224,4 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	defer context.AfterFunc(c.ctx, cancel)()
 	c.h.ServeHTTP(w, r.WithContext(ctx))
-}
-
-// ReadApps reads a list of apps: one name on a line; an empty line and one
-// that begins with # say nothing.
-func ReadApps(text string) ([]string, error) {
-	var apps []string
-	for i, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || line[0] == '#' {
-			continue
-		}
-		if len(line) > 63 || line[0] == '-' || strings.Trim(line, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
-			return nil, fmt.Errorf("line %d: %q cannot be part of an address: lower-case letters, digits and hyphens can", i+1, line)
-		}
-		if !slices.Contains(apps, line) {
-			apps = append(apps, line)
-		}
-	}
-	return apps, nil
 }

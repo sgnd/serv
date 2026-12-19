@@ -53,7 +53,8 @@ func TestHostRunsWhatItIsTold(t *testing.T) {
 	var mu sync.Mutex
 	open := map[string]int{}
 	var refused atomic.Int32
-	h := &Host{Follow: time.Millisecond, Retry: time.Millisecond, Open: func(ctx context.Context, name string) (*Node, func(), error) {
+	h := &Host{Follow: time.Millisecond, Retry: time.Millisecond, Open: func(ctx context.Context, app App) (*Node, func(), error) {
+		name := app.Name
 		if name == "broken" || name == "late" && refused.Add(1) < 4 {
 			return nil, nil, errors.New("not yet")
 		}
@@ -68,7 +69,7 @@ func TestHostRunsWhatItIsTold(t *testing.T) {
 	}}
 	count := func(name string) int { mu.Lock(); defer mu.Unlock(); return open[name] }
 
-	h.Set(ctx, []string{"a", "b", "broken", "late"})
+	h.Set(ctx, apps("a", "b", "broken", "late"))
 	until(t, "a, b and late serve", func() bool { s := h.Apps(); return s["a"] && s["b"] && s["late"] })
 	for host, want := range map[string]string{"a.localhost:7378": "a", "B.example.com": "b", "a": "a"} {
 		if code, body := askHost(h, host, "/who"); code != 200 || body != want {
@@ -90,7 +91,7 @@ func TestHostRunsWhatItIsTold(t *testing.T) {
 	}
 	until(t, "b follows its log", func() bool { _, body := askHost(h, "b.x", "/who"); return body == "b2" })
 
-	h.Set(ctx, []string{"b", "c"})
+	h.Set(ctx, apps("b", "c"))
 	gone(t, h)
 	if count("a") != 0 || count("late") != 0 {
 		t.Error("a copy that was stopped is not freed")
@@ -117,10 +118,10 @@ func TestHostLetsRequestsFinish(t *testing.T) {
 		t.Fatal(err)
 	}
 	var freed atomic.Bool
-	h := &Host{Follow: time.Hour, Open: func(context.Context, string) (*Node, func(), error) {
+	h := &Host{Follow: time.Hour, Open: func(context.Context, App) (*Node, func(), error) {
 		return n, func() { freed.Store(true) }, nil
 	}}
-	h.Set(t.Context(), []string{"a"})
+	h.Set(t.Context(), apps("a"))
 	until(t, "a serves", func() bool { return h.Apps()["a"] })
 	answer, stopped := make(chan string), make(chan struct{})
 	go func() { _, body := askHost(h, "a", "/"); answer <- body }()
@@ -130,7 +131,7 @@ func TestHostLetsRequestsFinish(t *testing.T) {
 	if code, _ := askHost(h, "a", "/"); code != http.StatusNotFound {
 		t.Errorf("an app that stops: %d", code)
 	}
-	h.Set(t.Context(), []string{"a"}) // it comes back only when the old copy is gone
+	h.Set(t.Context(), apps("a")) // it comes back only when the old copy is gone
 	soon, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	if err := h.Wait(soon); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "app a") {
@@ -161,16 +162,29 @@ func (a asked) Run([32]byte, []byte, state.Request, state.Store) ([]byte, error)
 	return []byte("200 text/plain\ndone"), nil
 }
 
-func TestReadApps(t *testing.T) {
-	got, err := ReadApps("# shops\nshop\r\n\n  blog-2\nshop\n")
-	if err != nil || !slices.Equal(got, []string{"shop", "blog-2"}) {
-		t.Errorf("%q, %v", got, err)
+// An app that is asked for with another owner is opened again for that
+// owner, once the copy for the one before is gone.
+func TestHostOpensAnAppAgainForAnotherOwner(t *testing.T) {
+	var mu sync.Mutex
+	var opened []chain.Address
+	h := &Host{Follow: time.Hour, Open: func(_ context.Context, app App) (*Node, func(), error) {
+		mu.Lock()
+		defer mu.Unlock()
+		opened = append(opened, app.Owner)
+		return New(&chain.Mem{}, chain.AppID{1}, chain.Address{1}, nil), func() {}, nil
+	}}
+	owners := func() []chain.Address { mu.Lock(); defer mu.Unlock(); return slices.Clone(opened) }
+	h.Set(t.Context(), []App{{Name: "a"}})
+	until(t, "a serves", func() bool { return h.Apps()["a"] })
+	h.Set(t.Context(), []App{{Name: "a"}})
+	h.Set(t.Context(), []App{{Name: "a", Owner: chain.Address{2}}})
+	until(t, "a is opened for its new owner", func() bool { return len(owners()) == 2 && h.Apps()["a"] })
+	gone(t, h)
+	if got := owners(); !slices.Equal(got, []chain.Address{{}, {2}}) {
+		t.Errorf("opened for %v", got)
 	}
-	for _, bad := range []string{"Shop", "a.b", "-a", "a b", "a/b", strings.Repeat("a", 64)} {
-		if _, err := ReadApps("ok\n" + bad); err == nil || !strings.Contains(err.Error(), "line 2") {
-			t.Errorf("%q: %v", bad, err)
-		}
-	}
+	h.Set(t.Context(), nil)
+	gone(t, h)
 }
 
 // gone waits for the copies that were stopped.
@@ -184,16 +198,25 @@ func gone(t *testing.T, h *Host) {
 }
 
 func hostOf(open func(name string) *Node) *Host {
-	return &Host{Follow: time.Hour, Open: func(_ context.Context, name string) (*Node, func(), error) {
-		return open(name), func() {}, nil
+	return &Host{Follow: time.Hour, Open: func(_ context.Context, app App) (*Node, func(), error) {
+		return open(app.Name), func() {}, nil
 	}}
+}
+
+// apps are the apps of these names, of the account of the node.
+func apps(names ...string) []App {
+	list := make([]App, len(names))
+	for i, name := range names {
+		list[i] = App{Name: name}
+	}
+	return list
 }
 
 // A write that waits for the chain ends when its app is stopped.
 func TestHostStopsWhileTheChainDoesNotAnswer(t *testing.T) {
 	c := &silent{Chain: &chain.Mem{}}
 	h := hostOf(func(string) *Node { return New(c, chain.AppID{1}, chain.Address{1}, nil) })
-	h.Set(t.Context(), []string{"a"})
+	h.Set(t.Context(), apps("a"))
 	until(t, "a serves", func() bool { return h.Apps()["a"] })
 	gate := make(chan struct{})
 	defer close(gate)
@@ -233,7 +256,7 @@ func TestAppsLeaveTurnsToOthers(t *testing.T) {
 		}
 		return n
 	})
-	h.Set(t.Context(), []string{"good", "bad0", "bad1", "bad2"})
+	h.Set(t.Context(), apps("good", "bad0", "bad1", "bad2"))
 	until(t, "all serve", func() bool {
 		s := h.Apps()
 		return s["good"] && s["bad0"] && s["bad1"] && s["bad2"]

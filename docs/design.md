@@ -288,7 +288,12 @@ account names. So `serv up` and `serv node` write only into an app of their
 own account, or of the account that `owner:` in the file or `-owner` names,
 and stop otherwise before they write anything. A node of somebody else
 names that account with `-owner`, and says that the app is not of its own.
-`serv host` runs the apps its list names, of any account.
+`serv host` makes the same check for each line of its list, which names the
+app and, when it is not of the host's account, the account it belongs to
+(`shop 0x...`). An app that fails the check is not served, and is tried
+again as any app that does not start; the other apps of the list go on,
+since one wrong line must not stop the apps of other people. A line that
+names another owner than before starts the app anew.
 
 ## From here to the goal
 
