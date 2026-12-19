@@ -10,7 +10,7 @@ What runs on serv today, and what does not yet: [docs/compatibility.md](docs/com
 
 ## Try it
 
-Needs Go 1.27 or newer.
+Needs Go 1.27.5 or newer.
 
 ### One file, one command
 
