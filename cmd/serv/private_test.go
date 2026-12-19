@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -123,7 +125,7 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	second := func() (*node.Node, error) {
 		t.Setenv("SERV_READ_KEY", secret)
 		defer t.Setenv("SERV_READ_KEY", "")
-		n, _, err := openApp(ctx, theirs, "shop", nil, &privacy{}, chain.Address{}, &out) // as serv node does
+		n, _, err := openApp(ctx, theirs, "shop", nil, &privacy{}, mine.Address(), &out) // as serv node -owner does
 		return n, err
 	}
 	if _, err := second(); !errors.Is(err, seal.ErrNoKey) || !strings.Contains(err.Error(), "serv key") {
@@ -180,21 +182,21 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	}
 
 	// Somebody else took the name, and lets this account write to it.
-	theirOpen := func(app string, want *privacy) error {
+	theirOpen := func(app string, owner chain.Address, want *privacy) error { // as serv node -owner does
 		t.Setenv("SERV_READ_KEY", secret)
 		defer t.Setenv("SERV_READ_KEY", "")
-		_, _, err := openApp(ctx, theirs, app, nil, want, chain.Address{}, &out)
+		_, _, err := openApp(ctx, theirs, app, nil, want, owner, &out)
 		return err
 	}
 	if err := mine.CreateApp(ctx, appID("taken")); err != nil {
 		t.Fatal(err)
 	}
 	for _, app := range []string{"taken", "blog"} {
-		if err := theirOpen(app, &privacy{}); err == nil {
+		if err := theirOpen(app, mine.Address(), &privacy{}); err == nil {
 			t.Errorf("%s: what is meant to be private goes into an open app of somebody else", app)
 		}
 	}
-	if err := theirOpen("blog", &privacy{public: true}); err != nil {
+	if err := theirOpen("blog", mine.Address(), &privacy{public: true}); err != nil {
 		t.Errorf("a public app of somebody else: %v", err)
 	}
 
@@ -204,7 +206,7 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	if err != nil || me == nil {
 		t.Fatalf("the reading key of this computer: %v", err)
 	}
-	if err := theirOpen("api", &privacy{readers: []seal.Public{me.Public()}}); err != nil {
+	if err := theirOpen("api", theirs.Address(), &privacy{readers: []seal.Public{me.Public()}}); err != nil {
 		t.Fatal(err)
 	}
 	addr := mine.Address()
@@ -244,8 +246,197 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	}
 }
 
-// serv up writes only into an app of its account, or of the one its file
-// names: anybody can take a name first and name your reading key.
+// serv node writes only into an app of its account, or of the one -owner
+// names: anybody can take a name first, name your reading key and let your
+// account write. A node that follows an app of somebody else names them.
+func TestANodeNamesTheOwner(t *testing.T) {
+	url := os.Getenv("SERV_TEST_RPC")
+	if url == "" {
+		t.Skip("SERV_TEST_RPC is not set")
+	}
+	alone(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	var out bytes.Buffer
+	me, err := readingKey(true, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first two accounts of every anvil chain, published by it.
+	const myKey, theirKey = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80", "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
+	t.Setenv("SERV_KEY", theirKey)
+	theirs, err := dialEVM(ctx, url, "", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := theirs.Contract().String()
+	t.Setenv("SERV_KEY", myKey)
+	mine, err := dialEVM(ctx, url, contract, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// They take two names first and name the reading key of this computer.
+	// In api they let this account write; shown it may only follow.
+	their, err := seal.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := their.Text()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SERV_READ_KEY", secret)
+	for _, app := range []string{"api", "shown"} {
+		n, _, err := openApp(ctx, theirs, app, nil, &privacy{readers: []seal.Public{me.Public()}}, theirs.Address(), &out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.Write(ctx, state.EncodeKVSet("greeting", []byte("hello from "+app))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("SERV_READ_KEY", "")
+	addr := mine.Address()
+	allow := evm.CallData("setWriter(bytes32,address,bool)", evm.Bytes32(appID("api")), evm.Word(addr[:]), evm.Word([]byte{1}))
+	if err := theirs.Send(ctx, theirs.Contract(), allow); err != nil {
+		t.Fatal(err)
+	}
+	code := filepath.Join(t.TempDir(), "code.bin")
+	if err := os.WriteFile(code, []byte("the code of this account, and its data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	written := func(t *testing.T, app string) int {
+		t.Helper()
+		entries, err := mine.Read(ctx, appID(app), 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, e := range entries {
+			if e.Sender == addr {
+				n++
+			}
+		}
+		return n
+	}
+
+	// node runs serv node with args until it answers at its services, and then
+	// does what is asked there; or it returns what serv node said when it did
+	// not start.
+	node := func(t *testing.T, then func(t *testing.T, services string), args ...string) (string, error) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		services := ln.Addr().String()
+		if err := ln.Close(); err != nil {
+			t.Fatal(err)
+		}
+		running, stop := context.WithCancel(ctx)
+		defer stop()
+		var said bytes.Buffer
+		done := make(chan error, 1)
+		go func() {
+			args := append([]string{"node", "-rpc", url, "-contract", contract, "-addr", "127.0.0.1:0", "-services", services}, args...)
+			done <- run(running, args, &said, &said)
+		}()
+		for end := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+			select {
+			case err := <-done:
+				return said.String(), err
+			default:
+			}
+			if time.Now().After(end) {
+				t.Fatal("serv node neither answers nor ends")
+			}
+			resp, err := http.Get("http://" + services + "/_serv/status")
+			if err != nil {
+				continue
+			}
+			_ = resp.Body.Close()
+			break
+		}
+		then(t, services)
+		stop()
+		err = <-done
+		return said.String(), err
+	}
+	deploy := func(t *testing.T, services string) {
+		var said bytes.Buffer
+		if err := run(ctx, []string{"deploy", "-node", "http://" + services, code}, &said, &said); err != nil {
+			t.Errorf("deploy: %v, %s", err, said.String())
+		}
+	}
+	nothing := func(*testing.T, string) {}
+
+	t.Run("not named", func(t *testing.T) {
+		said, err := node(t, deploy, "-app", "api")
+		if err == nil || !strings.Contains(err.Error(), "-owner "+theirs.Address().String()) {
+			t.Errorf("serv node writes into an app of somebody else: %v, %s", err, said)
+		}
+		if n := written(t, "api"); n != 0 {
+			t.Errorf("%d entries of this account in an app of somebody else", n)
+		}
+	})
+	t.Run("named wrongly", func(t *testing.T) {
+		if _, err := node(t, deploy, "-app", "api", "-owner", "0x0300000000000000000000000000000000000000"); err == nil || !strings.Contains(err.Error(), "not to 0x03") {
+			t.Errorf("an app of another owner than -owner names: %v", err)
+		}
+		if _, err := node(t, deploy, "-app", "api", "-owner", "0x0000000000000000000000000000000000000000"); err == nil {
+			t.Error("-owner names nobody")
+		}
+		if n := written(t, "api"); n != 0 {
+			t.Errorf("%d entries of this account in an app of somebody else", n)
+		}
+	})
+	t.Run("named, not there", func(t *testing.T) {
+		if _, err := node(t, nothing, "-app", "nowhere", "-owner", theirs.Address().String()); err == nil || !strings.Contains(err.Error(), "does not exist yet") {
+			t.Errorf("an app -owner says is of somebody else: %v", err)
+		}
+		if who, err := mine.Owner(ctx, appID("nowhere")); err != nil || who != (chain.Address{}) {
+			t.Errorf("nowhere belongs to %s, %v", who, err)
+		}
+	})
+	t.Run("follows only", func(t *testing.T) {
+		var got string
+		read := func(t *testing.T, services string) {
+			resp, err := http.Get("http://" + services + "/_serv/kv/greeting")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer resp.Body.Close()
+			b, _ := io.ReadAll(resp.Body)
+			got = string(b)
+		}
+		said, err := node(t, read, "-app", "shown", "-owner", theirs.Address().String())
+		if err != nil || got != "hello from shown" || !strings.Contains(said, "not to your account") {
+			t.Errorf("a node of an app of somebody else: %v, reads %q, says %s", err, got, said)
+		}
+	})
+	t.Run("named", func(t *testing.T) {
+		if _, err := node(t, deploy, "-app", "api", "-owner", theirs.Address().String()); err != nil {
+			t.Fatal(err)
+		}
+		if written(t, "api") == 0 {
+			t.Error("what -owner says is meant is not written")
+		}
+	})
+	t.Run("mine", func(t *testing.T) {
+		if _, err := node(t, deploy, "-app", "own"); err != nil {
+			t.Fatal(err)
+		}
+		if who, err := mine.Owner(ctx, appID("own")); err != nil || who != addr || written(t, "own") == 0 {
+			t.Errorf("own belongs to %s, %d entries, %v", who, written(t, "own"), err)
+		}
+	})
+}
+
+// serv up and serv node write only into an app of their account, or of the
+// one the file or -owner names: anybody can take a name first and name your
+// reading key.
 func TestAnAppOfSomebodyElse(t *testing.T) {
 	me, them, nobody := chain.Address{1}, chain.Address{2}, chain.Address{}
 	for _, c := range []struct {
@@ -256,8 +447,8 @@ func TestAnAppOfSomebodyElse(t *testing.T) {
 	}{
 		{"mine", me, me, true, ""},
 		{"new", nobody, me, true, ""},
-		{"serv node", them, nobody, true, ""},
-		{"serv node, new", nobody, nobody, true, ""},
+		{"serv host", them, nobody, true, ""},
+		{"any owner, new", nobody, nobody, true, ""},
 		{"named", them, them, true, ""},
 		{"taken", them, me, false, `"owner: 0x0200000000000000000000000000000000000000"`},
 		{"named, new", nobody, them, false, "does not exist yet"},

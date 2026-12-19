@@ -54,11 +54,14 @@ Usage:
 
   serv node   -rpc url [-contract 0x...] [-rent 0x...] [-app name] [-addr host:port]
               [-services host:port] [-redis host:port] [-postgres host:port] [-public]
+              [-owner 0x...]
         Run one node on an EVM chain. The account's private key is read from
         the environment variable SERV_KEY. Without -contract a new log
         contract is put on the chain and its address is printed. An app that
         does not exist yet is created with this account as its owner, and is
-        private unless -public is given: see serv key.
+        private unless -public is given: see serv key. An app of another
+        account is run, and written into, only when -owner names that
+        account.
 
   serv host   -rpc url -contract 0x... -apps file [-rent 0x...] [-addr host:port]
         Run one node for many apps that are on the chain already: the names
@@ -197,11 +200,16 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	services := fs.String("services", "", "local address of the services of the app over HTTP, such as 127.0.0.1:7377; empty: none")
 	rent := fs.String("rent", "", "address of the rent contract; empty: the node asks no rent")
 	public := fs.Bool("public", false, "everybody can read the app on the chain; else a new app is private")
+	ownerHex := fs.String("owner", "", "the account the app belongs to, when it is not this one; empty: this one")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *rpc == "" {
 		return errors.New("-rpc is required")
+	}
+	owner, err := ownerFrom(*ownerHex)
+	if err != nil {
+		return fmt.Errorf("-owner: %w", err)
 	}
 	rt, err := wasm.New(ctx)
 	if err != nil {
@@ -212,14 +220,9 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
-	n, banner, err := openApp(ctx, client, *app, runner(rt), &privacy{public: *public, keep: true}, chain.Address{}, stdout)
+	n, banner, err := nodeFor(ctx, client, *app, *rent, runner(rt), privacy{public: *public, keep: true}, owner, stdout)
 	if err != nil {
 		return err
-	}
-	if *rent != "" {
-		if err := askRent(ctx, n, client, *rent, *app, stdout); err != nil {
-			return err
-		}
 	}
 	return serve(ctx, n, addresses{*addr, *services, *redis, *postgres}, followEvery, stdout, banner)
 }
@@ -480,7 +483,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	owners := make(map[string]chain.Address)
 	for name, app := range cfg.Apps {
 		if owners[name], err = ownerFrom(app.Owner); err != nil {
-			return fmt.Errorf("%s: app %q: %w", *file, name, err)
+			return fmt.Errorf("%s: app %q: owner: %w", *file, name, err)
 		}
 		if app.Listen == "" {
 			return fmt.Errorf("%s: app %q has no \"listen\"", *file, name)
