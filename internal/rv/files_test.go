@@ -170,7 +170,7 @@ func TestMovingBytesCostsSteps(t *testing.T) {
 	fd := open(m, "big", 0)
 	before := m.Cycles
 	sys(m, 63, uint64(fd), bufAt, 1<<20)
-	if cost := m.Cycles - before; cost < (1<<20)/bytesAStep {
+	if cost := m.Cycles - before; cost < (1<<20)/BytesAStep {
 		t.Errorf("reading 1 MiB cost %d steps", cost)
 	}
 }

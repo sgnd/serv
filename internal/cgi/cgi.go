@@ -36,7 +36,7 @@ const blockPrefix = "blocks/"
 
 // Runner is a state.Runner for apps that are Linux programs.
 type Runner struct {
-	// Limit is the most steps one request may take; 0 is DefaultLimit.
+	// Limit is the most steps one request may take; 0 is state.MaxRequestSteps.
 	Limit uint64
 	// Pages is the most memory a server may hold, in pages of 4 KiB; 0 is
 	// DefaultPages.
@@ -81,10 +81,6 @@ func (r *Runner) keeps() kept {
 	defer r.mu.Unlock()
 	return r.now
 }
-
-// DefaultLimit is the most steps one request may take: about ten seconds
-// of this machine. Bytes that system calls move count as steps.
-const DefaultLimit = 500_000_000
 
 // A file of a program is one stored value: the two limits must be the same.
 const (
@@ -157,7 +153,7 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 	}
 	limit := r.Limit
 	if limit == 0 {
-		limit = DefaultLimit
+		limit = state.MaxRequestSteps
 	}
 	m.Room = k.pack.room(r.pages())
 	m.RunUntil(limit)

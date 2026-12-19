@@ -10,6 +10,7 @@ import (
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/state"
+	"github.com/sgnd/serv/internal/wire"
 )
 
 // A server that keeps its data in SQL: it reaches the app's SQL service at
@@ -119,7 +120,7 @@ func TestTheServiceInsideReadsRequests(t *testing.T) {
 	// Two requests sent together are answered one at a time.
 	both := whole + post("/_serv/sql/query", `{"sql":"SELECT 1"}`)
 	answer, used, cost, last := s.Answer(InsidePort, nil, []byte(both))
-	if last || used != len(whole) || !strings.HasSuffix(string(answer), "\r\n\r\n{\"changes\":1}") || cost != sqlSteps+100+4*13 {
+	if last || used != len(whole) || !strings.HasSuffix(string(answer), "\r\n\r\n{\"changes\":1}") || cost != 200_000+100+4*13 {
 		t.Errorf("the first of two: used %d of %d, cost %d, %q", used, len(whole), cost, answer)
 	}
 	answer, used, _, _ = s.Answer(InsidePort, nil, []byte(both[used:]))
@@ -170,6 +171,75 @@ func TestTheServiceInsideReadsRequests(t *testing.T) {
 	large := &inside{store: &sqlStub{rows: strings.Repeat("x", maxInsideAnswer+1)}}
 	if answer, _, _, _ := large.Answer(InsidePort, nil, []byte(post("/_serv/sql/query", `{"sql":"SELECT 1"}`))); !strings.HasPrefix(string(answer), "HTTP/1.1 413 ") {
 		t.Errorf("a large answer: %.80q", answer)
+	}
+}
+
+// priceEngine answers every statement the same way, so that what a program
+// pays for one follows from the numbers here: a database of 3200 bytes after
+// a statement that writes, and a work and an answer for each kind.
+type priceEngine struct{}
+
+func (priceEngine) Exec(image []byte, now uint64, sql string, args []byte) (newImage, answer []byte, work uint64, err error) {
+	return make([]byte, 3200), []byte(strings.Repeat("e", 24)), 3, nil
+}
+
+func (priceEngine) Query(image []byte, now uint64, sql string, args []byte) (answer []byte, work uint64, err error) {
+	return []byte(strings.Repeat("q", 40)), 2, nil
+}
+
+func (priceEngine) Columns(image []byte, now uint64, sql string) (columns []string, reads bool, work uint64, err error) {
+	return []string{"c"}, true, 5, nil
+}
+
+// A program pays the same for a statement of SQL on every way it can reach
+// the database. The numbers are written out: 200,000 for a statement, one for
+// 16 bytes of the database, 1500 for a thousand turns of its loops, 4 for a
+// byte of the answer, and 300 for a look at the database.
+func TestAProgramPaysForItsSQL(t *testing.T) {
+	fresh := func() state.SQLStore {
+		store := state.Scratch(priceEngine{}, 1)
+		store.(wire.Database).SetSQLImage(make([]byte, 1615)) // 100 steps, the rest cut off
+		return store
+	}
+	image := make([]byte, 1615)
+	for _, c := range []struct {
+		name string
+		run  func(c *counted)
+		want uint64
+	}{
+		{"a query", func(c *counted) { c.SQLQueryOn(image, "q", nil) }, 200_000 + 100 + 2*1500 + 4*40},
+		{"a statement that writes", func(c *counted) { c.SQLExecOn(image, "e", nil) }, 200_000 + 100 + 3*1500 + 4*24},
+		{"the columns of a statement", func(c *counted) { c.SQLColumnsOn(image, "s") }, 200_000 + 100 + 5*1500},
+		{"a query that looks at the database first", func(c *counted) { c.SQLQuery("q", nil) }, 300 + 25 + 200_000 + 100 + 2*1500 + 4*40},
+		// The entry is 4 bytes: 4*300 for its look at a value and one more for them.
+		{"an entry of the log for SQL", func(c *counted) { c.Write(context.Background(), state.EncodeSQL("e", nil)) }, 4*300 + 1 + 300 + 25 + 200_000 + 100 + 3*1500 + 4*24},
+		// The entry is 14 bytes, and the machine refuses it: only the look at a value is paid.
+		{"an entry that is not SQL", func(c *counted) { c.Write(context.Background(), state.EncodeKVSet("k", make([]byte, 10))) }, 4*300 + 14/4},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db := &counted{Database: fresh().(wire.Database)}
+			c.run(db)
+			if db.cost != c.want {
+				t.Errorf("cost %d, want %d", db.cost, c.want)
+			}
+		})
+	}
+	// Over HTTP the database is as large as the statement left it: a query
+	// leaves 1615 bytes, a statement that writes 3200.
+	post := func(path string) uint64 {
+		body := `{"sql":"s"}`
+		sent := "POST " + path + " HTTP/1.1\r\nContent-Length: " + itoa(len(body)) + "\r\n\r\n" + body
+		answer, used, cost, _ := (&inside{store: fresh()}).Answer(InsidePort, nil, []byte(sent))
+		if used != len(sent) || !strings.HasPrefix(string(answer), "HTTP/1.1 200 ") {
+			t.Fatalf("%s: used %d of %d, %.40q", path, used, len(sent), answer)
+		}
+		return cost
+	}
+	if got, want := post("/_serv/sql/query"), uint64(200_000+100+2*1500+4*40); got != want {
+		t.Errorf("a query over HTTP: cost %d, want %d", got, want)
+	}
+	if got, want := post("/_serv/sql"), uint64(200_000+200+3*1500+4*24); got != want {
+		t.Errorf("a statement that writes over HTTP: cost %d, want %d", got, want)
 	}
 }
 

@@ -107,7 +107,7 @@ func (m *Machine) exec(nameAt, argsAt, envAt uint64) bool {
 			file = "/" + m.Folder + "/" + file
 		}
 		data, ok := readProgram(m.Files, m.rooted(strings.TrimPrefix(path.Clean(file), "/")), m.Room)
-		m.Cycles += callSteps
+		m.Cycles += CallSteps
 		m.charge(uint64(len(data)))
 		return data, ok
 	}

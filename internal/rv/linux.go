@@ -817,18 +817,20 @@ func (m *Machine) drop(addr, length uint64) {
 	}
 }
 
-// bytesAStep is how many bytes a system call may move for the price of one
+// BytesAStep is how many bytes a system call may move for the price of one
 // step. Moving more costs more steps, so the step limit of a run also
 // limits the work of its system calls.
-const bytesAStep = 16
+const BytesAStep = 16
 
 // What a program pays in steps for work that is not an instruction of its
-// own: every system call, and every page of memory it did not have. The hash
-// does not tell a page of zeros from one that is not there, so a machine is
-// only ever made by running the same steps, never from its memory alone.
+// own: CallSteps for every system call, and PageSteps for every page of memory
+// it did not have. The hash does not tell a page of zeros from one that is not
+// there, so a machine is only ever made by running the same steps, never from
+// its memory alone. These two and BytesAStep are exported so that a runtime
+// outside this machine charges the same for the same work.
 const (
-	callSteps = 50
-	pageSteps = 128
+	CallSteps = 50
+	PageSteps = 128
 )
 
 // vector is readv, writev, pread64 and their kin: each is the plain call, for every
@@ -920,4 +922,4 @@ func (m *Machine) vector() uint64 {
 	return total
 }
 
-func (m *Machine) charge(moved uint64) { m.Cycles += moved / bytesAStep }
+func (m *Machine) charge(moved uint64) { m.Cycles += moved / BytesAStep }

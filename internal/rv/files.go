@@ -1075,6 +1075,6 @@ func (m *Machine) random(addr, n uint64) uint64 {
 		}
 		m.write(addr+i, 1, uint64(block[i%32]))
 	}
-	m.charge(n * bytesAStep) // a hash for every 32 bytes
+	m.charge(n * BytesAStep) // a hash for every 32 bytes
 	return n
 }

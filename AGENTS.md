@@ -5,7 +5,7 @@ For AI agents and people who change this repository. How serv works: [docs/desig
 ## Rules of the code
 
 - Every node must come to the same state from the same log. Nothing that decides an answer, a count of steps, a stop or a hash may depend on the order of a map, the clock or the kind of the computer, a cache, or whether a machine was copied.
-- Work has a price in steps, about 10 ns for one. New work in `internal/rv` gets a price and a line in the price benchmark.
+- Work has a price in steps, about 10 ns for one. New work in `internal/rv` gets a price and a line in the price benchmark. A number that more than one runtime pays or obeys, such as the limit of a request and the price of SQL, is written once, in `internal/state/price.go`.
 - What a program can make a node hold in memory has a limit.
 - No code for older versions: rename, and change every caller in the same change.
 - A new dependency needs a reason in the description of the change.

@@ -92,7 +92,7 @@ func (r *Runner) Process() []byte {
 func (r *Runner) serve(k kept, method, target string, headers [][2]string, body []byte, req state.Request, store state.Store) ([]byte, error) {
 	limit := r.Limit
 	if limit == 0 {
-		limit = DefaultLimit
+		limit = state.MaxRequestSteps
 	}
 	m, work := k.server.copy()
 	if work >= limit {
