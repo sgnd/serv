@@ -76,13 +76,7 @@ your pull request? Each of them signs in their own words: they write a
 comment on the pull request that holds the same sentence. Nobody can sign
 for someone else.
 
-A check on the pull request looks for your line and for a comment from every
-other commit author. When the pull request is merged, the maintainer adds a
-`CLA-Signed-By: <login> (#<number>, <date>)` line to the merge commit for
-each signer, so the record stays in git.
-
-Signatures given before 2026-11-23, by a comment to the old bot, are kept
-on the `cla-signatures` branch. That branch is never deleted: it is the only
-record of those signatures.
+Before a pull request is merged, the maintainer looks for your line and for
+a comment from every other commit author. The pull request keeps the record.
 
 Signing for a company? Email **sugandaletters@gmail.com** first.
