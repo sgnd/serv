@@ -57,6 +57,21 @@ jobs:
       # a release. Here the packages where things happen at the same time.
       - run: go test -race -timeout 50m ./cmd/... ./internal/node ./internal/seal ./internal/evm ./internal/wasm ./internal/state ./internal/wire
 
+  # Known vulnerabilities in the Go release of go.mod and in the modules, in
+  # the code that serv calls. The scanner is pinned; its list is read anew at
+  # each run, so this job can turn red without a change of the code.
+  vulnerabilities:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
   chain:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
