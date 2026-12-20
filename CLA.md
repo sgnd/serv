@@ -77,6 +77,8 @@ comment on the pull request that holds the same sentence. Nobody can sign
 for someone else.
 
 Before a pull request is merged, the maintainer looks for your line and for
-a comment from every other commit author. The pull request keeps the record.
+a comment from every other commit author, and adds a
+`CLA-Signed-By: <login> (#<number>, <date>)` line to the merge commit for
+each signer, so the record stays in git.
 
 Signing for a company? Email **sugandaletters@gmail.com** first.
