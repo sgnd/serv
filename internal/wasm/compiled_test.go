@@ -261,15 +261,18 @@ func TestACompileThatPanicsLeavesNoOneWaiting(t *testing.T) {
 		_ = run(r, app)
 	}()
 	within(t, began, "the compile to begin")
-	waiterErr := make(chan error, 1)
-	go func() { waiterErr <- run(r, app) }()
+	waiterPanicked := make(chan any, 1)
+	go func() {
+		defer func() { waiterPanicked <- recover() }()
+		_ = run(r, app)
+	}()
 	waitFor(t, "the second call to wait for the compile", func() bool { return holders(r.entries, hash) == 2 })
 	letGo()
-	if err := within(t, waiterErr, "the call that waits for a compile that panicked"); err == nil {
-		t.Error("a call that waited for a compile that broke went on")
+	if p := within(t, waiterPanicked, "the call that waits for a compile that panicked"); p != "the compiler broke" {
+		t.Errorf("a call that waited for a compile that broke got %v, not the panic of the compile", p)
 	}
-	if p := within(t, panicked, "the call that compiled"); p == nil {
-		t.Error("the panic of the compile was swallowed")
+	if p := within(t, panicked, "the call that compiled"); p != "the compiler broke" {
+		t.Errorf("the call that compiled got %v, not the panic of the compile", p)
 	}
 	r.entries.mu.Lock()
 	n := len(r.entries.compiled)

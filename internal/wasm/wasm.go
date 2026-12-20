@@ -70,6 +70,10 @@ type module struct {
 	wazero.CompiledModule
 	err  error
 	done chan struct{}
+	// broke is what the compile panicked with, when it did: written before done
+	// is closed, like err. Every call that waited panics with it too, so all of
+	// them end the way the call that compiled ends.
+	broke any
 
 	size    int    // bytes of WebAssembly, counted in engine.bytes
 	running int    // calls that hold it, and its own compile while that runs
@@ -194,6 +198,9 @@ func (r *engine) compile(hash [32]byte, code []byte) (*module, error) {
 		r.build(hash, m, code)
 	}
 	<-m.done
+	if m.broke != nil {
+		panic(m.broke)
+	}
 	if m.err != nil {
 		return nil, m.err
 	}
@@ -243,8 +250,16 @@ func (r *engine) enter(hash [32]byte, size int) (*module, bool, error) {
 func (r *engine) build(hash [32]byte, m *module, code []byte) {
 	ended := false
 	defer func() {
-		if !ended { // CompileModule panicked: the panic goes on, and nobody waits for ever
-			r.end(hash, m, nil, errors.New("the compile of the app code did not end"))
+		if ended {
+			return
+		}
+		// CompileModule panicked. Nobody waits for ever, and the calls that
+		// wait get the same panic as this one: a panic of this kind stops the
+		// node, and none of them may answer as if only the app had failed.
+		m.broke = recover()
+		r.end(hash, m, nil, errors.New("the compile of the app code did not end"))
+		if m.broke != nil {
+			panic(m.broke)
 		}
 	}()
 	cm, err := r.rt.CompileModule(context.Background(), code)
