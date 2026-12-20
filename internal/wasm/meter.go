@@ -33,10 +33,10 @@ import (
 // Every index in the code has to name something of the module as it was
 // written, so that an app cannot name the counter, which is one past them.
 //
-// Two parts of the design go into the same walk later, with the runtime that
-// uses this: a weight for the depth of calls, taken at the start of a function
-// and given back where it stores the counter on the way out, and one form for
-// the bits of a NaN before a store, a reinterpret and the sign of copysign.
+// Two more rules go into the same walk when the runtime uses it: a weight for
+// the depth of calls, taken at the start of a function and given back where it
+// stores the counter on the way out, and one form for the bits of a NaN before
+// a store, a reinterpret and the sign of copysign.
 func meter(code []byte) (metered, error) {
 	if len(code) > maxCode {
 		return metered{}, fmt.Errorf("app code of %d bytes is above the limit of %d", len(code), maxCode)
@@ -59,8 +59,8 @@ type metered struct {
 }
 
 const (
-	// unitsPerStep is a step of about 10 ns in units. A plain instruction of
-	// compiled code takes 0.13 to 0.17 ns.
+	// unitsPerStep is a step of about 10 ns in units: a plain instruction of
+	// compiled code takes about 0.12 ns.
 	unitsPerStep = 64
 
 	// Work that grows with an operand costs what the same work costs a Linux
@@ -81,7 +81,7 @@ const (
 // The limits of a module serv runs. A module above one is refused.
 const (
 	maxCode      = 32 << 20 // bytes of WebAssembly; Go apps here are 3 to 5 MB
-	maxRewritten = 64 << 20 // bytes once rewritten; a Go app grows to about 1.6 times its size
+	maxRewritten = 64 << 20 // bytes once rewritten; the Go apps of examples grow 1.43 times
 	maxLocals    = 50_000   // parameters and locals of one function
 	maxTable     = 65_536   // entries of a table, at the start and when it grows
 	// maxTypes and maxTypeValues bound the function types of a module and the
@@ -694,7 +694,7 @@ func (f *function) rewrite(params uint32) error {
 		if err != nil {
 			return err
 		}
-		if len(f.body)+len(f.region) > maxRewritten {
+		if len(f.w.out)+len(f.body)+len(f.region) > maxRewritten {
 			return tooLarge()
 		}
 		if done {

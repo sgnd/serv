@@ -122,7 +122,8 @@ func chain(start, unit, end []byte) []byte {
 	return cat(start, bytes.Repeat(unit, 16), end)
 }
 
-// world for prices: run is function 0 and nop function 1; table 0 holds nop
+// world for prices: run is function 0, nop function 1, and function 2 does
+// nothing with as many locals as a function may have; table 0 holds nop
 // at 0 and has 8192 entries; element segment 1 is passive with 4096 nops;
 // memory has 2 pages; data segment 0 is passive with 64 KiB; global 0 is an
 // i64 of the app's own.
@@ -133,14 +134,14 @@ func priced(body []byte) []byte {
 	}
 	return wasm(
 		sec(secType, functype(tI32, ""), functype("", "")),
-		sec(secFunction, leb(0), leb(1)),
+		sec(secFunction, leb(0), leb(1), leb(1)),
 		sec(secTable, []byte{funcref, 0, 0x80, 0x40}),
 		sec(secMemory, []byte{0, 2}),
 		sec(secGlobal, []byte{i64, 1, 0x42, 0, 0x0b}),
 		sec(secExport, export("run", 0, 0)),
 		sec(secElement, cat(leb(0), []byte{0x41, 0, 0x0b}, vec(leb(1))), cat(leb(1), []byte{0}, vec(nops...))),
 		raw(secDataCount, leb(1)),
-		sec(secCode, loop(body), code(noLocals(), 0x0b)),
+		sec(secCode, loop(body), code(noLocals(), 0x0b), code(vec(cat(leb(maxLocals-1), []byte{i64})), 0x0b)),
 		sec(secData, cat(leb(1), leb(65536), make([]byte, 65536))),
 	)
 }
@@ -227,6 +228,7 @@ func prices() []price {
 		{"br_table of 64 labels", priced(chain(nil, cat([]byte{0x02, 0x40}, get(lK), []byte{0x0e, 64}, make([]byte, 65), []byte{0x0b}), nil)), 10000, false},
 		{"a call", priced(chain(nil, []byte{0x10, 1}, nil)), 10000, false},
 		{"call_indirect", priced(chain(nil, []byte{0x41, 0, 0x11, 1, 0}, nil)), 10000, false},
+		{"a call of a function of many locals", priced([]byte{0x10, 2}), 1000, false},
 		{"memory.fill of 64 KiB", priced(fill), 100, false},
 		{"memory.copy of 32 KiB", priced([]byte{0x41, 0, 0x41, 0x80, 0x80, 0x02, 0x41, 0x80, 0x80, 0x02, 0xfc, 10, 0, 0}), 100, false},
 		{"memory.init of 64 KiB", priced([]byte{0x41, 0, 0x41, 0, 0x41, 0x80, 0x80, 0x04, 0xfc, 8, 0, 0}), 100, false},
