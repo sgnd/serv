@@ -233,14 +233,14 @@ func TestTheRewriteIsAPureFunction(t *testing.T) {
 		want string
 	}{
 		{"nothing", nothing, "a4068c08ce6b0691fdae3a1ad4f526377145f688747a7172c0980f7cdf3e57a1"},
-		{"forever", forever, "b43ad80d63699cb407cc0fe2d583920a6dc14753cc5da0314b1a57e5ea11ceb7"},
-		{"deep", deep, "9640e1fa1f806d0c3f9402f5189ad379454e89ce80c8a7cf7d6d5339786e7d1e"},
-		{"sum", sum, "bffabb61ea97bedc8b7618b5d0fa39618179d8f9276e9408df362e40677d3617"},
-		{"choose", choose, "40b274870775cb5432548c4384425a8af497b1b12f80c624e491ac061029a786"},
-		{"either", either, "85deb5fac42e558af41ff41baac34258a51152632a0b981e5bc7da24784c445c"},
-		{"calls", calls, "1e2e86f629207e0011dda02927d454a938ba0f21bf5b1327e6e73ade8fd20ab0"},
-		{"grows", grows, "6209b813c74836d7a7a715c506bf0e92c26afeeb6a90912b111b13d04944b6b1"},
-		{"skipped", skipped, "66e67807139faa899c4e2a30b38a24c94d3d5e457254341352165ffacdcdae1d"},
+		{"forever", forever, "ed7760a8dee52c73b295c538bcbead6cfe07ecbc61c5a4dfc6163d312171a985"},
+		{"deep", deep, "c7323e9bdf4f81485bcae2805e2b5203c3f2eb5a2020e119e3d60c6b123abbda"},
+		{"sum", sum, "6414eb0a49bb3f169f184a0ab84728a4af0e8c624d7f7091647ae9ce35b66ee7"},
+		{"choose", choose, "6c5818cab28f25f9d1aa84330ed2623d61a22562453816870109263ddef83a5b"},
+		{"either", either, "334c797a73411eecdddb72004eb5aee88bfe09939d248869d0e4fe4cef4d1a6b"},
+		{"calls", calls, "55f69b73668e6306e8938bc22673507c3370f434a21371379018d340a8e6c04f"},
+		{"grows", grows, "b976fbacbedff811607ef5d9385dd4fa3a497afc83569d1d276900352b115b52"},
+		{"skipped", skipped, "4039bc411327627273c3bd316252afe7d176cfe4ece84fe53d3a5523bb2c27f9"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var wg sync.WaitGroup
@@ -280,26 +280,27 @@ func TestEveryPathIsCharged(t *testing.T) {
 		want uint64
 		used int64
 	}{
-		// sum: 3 + 9 for every turn of the loop, then 3 to leave it and 1 after.
-		{"no turn of a loop", sum, "f", 0, 0, 4},
-		{"ten turns of a loop", sum, "f", 10, 55, 12*10 + 4},
-		// choose: 2 before br_table, then the region it lands in.
-		{"br_table to its first label", choose, "f", 0, 10, 2 + 2},
-		{"br_table to its second label", choose, "f", 1, 20, 2 + 2},
-		{"br_table to its last label", choose, "f", 2, 30, 2 + 1},
-		{"br_table past its labels", choose, "f", 9, 30, 2 + 1},
-		// either: 2 up to the if, then its arm.
-		{"the then arm of an if", either, "f", 1, 1, 2 + 2},
-		{"the else arm of an if", either, "f", 0, 5, 2 + 3},
-		// calls: a call is 16, an indirect call 32; double is 3.
-		{"a call", calls, "f", 21, 42, 1 + 16 + 3},
-		{"an indirect call", calls, "g", 21, 42, 2 + 32 + 3},
-		{"a call of the host, which takes 100", calls, "h", 0, 7, 1 + 16 + 1 + 100},
-		// grows: 2, and two pages of 2048 steps.
-		{"memory.grow", grows, "f", 1, 1, 2 + 1*unitsPerPage},
-		{"memory.grow that fails", grows, "f", 5, 0xffffffff, 2 + 5*unitsPerPage},
-		{"memory.fill", grows, "fill", 1000, 0, 5 + 1000*unitsPerByte},
-		{"code after a branch", skipped, "f", 0, 1, 3 + 1},
+		// Each region that is charged costs 2 more, for its charge.
+		// sum: 3+2 and 9+2 for every turn of the loop, then 3+2 to leave it and 1+2 after.
+		{"no turn of a loop", sum, "f", 0, 0, 5 + 3},
+		{"ten turns of a loop", sum, "f", 10, 55, 16*10 + 5 + 3},
+		// choose: 1 and 4 for br_table, +2, then the region it lands in.
+		{"br_table to its first label", choose, "f", 0, 10, 7 + 4},
+		{"br_table to its second label", choose, "f", 1, 20, 7 + 4},
+		{"br_table to its last label", choose, "f", 2, 30, 7 + 3},
+		{"br_table past its labels", choose, "f", 9, 30, 7 + 3},
+		// either: 2+2 up to the if, then its arm.
+		{"the then arm of an if", either, "f", 1, 1, 4 + 4},
+		{"the else arm of an if", either, "f", 0, 5, 4 + 5},
+		// calls: a call is 16, an indirect call 32; double is 1+1+4, +2.
+		{"a call", calls, "f", 21, 42, 1 + 16 + 2 + 8},
+		{"an indirect call", calls, "g", 21, 42, 2 + 32 + 2 + 8},
+		{"a call of the host, which takes 100", calls, "h", 0, 7, 1 + 16 + 1 + 2 + 100},
+		// grows: 2+2, and 2048 steps for every page asked for.
+		{"memory.grow", grows, "f", 1, 1, 4 + 1*unitsPerPage},
+		{"memory.grow that fails", grows, "f", 5, 0xffffffff, 4 + 5*unitsPerPage},
+		{"memory.fill", grows, "fill", 1000, 0, 5 + 2 + 1000*unitsPerByte},
+		{"code after a branch", skipped, "f", 0, 1, 5 + 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want, _, wantErr := runUnits(t, rt, tc.code, 0, tc.fn, tc.arg)
@@ -325,8 +326,8 @@ func TestALoopEndsWhenItsUnitsRunOut(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "unreachable") {
 		t.Errorf("ended with %v", err)
 	}
-	if used != 1001 {
-		t.Errorf("used %d units, want 1001: one for each turn, and the one that is missing", used)
+	if used != 1002 {
+		t.Errorf("used %d units, want 1002: 1+2 for each of 333 turns, and the 3 that are missing", used)
 	}
 }
 
@@ -460,8 +461,9 @@ type kind struct {
 	ctl    bool   // a branch or a block: TestEveryPathIsCharged counts it
 }
 
-// opcodes is what the standard says each byte is, and the weight the design
-// gives it. Bytes not in it are no instruction.
+// opcodes is what the standard says each byte is, and the weight it has:
+// those the design gave, and those BenchmarkPrice found. Bytes not in it are
+// no instruction.
 func opcodes() map[byte]kind {
 	plain := kind{weight: 1}
 	k := map[byte]kind{
@@ -482,21 +484,30 @@ func opcodes() map[byte]kind {
 		0xd5: {refuse: "typed function references"}, 0xd6: {refuse: "typed function references"},
 		0xfb: {refuse: "GC"}, 0xfd: {refuse: "SIMD"}, 0xfe: {refuse: "threads"},
 	}
-	for op := 0x20; op <= 0x26; op++ { // locals, globals, table.get and table.set
-		k[byte(op)] = plain
+	set := func(from, to byte, w uint64) {
+		for op := int(from); op <= int(to); op++ {
+			k[byte(op)] = kind{weight: w}
+		}
 	}
-	for op := 0x28; op <= 0x3e; op++ { // loads and stores
-		k[byte(op)] = plain
+	set(0x20, 0x26, 1)  // locals, globals, table.get and table.set
+	set(0x28, 0x3e, 1)  // loads and stores
+	set(0x41, 0xc4, 1)  // constants and numbers, then the ones that weigh more:
+	set(0x5b, 0x66, 8)  // comparisons of floats
+	set(0x67, 0x68, 2)  // i32.clz, ctz
+	set(0x69, 0x69, 32) // i32.popcnt
+	set(0x6c, 0x6c, 4)  // i32.mul
+	set(0x6d, 0x70, 32) // i32.div and rem
+	set(0x79, 0x7a, 2)  // i64.clz, ctz
+	set(0x7b, 0x7b, 32) // i64.popcnt
+	set(0x7e, 0x7e, 4)  // i64.mul
+	set(0x7f, 0x82, 32) // i64.div and rem
+	set(0x8b, 0xa6, 8)  // arithmetic of floats
+	for _, op := range []byte{0x91, 0x95, 0x9f, 0xa3} {
+		k[op] = kind{weight: 64} // sqrt and div
 	}
-	for op := 0x41; op <= 0xc4; op++ { // constants and numbers
-		k[byte(op)] = plain
-	}
-	for _, op := range []byte{0x6d, 0x6e, 0x6f, 0x70, 0x7f, 0x80, 0x81, 0x82} { // div and rem
-		k[op] = kind{weight: 32}
-	}
-	for _, op := range []byte{0x91, 0x95, 0x9f, 0xa3} { // sqrt and div of floats
-		k[op] = kind{weight: 64}
-	}
+	set(0xa8, 0xab, 64) // trunc of floats to i32
+	set(0xae, 0xb1, 64) // to i64
+	set(0xb2, 0xbf, 16) // conversions and reinterpret
 	return k
 }
 
@@ -504,7 +515,7 @@ func opcodes() map[byte]kind {
 func misc() map[byte]kind {
 	k := map[byte]kind{}
 	for op := range byte(8) { // saturating float to integer
-		k[op] = kind{weight: 1}
+		k[op] = kind{weight: 16}
 	}
 	perByte, perEntry := uint64(64/16), uint64(8*64/16)
 	k[8] = kind{weight: 1, per: perByte}   // memory.init
@@ -596,14 +607,15 @@ func world(body []byte) []byte {
 }
 
 // charges reads the weights the rewrite of world charges: the first i64.const
-// after a local.get of the counter, and the one after i64.extend_i32_u.
+// after a local.get of the counter, less the 2 of the charge itself, and the
+// one after i64.extend_i32_u.
 func charges(t *testing.T, out []byte) (weight, per uint64) {
 	t.Helper()
 	at := bytes.Index(out, []byte{0x20, 1, 0x42})
 	if at < 0 {
 		return 0, 0
 	}
-	weight = sleb(out[at+3:])
+	weight = sleb(out[at+3:]) - 2
 	if at := bytes.Index(out, []byte{0xad, 0x42}); at >= 0 {
 		per = sleb(out[at+2:])
 	}

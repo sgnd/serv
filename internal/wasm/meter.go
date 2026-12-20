@@ -96,15 +96,25 @@ const (
 )
 
 // The weights of instructions, in units. An instruction not named here is
-// plain, apart from blocks, loops and ends, which are free. BenchmarkPrice
+// plain, apart from blocks, loops and ends, which are free. Every region that
+// is charged costs weightCharge more, for the charge itself. BenchmarkPrice
 // measures them: no kind may take more than twice as long for a unit as plain
-// instructions do.
+// arithmetic does.
 const (
 	weightPlain        = 1
-	weightIntDivide    = 32 // div and rem of i32 and i64
-	weightFloatDivide  = 64 // div and sqrt of f32 and f64
+	weightCharge       = 2 // a subtraction, a comparison and a branch not taken
+	weightCount        = 2 // clz and ctz
+	weightMultiply     = 4
+	weightBrTable      = 4
+	weightFloat        = 8  // arithmetic and comparisons of f32 and f64
+	weightConvert      = 16 // between integers and floats, between f32 and f64, and reinterpret
 	weightCall         = 16
+	weightTruncSat     = 16 // a float to an integer, saturating
+	weightPopcnt       = 32
+	weightDivide       = 32 // div and rem of i32 and i64
 	weightCallIndirect = 32
+	weightFloatDivide  = 64 // div and sqrt of f32 and f64
+	weightTruncate     = 64 // a float to an integer, with a trap
 )
 
 var header = []byte("\x00asm\x01\x00\x00\x00")
@@ -793,6 +803,7 @@ func (f *function) instruction() (done bool, err error) {
 		exits, err = f.label()
 		closes = op == opBrIf
 	case opBrTable:
+		weight = weightBrTable
 		n := in.u32()
 		if uint64(n) >= uint64(len(in.b)-in.pos) {
 			return false, malformed("br_table with %d labels", n)
@@ -845,7 +856,7 @@ func (f *function) instruction() (done bool, err error) {
 	case 0xd2: // ref.func
 		err = f.index(in.u32(), f.w.funcs, "function")
 	case opPrefixMisc:
-		per, err = f.misc()
+		weight, per, err = f.misc()
 	case 0x06, 0x07, 0x08, 0x09, 0x0a, 0x18, 0x19, 0x1f:
 		return false, refused("exceptions")
 	case 0x12, 0x13, 0x15:
@@ -890,60 +901,70 @@ func (f *function) instruction() (done bool, err error) {
 
 // numberWeight is the weight of an instruction on numbers, 0x45 to 0xc4.
 func numberWeight(op byte) uint64 {
-	switch op {
-	case 0x6d, 0x6e, 0x6f, 0x70, // i32.div_s, div_u, rem_s, rem_u
-		0x7f, 0x80, 0x81, 0x82: // i64
-		return weightIntDivide
-	case 0x91, 0x95, // f32.sqrt, f32.div
-		0x9f, 0xa3: // f64
+	switch {
+	case 0x6d <= op && op <= 0x70, 0x7f <= op && op <= 0x82: // div and rem
+		return weightDivide
+	case op == 0x91 || op == 0x95 || op == 0x9f || op == 0xa3: // sqrt and div of floats
 		return weightFloatDivide
+	case 0xa8 <= op && op <= 0xab, 0xae <= op && op <= 0xb1: // trunc of a float to an integer
+		return weightTruncate
+	case op == 0x69 || op == 0x7b:
+		return weightPopcnt
+	case op == 0x67 || op == 0x68 || op == 0x79 || op == 0x7a:
+		return weightCount
+	case op == 0x6c || op == 0x7e:
+		return weightMultiply
+	case 0xb2 <= op && op <= 0xbf:
+		return weightConvert
+	case 0x5b <= op && op <= 0x66, 0x8b <= op && op <= 0xa6:
+		return weightFloat
 	}
 	return weightPlain
 }
 
-// misc reads an instruction of prefix 0xfc and tells its price for each unit
-// of its operand. Its code is one byte, as wazero's compiler reads it.
-func (f *function) misc() (per uint64, err error) {
+// misc reads an instruction of prefix 0xfc: its weight, and its price for each
+// unit of its operand. Its code is one byte, as wazero's compiler reads it.
+func (f *function) misc() (weight, per uint64, err error) {
 	in := &f.in
 	code := in.byte()
 	switch code {
 	case 0, 1, 2, 3, 4, 5, 6, 7: // saturating float to integer
-		return 0, nil
+		return weightTruncSat, 0, nil
 	case 8: // memory.init
 		if err := f.dataIndex(); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		return unitsPerByte, f.memory()
+		return weightPlain, unitsPerByte, f.memory()
 	case 9: // data.drop
-		return 0, f.dataIndex()
+		return weightPlain, 0, f.dataIndex()
 	case 10: // memory.copy
 		if err := f.memory(); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		return unitsPerByte, f.memory()
+		return weightPlain, unitsPerByte, f.memory()
 	case 11: // memory.fill
-		return unitsPerByte, f.memory()
+		return weightPlain, unitsPerByte, f.memory()
 	case 12: // table.init
 		if err := f.index(in.u32(), f.w.elements, "element segment"); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		return unitsPerEntry, f.index(in.u32(), f.w.tables, "table")
+		return weightPlain, unitsPerEntry, f.index(in.u32(), f.w.tables, "table")
 	case 13: // elem.drop
-		return 0, f.index(in.u32(), f.w.elements, "element segment")
+		return weightPlain, 0, f.index(in.u32(), f.w.elements, "element segment")
 	case 14: // table.copy
 		if err := f.index(in.u32(), f.w.tables, "table"); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		return unitsPerEntry, f.index(in.u32(), f.w.tables, "table")
+		return weightPlain, unitsPerEntry, f.index(in.u32(), f.w.tables, "table")
 	case 15, 17: // table.grow, table.fill
-		return unitsPerEntry, f.index(in.u32(), f.w.tables, "table")
+		return weightPlain, unitsPerEntry, f.index(in.u32(), f.w.tables, "table")
 	case 16: // table.size
-		return 0, f.index(in.u32(), f.w.tables, "table")
+		return weightPlain, 0, f.index(in.u32(), f.w.tables, "table")
 	}
 	if in.err != nil {
-		return 0, in.err
+		return 0, 0, in.err
 	}
-	return 0, refused(fmt.Sprintf("instruction 0xfc 0x%02x", code))
+	return 0, 0, refused(fmt.Sprintf("instruction 0xfc 0x%02x", code))
 }
 
 func (f *function) blockType() error {
@@ -1008,7 +1029,7 @@ func (f *function) index(x, n uint32, kind string) error {
 // weight holds only blocks, loops and ends, and is not charged.
 func (f *function) close() {
 	if f.weight > 0 {
-		f.body = f.charge(f.body, f.weight)
+		f.body = f.charge(f.body, f.weight+weightCharge)
 	}
 	f.body = append(f.body, f.region...)
 	f.region, f.weight = f.region[:0], 0
