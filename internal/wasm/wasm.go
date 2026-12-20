@@ -43,17 +43,36 @@ type Runtime struct {
 type engine struct {
 	rt wazero.Runtime
 
+	// mu guards the fields below and the running and used of every module in
+	// compiled. It is held to look up, to store and to forget, and never while
+	// code compiles: a compile of one app must not hold up the others.
 	mu       sync.Mutex
 	compiled map[[32]byte]*module
+	bytes    int // the WebAssembly of everything in compiled
 	uses     uint64
 }
 
-// maxCompiled is how many apps stay compiled that do not run just now.
-const maxCompiled = 64
+// The code of at most maxCompiled apps, and at most maxCompiledBytes of
+// WebAssembly, is kept compiled. Code that runs is never forgotten, so while
+// calls run the engine may hold more.
+const (
+	maxCompiled      = 64
+	maxCompiledBytes = 256 << 20
+)
 
+// module is the code of one app. It is in engine.compiled from the moment its
+// compile begins, so a call that needs the same code finds it and waits for
+// the compile instead of making a second one.
 type module struct {
+	// The compiled code and err are written once, under the lock, before done is
+	// closed, and read by anyone only after done is closed. A module that failed
+	// to compile is not in engine.compiled any more.
 	wazero.CompiledModule
-	running int
+	err  error
+	done chan struct{}
+
+	size    int    // bytes of WebAssembly, counted in engine.bytes
+	running int    // calls that hold it, and its own compile while that runs
 	used    uint64 // the larger the later
 }
 
@@ -162,39 +181,92 @@ func (r *Runtime) Run(codeHash [32]byte, code []byte, req state.Request, store s
 	return c.response, nil
 }
 
-// compile gives the code to run; leave has to follow. Of the code that does
-// not run, what was not used for the longest time is forgotten.
+// compile gives the code to run; leave has to follow. The first call that needs
+// code which is not there compiles it itself, outside the lock; a call for the
+// same code that comes meanwhile waits for that compile and gets its result. A
+// compile that fails leaves nothing, so the next call tries again.
 func (r *engine) compile(hash [32]byte, code []byte) (*module, error) {
+	m, mine, err := r.enter(hash, len(code))
+	if err != nil {
+		return nil, err
+	}
+	if mine {
+		r.build(hash, m, code)
+	}
+	<-m.done
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m, nil
+}
+
+// enter holds the code of hash for a call. When there is none yet it adds an
+// entry that the caller has to build (mine), after it has made room: of the
+// code that does not run, what was not used for the longest time is forgotten,
+// until the entry fits the limits. The oldest is a single one, whatever order
+// the map is read in, because every call has its own value of used.
+func (r *engine) enter(hash [32]byte, size int) (*module, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.uses++
 	if m, ok := r.compiled[hash]; ok {
 		m.running++
 		m.used = r.uses
-		return m, nil
+		return m, false, nil
 	}
-	for len(r.compiled) >= maxCompiled {
+	for len(r.compiled) >= maxCompiled || r.bytes+size > maxCompiledBytes {
 		var old [32]byte
 		var least *module
-		for h, m := range r.compiled {
-			if m.running == 0 && (least == nil || m.used < least.used) {
-				old, least = h, m
+		for h, c := range r.compiled {
+			if c.running == 0 && (least == nil || c.used < least.used) {
+				old, least = h, c
 			}
 		}
 		if least == nil {
 			break
 		}
 		delete(r.compiled, old)
+		r.bytes -= least.size
+		// Quick: it only lets go of wazero's hold on the code, and no call has it.
 		if err := least.Close(context.Background()); err != nil {
-			return nil, fmt.Errorf("forgetting the code of an app: %w", err)
+			return nil, false, fmt.Errorf("forgetting the code of an app: %w", err)
 		}
 	}
-	m, err := r.rt.CompileModule(context.Background(), code)
+	m := &module{done: make(chan struct{}), size: size, running: 1, used: r.uses}
+	r.compiled[hash] = m
+	r.bytes += size
+	return m, true, nil
+}
+
+// build compiles the code of m, which enter made, and ends the compile for
+// everyone that waits.
+func (r *engine) build(hash [32]byte, m *module, code []byte) {
+	ended := false
+	defer func() {
+		if !ended { // CompileModule panicked: the panic goes on, and nobody waits for ever
+			r.end(hash, m, nil, errors.New("the compile of the app code did not end"))
+		}
+	}()
+	cm, err := r.rt.CompileModule(context.Background(), code)
+	ended = true
 	if err != nil {
-		return nil, fmt.Errorf("app code is not a valid WebAssembly module: %w", err)
+		err = fmt.Errorf("app code is not a valid WebAssembly module: %w", err)
 	}
-	r.compiled[hash] = &module{m, 1, r.uses}
-	return r.compiled[hash], nil
+	r.end(hash, m, cm, err)
+}
+
+// end gives the result of a compile to m and wakes up the calls that wait for
+// it. A compile that failed is forgotten: those calls get its error, and a call
+// that comes later makes a new entry.
+func (r *engine) end(hash [32]byte, m *module, cm wazero.CompiledModule, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m.CompiledModule, m.err = cm, err
+	if err != nil {
+		delete(r.compiled, hash)
+		r.bytes -= m.size
+	}
+	close(m.done)
 }
 
 func (r *engine) leave(m *module) {
