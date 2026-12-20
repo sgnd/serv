@@ -1,0 +1,1206 @@
+package wasm
+
+import (
+	"bytes"
+	"fmt"
+
+	"github.com/sgnd/serv/internal/rv"
+)
+
+// meter rewrites a module so that it counts its own work. The rewrite is a
+// function of the bytes of the module alone, so its count is the same on every
+// computer, for the compiler and the interpreter of any version of wazero.
+//
+// Work is counted in units: a plain instruction is one, and unitsPerStep units
+// are one step. The units left are in a new global, which the module exports
+// as counterName. Each function keeps them in a new local: it loads the global
+// when it starts and after every call, and stores it before every call, before
+// every way out and before it stops. Host functions charge the global.
+//
+// The code of a function is cut into regions: from the start of the function,
+// of a loop, of an arm of an if, or from after an end or a br_if, to the next
+// such point. Every branch lands at the start of a region, so a region that
+// begins runs to its end, unless it traps. Each region begins with a charge of
+// the weights of all its instructions, and when the count goes below zero the
+// function stores it and runs unreachable: a counter below zero after a trap
+// tells that the units ran out. An instruction whose work grows with its
+// operand (memory.grow, memory.fill, table.grow and the like) is charged once
+// more right before it runs, for that operand.
+//
+// What it cannot count it refuses, with the reason: opcodes and sections it
+// does not know, SIMD, threads, exceptions, tail calls, more than one memory, a
+// start function, imports other than functions, and modules above its limits.
+// Every index in the code has to name something of the module as it was
+// written, so that an app cannot name the counter, which is one past them.
+//
+// Two more rules go into the same walk when the runtime uses it: a weight for
+// the depth of calls, taken at the start of a function and given back where it
+// stores the counter on the way out, and one form for the bits of a NaN before
+// a store, a reinterpret and the sign of copysign.
+func meter(code []byte) (metered, error) {
+	if len(code) > maxCode {
+		return metered{}, fmt.Errorf("app code of %d bytes is above the limit of %d", len(code), maxCode)
+	}
+	if !bytes.HasPrefix(code, header) {
+		return metered{}, malformed("it does not start with the header of version 1")
+	}
+	w := &rewriter{out: make([]byte, 0, len(code)+len(code)/2)}
+	w.out = append(w.out, header...)
+	if err := w.sections(&reader{b: code, pos: len(header)}); err != nil {
+		return metered{}, err
+	}
+	return metered{code: w.out, types: w.types}, nil
+}
+
+// metered is a module rewritten by meter.
+type metered struct {
+	code  []byte // the module to compile
+	types int    // the function types it declares: wazero keeps each for the life of its runtime
+}
+
+const (
+	// unitsPerStep is a step of about 10 ns in units: a plain instruction of
+	// compiled code takes about 0.12 ns.
+	unitsPerStep = 64
+
+	// Work that grows with an operand costs what the same work costs a Linux
+	// program: a step for every rv.BytesAStep bytes of memory.copy, memory.fill
+	// and memory.init, the same for the 8 bytes of every entry of table.grow,
+	// table.fill, table.copy and table.init, and rv.PageSteps for every page of
+	// rv.PageSize in a page of 64 KiB that memory.grow asks for.
+	unitsPerByte  = unitsPerStep / rv.BytesAStep
+	unitsPerEntry = 8 * unitsPerByte
+	unitsPerPage  = 65536 / rv.PageSize * rv.PageSteps * unitsPerStep
+
+	// counterName is the export of the global that holds the units left. An
+	// export whose name starts with reservedPrefix is serv's.
+	counterName    = "serv:units"
+	reservedPrefix = "serv:"
+)
+
+// The limits of a module serv runs. A module above one is refused.
+const (
+	maxCode      = 32 << 20 // bytes of WebAssembly; Go apps here are 3 to 5 MB
+	maxRewritten = 64 << 20 // bytes once rewritten; the Go apps of examples grow 1.43 times
+	maxLocals    = 50_000   // parameters and locals of one function
+	maxTable     = 65_536   // entries of a table, at the start and when it grows
+	// maxTypes and maxTypeValues bound the function types of a module and the
+	// parameters and results of one, because wazero keeps every type it was
+	// given, by its text, for the life of its runtime. The Go apps of examples
+	// declare 16 and 17 types. So one module may make a runtime keep at most
+	// maxTypes times maxTypeValues values, about 1.1 MiB of text at most.
+	maxTypes      = 1024
+	maxTypeValues = 128
+	// maxDepth bounds how deep the blocks of a function nest.
+	maxDepth = 4096
+)
+
+// The weights of instructions, in units. An instruction not named here is
+// plain, apart from blocks, loops and ends, which are free. Every region that
+// is charged costs weightCharge more, for the charge itself. BenchmarkPrice
+// measures them: no kind may take more than twice as long for a unit as plain
+// arithmetic does.
+const (
+	weightPlain        = 1
+	weightCharge       = 2 // a subtraction, a comparison and a branch not taken
+	weightCount        = 2 // clz and ctz
+	weightMultiply     = 4
+	weightBrTable      = 4
+	weightFloat        = 8  // arithmetic and comparisons of f32 and f64
+	weightConvert      = 16 // between integers and floats, between f32 and f64, and reinterpret
+	weightCall         = 16
+	weightTruncSat     = 16 // a float to an integer, saturating
+	weightPopcnt       = 32
+	weightDivide       = 32 // div and rem of i32 and i64
+	weightCallIndirect = 32
+	weightFloatDivide  = 64 // div and sqrt of f32 and f64
+	weightTruncate     = 64 // a float to an integer, with a trap
+)
+
+var header = []byte("\x00asm\x01\x00\x00\x00")
+
+func malformed(format string, a ...any) error {
+	return fmt.Errorf("app code is not a valid WebAssembly module: "+format, a...)
+}
+
+// refused is a module that may be valid WebAssembly, but whose steps serv does
+// not count.
+func refused(what string) error {
+	return fmt.Errorf("serv does not count the steps of %s", what)
+}
+
+// Section ids.
+const (
+	secCustom    = 0
+	secType      = 1
+	secImport    = 2
+	secFunction  = 3
+	secTable     = 4
+	secMemory    = 5
+	secGlobal    = 6
+	secExport    = 7
+	secStart     = 8
+	secElement   = 9
+	secCode      = 10
+	secData      = 11
+	secDataCount = 12
+	secTag       = 13
+)
+
+// sectionRank is the place each section must have; 0 is a section that is
+// not known.
+var sectionRank = [...]int{
+	secType: 1, secImport: 2, secFunction: 3, secTable: 4, secMemory: 5, secGlobal: 6,
+	secExport: 7, secStart: 8, secElement: 9, secDataCount: 10, secCode: 11, secData: 12,
+}
+
+// Value types.
+const (
+	i32       = 0x7f
+	i64       = 0x7e
+	f32       = 0x7d
+	f64       = 0x7c
+	v128      = 0x7b
+	funcref   = 0x70
+	externref = 0x6f
+)
+
+// rewriter is the state of one rewrite.
+type rewriter struct {
+	out []byte
+
+	types        int
+	params       []uint32 // of each type
+	funcImports  uint32
+	funcs        uint32 // imported and defined
+	funcTypes    []byte // the function section, to read the type of each code again
+	tables       uint32
+	memories     uint32
+	globals      uint32 // of the module as written: the counter is the next one
+	elements     uint32
+	data         uint32
+	hasDataCount bool
+	sawCode      bool
+
+	wroteGlobals, wroteExports bool
+
+	// Reused from one function to the next.
+	body, region, open []byte
+}
+
+func (w *rewriter) sections(r *reader) error {
+	last := 0
+	tail := -1 // where the custom sections at the end of the output begin
+	for r.pos < len(r.b) {
+		start := r.pos
+		id := r.byte()
+		size := r.u32()
+		if r.err != nil {
+			return r.err
+		}
+		if uint64(size) > uint64(len(r.b)-r.pos) {
+			return malformed("section %d is longer than the code", id)
+		}
+		raw := r.b[start : r.pos+int(size)]
+		p := &reader{b: r.b[r.pos : r.pos+int(size)]}
+		r.pos += int(size)
+		if id == secCustom {
+			// What it holds means nothing to the code: wazero reads names and
+			// debug information from it. It stays as it is.
+			if tail < 0 {
+				tail = len(w.out)
+			}
+			w.out = append(w.out, raw...)
+			continue
+		}
+		tail = -1
+		if id == secTag {
+			return refused("exceptions")
+		}
+		if int(id) >= len(sectionRank) || sectionRank[id] == 0 {
+			return malformed("section id %d is unknown", id)
+		}
+		if sectionRank[id] <= last {
+			return malformed("section %d comes out of order or twice", id)
+		}
+		last = sectionRank[id]
+		if last > sectionRank[secGlobal] {
+			w.writeGlobals(nil, 0)
+		}
+		if last > sectionRank[secExport] {
+			w.writeExports(nil, 0)
+		}
+		keep := true // the section stays as it is
+		var err error
+		switch id {
+		case secType:
+			err = w.typeSection(p)
+		case secImport:
+			err = w.importSection(p)
+		case secFunction:
+			err = w.functionSection(p)
+		case secTable:
+			err, keep = w.tableSection(p), false
+		case secMemory:
+			err = w.memorySection(p)
+		case secGlobal:
+			err, keep = w.globalSection(p), false
+		case secExport:
+			err, keep = w.exportSection(p), false
+		case secStart:
+			err = refused("a start function: it runs before serv can give it units")
+		case secElement:
+			err = w.elementSection(p)
+		case secDataCount:
+			w.data, w.hasDataCount = p.u32(), true
+		case secCode:
+			err, keep = w.codeSection(p), false
+		case secData:
+			err = w.dataSection(p)
+		}
+		if err == nil {
+			err = p.err
+		}
+		if err == nil && p.pos != len(p.b) {
+			err = malformed("section %d has bytes after its end", id)
+		}
+		if err != nil {
+			return err
+		}
+		if keep {
+			w.out = append(w.out, raw...)
+		}
+		if len(w.out) > maxRewritten {
+			return tooLarge()
+		}
+	}
+	// The counter's sections go before the custom sections at the end, so that
+	// the module ends as it was written: wazero refuses a module that ends in a
+	// custom section of no data, and has to refuse the rewrite of it too.
+	var end []byte
+	if tail >= 0 && !w.wroteExports {
+		end = bytes.Clone(w.out[tail:])
+		w.out = w.out[:tail]
+	}
+	w.writeGlobals(nil, 0)
+	w.writeExports(nil, 0)
+	w.out = append(w.out, end...)
+	if w.funcs > w.funcImports && !w.sawCode {
+		return malformed("it has %d functions and no code for them", w.funcs-w.funcImports)
+	}
+	return nil
+}
+
+func tooLarge() error {
+	return fmt.Errorf("app code would be above %d bytes once it counts its steps", maxRewritten)
+}
+
+func (w *rewriter) typeSection(p *reader) error {
+	n := p.u32()
+	if n > maxTypes {
+		return fmt.Errorf("app code declares %d function types, above the limit of %d", n, maxTypes)
+	}
+	w.types = int(n)
+	w.params = make([]uint32, 0, n)
+	for i := uint32(0); i < n && p.err == nil; i++ {
+		switch form := p.byte(); form {
+		case 0x60:
+		case 0x4e, 0x4f, 0x50, 0x5e, 0x5f:
+			return refused("types of the GC proposal")
+		default:
+			return malformed("type %d has form 0x%02x", i, form)
+		}
+		params := p.u32()
+		for j := uint32(0); j < params && p.err == nil; j++ {
+			if err := p.valueType(); err != nil {
+				return err
+			}
+		}
+		results := p.u32()
+		if uint64(params)+uint64(results) > maxTypeValues && p.err == nil {
+			return fmt.Errorf("app code declares a type of %d parameters and results, above the limit of %d", uint64(params)+uint64(results), maxTypeValues)
+		}
+		for j := uint32(0); j < results && p.err == nil; j++ {
+			if err := p.valueType(); err != nil {
+				return err
+			}
+		}
+		w.params = append(w.params, params)
+	}
+	return nil
+}
+
+func (w *rewriter) importSection(p *reader) error {
+	n := p.u32()
+	for i := uint32(0); i < n && p.err == nil; i++ {
+		p.name()
+		p.name()
+		switch kind := p.byte(); kind {
+		case 0x00:
+			if t := p.u32(); p.err == nil && int(t) >= w.types {
+				return malformed("import %d is of type %d of %d", i, t, w.types)
+			}
+			w.funcImports++
+		case 0x01, 0x02, 0x03, 0x04:
+			return refused("an import other than a function: serv gives an app functions only")
+		default:
+			if p.err == nil {
+				return malformed("import %d is of kind 0x%02x", i, kind)
+			}
+		}
+	}
+	w.funcs = w.funcImports
+	return nil
+}
+
+func (w *rewriter) functionSection(p *reader) error {
+	n := p.u32()
+	for i := uint32(0); i < n && p.err == nil; i++ {
+		if t := p.u32(); p.err == nil && int(t) >= w.types {
+			return malformed("function %d is of type %d of %d", i, t, w.types)
+		}
+	}
+	if uint64(w.funcs)+uint64(n) >= 1<<32 {
+		return malformed("it has too many functions")
+	}
+	w.funcs += n
+	w.funcTypes = p.b
+	return nil
+}
+
+// tableSection gives every table a maximum of maxTable entries, so that
+// table.grow beyond it answers -1, as the standard lets it.
+func (w *rewriter) tableSection(p *reader) error {
+	n := p.u32()
+	s := appendU32(nil, n)
+	for i := uint32(0); i < n && p.err == nil; i++ {
+		ref := p.byte()
+		if ref != funcref && ref != externref {
+			if p.err == nil {
+				return refused(fmt.Sprintf("tables of type 0x%02x", ref))
+			}
+			break
+		}
+		flags := p.byte()
+		switch {
+		case flags > 3:
+			return refused("tables of 64-bit indexes")
+		case flags > 1:
+			return refused("shared tables")
+		}
+		lo, hi := p.u32(), uint32(maxTable)
+		if flags == 1 {
+			hi = min(p.u32(), maxTable)
+		}
+		if p.err == nil && lo > maxTable {
+			return fmt.Errorf("app code starts a table with %d entries, above the limit of %d", lo, maxTable)
+		}
+		s = appendU32(appendU32(append(s, ref, 1), lo), hi)
+		w.tables++
+	}
+	w.out = appendSection(w.out, secTable, s)
+	return nil
+}
+
+func (w *rewriter) memorySection(p *reader) error {
+	n := p.u32()
+	if n > 1 {
+		return refused("more than one memory")
+	}
+	for i := uint32(0); i < n && p.err == nil; i++ {
+		switch flags := p.byte(); {
+		case flags > 3:
+			return refused("a memory of 64-bit addresses")
+		case flags > 1:
+			return refused("shared memory")
+		case flags == 1:
+			p.u32()
+		}
+		p.u32()
+		w.memories++
+	}
+	return nil
+}
+
+func (w *rewriter) globalSection(p *reader) error {
+	n := p.u32()
+	entries := p.pos
+	for i := uint32(0); i < n && p.err == nil; i++ {
+		if err := p.valueType(); err != nil {
+			return err
+		}
+		if mut := p.byte(); mut > 1 && p.err == nil {
+			return malformed("global %d has mutability %d", i, mut)
+		}
+		// Its first value may read only the globals before it.
+		if err := w.constant(p, i); err != nil {
+			return err
+		}
+	}
+	if p.err != nil {
+		return p.err
+	}
+	w.globals = n
+	w.writeGlobals(p.b[entries:], n)
+	return nil
+}
+
+// writeGlobals writes the global section once: the globals of the module,
+// then the counter. A module without globals gets it where its section would
+// have been.
+func (w *rewriter) writeGlobals(entries []byte, n uint32) {
+	if w.wroteGlobals {
+		return
+	}
+	w.wroteGlobals = true
+	s := append(appendU32(nil, n+1), entries...)
+	s = append(s, i64, 1, opI64Const, 0, opEnd) // mutable, starts at 0
+	w.out = appendSection(w.out, secGlobal, s)
+}
+
+func (w *rewriter) exportSection(p *reader) error {
+	n := p.u32()
+	entries := p.pos
+	for i := uint32(0); i < n && p.err == nil; i++ {
+		name := p.name()
+		kind := p.byte()
+		x := p.u32()
+		if p.err != nil {
+			break
+		}
+		if bytes.HasPrefix(name, []byte(reservedPrefix)) {
+			return refused(fmt.Sprintf("an app that exports %q: names that start with %q are serv's", name, reservedPrefix))
+		}
+		var limit uint32
+		switch kind {
+		case 0x00:
+			limit = w.funcs
+		case 0x01:
+			limit = w.tables
+		case 0x02:
+			limit = w.memories
+		case 0x03:
+			limit = w.globals
+		case 0x04:
+			return refused("exceptions")
+		default:
+			return malformed("export %d is of kind 0x%02x", i, kind)
+		}
+		if x >= limit {
+			return malformed("export %q names index %d of %d", name, x, limit)
+		}
+	}
+	if p.err != nil {
+		return p.err
+	}
+	w.writeExports(p.b[entries:], n)
+	return nil
+}
+
+// writeExports writes the export section once: the exports of the module, then
+// the counter.
+func (w *rewriter) writeExports(entries []byte, n uint32) {
+	if w.wroteExports {
+		return
+	}
+	w.wroteExports = true
+	s := append(appendU32(nil, n+1), entries...)
+	s = append(appendU32(s, uint32(len(counterName))), counterName...)
+	s = appendU32(append(s, 0x03), w.globals)
+	w.out = appendSection(w.out, secExport, s)
+}
+
+func (w *rewriter) elementSection(p *reader) error {
+	n := p.u32()
+	for i := uint32(0); i < n && p.err == nil; i++ {
+		flags := p.u32()
+		if flags > 7 {
+			if p.err == nil {
+				return malformed("element segment %d has flags %d", i, flags)
+			}
+			break
+		}
+		if flags == 2 || flags == 6 {
+			if t := p.u32(); p.err == nil && t >= w.tables {
+				return malformed("element segment %d names table %d of %d", i, t, w.tables)
+			}
+		}
+		if flags&1 == 0 { // active: where it goes
+			if err := w.constant(p, w.globals); err != nil {
+				return err
+			}
+		}
+		if flags&3 != 0 { // a kind of element or a type of reference
+			kind := p.byte()
+			if flags < 4 && kind != 0x00 && p.err == nil {
+				return malformed("element segment %d is of kind 0x%02x", i, kind)
+			}
+			if flags >= 4 && kind != funcref && kind != externref && p.err == nil {
+				return malformed("element segment %d holds type 0x%02x", i, kind)
+			}
+		}
+		count := p.u32()
+		for j := uint32(0); j < count && p.err == nil; j++ {
+			if flags < 4 {
+				if f := p.u32(); p.err == nil && f >= w.funcs {
+					return malformed("element segment %d names function %d of %d", i, f, w.funcs)
+				}
+			} else if err := w.constant(p, w.globals); err != nil {
+				return err
+			}
+		}
+	}
+	w.elements = n
+	return nil
+}
+
+func (w *rewriter) dataSection(p *reader) error {
+	n := p.u32()
+	if w.hasDataCount && p.err == nil && n != w.data {
+		return malformed("it has %d data segments and counts %d", n, w.data)
+	}
+	for i := uint32(0); i < n && p.err == nil; i++ {
+		switch flags := p.u32(); flags {
+		case 0:
+			if err := w.constant(p, w.globals); err != nil {
+				return err
+			}
+		case 1:
+		case 2:
+			if p.u32() != 0 && p.err == nil {
+				return refused("more than one memory")
+			}
+			if err := w.constant(p, w.globals); err != nil {
+				return err
+			}
+		default:
+			if p.err == nil {
+				return malformed("data segment %d has flags %d", i, flags)
+			}
+		}
+		p.skip(p.u32())
+	}
+	return nil
+}
+
+// constant reads a constant expression: one instruction, then end. It may
+// read a global below globals only, so never the counter.
+func (w *rewriter) constant(p *reader, globals uint32) error {
+	switch op := p.byte(); op {
+	case 0x41:
+		p.s32()
+	case opI64Const:
+		p.s64()
+	case 0x43:
+		p.skip(4)
+	case 0x44:
+		p.skip(8)
+	case 0xd0:
+		if t := p.byte(); t != funcref && t != externref && p.err == nil {
+			return malformed("ref.null of type 0x%02x", t)
+		}
+	case 0xd2:
+		if f := p.u32(); p.err == nil && f >= w.funcs {
+			return malformed("ref.func of function %d of %d", f, w.funcs)
+		}
+	case opGlobalGet:
+		if g := p.u32(); p.err == nil && g >= globals {
+			return malformed("a constant reads global %d of %d", g, globals)
+		}
+	default:
+		if p.err == nil {
+			return refused(fmt.Sprintf("a constant expression with opcode 0x%02x", op))
+		}
+	}
+	if end := p.byte(); end != opEnd && p.err == nil {
+		return refused("a constant expression of more than one instruction")
+	}
+	return p.err
+}
+
+// codeSection writes the rewritten code straight into the output. The size of
+// the section is written in five bytes once it is known, as LEB128 allows.
+func (w *rewriter) codeSection(p *reader) error {
+	n := p.u32()
+	if p.err != nil {
+		return p.err
+	}
+	if n != w.funcs-w.funcImports {
+		return malformed("it has %d functions and code for %d", w.funcs-w.funcImports, n)
+	}
+	w.sawCode = true
+	w.out = append(w.out, secCode, 0, 0, 0, 0, 0)
+	sizeAt := len(w.out) - 5
+	w.out = appendU32(w.out, n)
+	types := &reader{b: w.funcTypes}
+	types.u32()
+	for i := uint32(0); i < n && p.err == nil; i++ {
+		size := p.u32()
+		if p.err != nil || uint64(size) > uint64(len(p.b)-p.pos) {
+			return malformed("the code of function %d is longer than its section", w.funcImports+i)
+		}
+		t := types.u32()
+		if types.err != nil || int(t) >= len(w.params) {
+			return malformed("function %d has no type", w.funcImports+i)
+		}
+		f := function{w: w, in: reader{b: p.b[p.pos : p.pos+int(size)]}, body: w.body[:0], region: w.region[:0], open: w.open[:0]}
+		p.pos += int(size)
+		err := f.rewrite(w.params[t])
+		w.body, w.region, w.open = f.body, f.region, f.open
+		if err != nil {
+			return fmt.Errorf("function %d: %w", w.funcImports+i, err)
+		}
+		w.out = append(appendU32(w.out, uint32(len(f.body))), f.body...)
+		if len(w.out) > maxRewritten {
+			return tooLarge()
+		}
+	}
+	size := uint32(len(w.out) - sizeAt - 5)
+	for i := range 5 {
+		w.out[sizeAt+i] = byte(size>>(7*i))&0x7f | 0x80
+	}
+	w.out[sizeAt+4] &^= 0x80
+	return nil
+}
+
+// function is the rewrite of the code of one function.
+type function struct {
+	w  *rewriter
+	in reader
+
+	body   []byte // what is written of the rewrite
+	region []byte // the instructions of the region not charged yet
+	weight uint64 // of the region
+	open   []byte // the kind of every block that is open: block, loop, if or else
+
+	locals  uint32 // parameters and locals of the function as written
+	counter uint32 // the local that holds the units left
+	scratch uint32 // an i32 local for an operand that is charged
+}
+
+func (f *function) rewrite(params uint32) error {
+	if err := f.localDecls(params); err != nil {
+		return err
+	}
+	f.body = f.load(f.body)
+	for {
+		if f.in.pos == len(f.in.b) {
+			return malformed("a function has no end")
+		}
+		done, err := f.instruction()
+		if err == nil {
+			err = f.in.err
+		}
+		if err != nil {
+			return err
+		}
+		if len(f.w.out)+len(f.body)+len(f.region) > maxRewritten {
+			return tooLarge()
+		}
+		if done {
+			if f.in.pos != len(f.in.b) {
+				return malformed("a function has bytes after its end")
+			}
+			return nil
+		}
+	}
+}
+
+// localDecls copies the locals and adds the counter and the scratch local.
+func (f *function) localDecls(params uint32) error {
+	n := f.in.u32()
+	start := f.in.pos
+	total := uint64(params)
+	for i := uint32(0); i < n && f.in.err == nil; i++ {
+		total += uint64(f.in.u32())
+		if err := f.in.valueType(); err != nil {
+			return err
+		}
+		if total > maxLocals {
+			return fmt.Errorf("it has more than %d parameters and locals", maxLocals)
+		}
+	}
+	if f.in.err != nil {
+		return f.in.err
+	}
+	if total > maxLocals {
+		return fmt.Errorf("it has more than %d parameters and locals", maxLocals)
+	}
+	f.locals = uint32(total)
+	f.counter, f.scratch = f.locals, f.locals+1
+	f.body = append(appendU32(f.body, n+2), f.in.b[start:f.in.pos]...)
+	f.body = append(f.body, 1, i64, 1, i32)
+	return nil
+}
+
+// Opcodes the rewrite writes or acts on.
+const (
+	opUnreachable = 0x00
+	opBlock       = 0x02
+	opLoop        = 0x03
+	opIf          = 0x04
+	opElse        = 0x05
+	opEnd         = 0x0b
+	opBr          = 0x0c
+	opBrIf        = 0x0d
+	opBrTable     = 0x0e
+	opReturn      = 0x0f
+	opCall        = 0x10
+	opLocalGet    = 0x20
+	opLocalSet    = 0x21
+	opLocalTee    = 0x22
+	opGlobalGet   = 0x23
+	opGlobalSet   = 0x24
+	opI64Const    = 0x42
+	opI64LtS      = 0x53
+	opI64Sub      = 0x7d
+	opI64Mul      = 0x7e
+	opI64ExtendU  = 0xad
+	opPrefixMisc  = 0xfc
+)
+
+// instruction reads one instruction and writes it with what the rewrite puts
+// around it. It tells when it was the end of the function.
+func (f *function) instruction() (done bool, err error) {
+	in := &f.in
+	start := in.pos
+	op := in.byte()
+	weight := uint64(weightPlain)
+	var (
+		closes bool   // a region starts after it
+		exits  bool   // it may leave the function: the counter is stored first
+		calls  bool   // the counter is stored first and loaded after
+		per    uint64 // units for each unit of the i32 operand on top
+	)
+	switch op {
+	case opUnreachable, 0x01, 0x1a, 0x1b: // unreachable, nop, drop, select
+	case opBlock, opLoop, opIf:
+		if err := f.blockType(); err != nil {
+			return false, err
+		}
+		if len(f.open) == maxDepth {
+			return false, fmt.Errorf("its blocks nest deeper than %d", maxDepth)
+		}
+		f.open = append(f.open, op)
+		if op != opIf {
+			weight = 0
+		}
+		closes = op != opBlock
+	case opElse:
+		if len(f.open) == 0 || f.open[len(f.open)-1] != opIf {
+			return false, malformed("else without if")
+		}
+		f.open[len(f.open)-1] = opElse
+		closes = true
+	case opEnd:
+		weight, closes = 0, true
+		if len(f.open) == 0 {
+			done, exits = true, true
+		} else {
+			f.open = f.open[:len(f.open)-1]
+		}
+	case opBr, opBrIf:
+		exits, err = f.label()
+		closes = op == opBrIf
+	case opBrTable:
+		weight = weightBrTable
+		n := in.u32()
+		if uint64(n) >= uint64(len(in.b)-in.pos) {
+			return false, malformed("br_table with %d labels", n)
+		}
+		for i := uint32(0); i <= n && in.err == nil; i++ {
+			out, err := f.label()
+			if err != nil {
+				return false, err
+			}
+			exits = exits || out
+		}
+	case opReturn:
+		exits = true
+	case opCall:
+		weight, calls = weightCall, true
+		err = f.index(in.u32(), f.w.funcs, "function")
+	case 0x11: // call_indirect
+		weight, calls = weightCallIndirect, true
+		if err = f.index(in.u32(), uint32(f.w.types), "type"); err == nil {
+			err = f.index(in.u32(), f.w.tables, "table")
+		}
+	case 0x1c: // select with a type
+		if n := in.byte(); n != 1 && in.err == nil {
+			return false, malformed("select with %d types", n)
+		}
+		err = in.valueType()
+	case opLocalGet, opLocalSet, opLocalTee:
+		err = f.index(in.u32(), f.locals, "local")
+	case opGlobalGet, opGlobalSet:
+		err = f.index(in.u32(), f.w.globals, "global")
+	case 0x25, 0x26: // table.get, table.set
+		err = f.index(in.u32(), f.w.tables, "table")
+	case 0x3f: // memory.size
+		err = f.memory()
+	case 0x40: // memory.grow
+		err, per = f.memory(), unitsPerPage
+	case 0x41:
+		in.s32()
+	case opI64Const:
+		in.s64()
+	case 0x43:
+		in.skip(4)
+	case 0x44:
+		in.skip(8)
+	case 0xd0: // ref.null
+		if t := in.byte(); t != funcref && t != externref && in.err == nil {
+			return false, malformed("ref.null of type 0x%02x", t)
+		}
+	case 0xd1: // ref.is_null
+	case 0xd2: // ref.func
+		err = f.index(in.u32(), f.w.funcs, "function")
+	case opPrefixMisc:
+		weight, per, err = f.misc()
+	case 0x06, 0x07, 0x08, 0x09, 0x0a, 0x18, 0x19, 0x1f:
+		return false, refused("exceptions")
+	case 0x12, 0x13, 0x15:
+		return false, refused("tail calls")
+	case 0x14, 0xd3, 0xd4, 0xd5, 0xd6:
+		return false, refused("typed function references")
+	case 0xfb:
+		return false, refused("the GC proposal")
+	case 0xfd:
+		return false, refused("SIMD")
+	case 0xfe:
+		return false, refused("threads")
+	default:
+		switch {
+		case 0x28 <= op && op <= 0x3e: // loads and stores
+			err = f.memarg()
+		case 0x45 <= op && op <= 0xc4: // numbers
+			weight = numberWeight(op)
+		default:
+			return false, malformed("opcode 0x%02x is unknown", op)
+		}
+	}
+	if err != nil || in.err != nil {
+		return false, err
+	}
+	switch {
+	case per != 0:
+		f.region = f.chargeOperand(f.region, per)
+	case exits || calls:
+		f.region = f.store(f.region)
+	}
+	f.region = append(f.region, in.b[start:in.pos]...)
+	if calls {
+		f.region = f.load(f.region)
+	}
+	f.weight += weight
+	if closes {
+		f.close()
+	}
+	return done, nil
+}
+
+// numberWeight is the weight of an instruction on numbers, 0x45 to 0xc4.
+func numberWeight(op byte) uint64 {
+	switch {
+	case 0x6d <= op && op <= 0x70, 0x7f <= op && op <= 0x82: // div and rem
+		return weightDivide
+	case op == 0x91 || op == 0x95 || op == 0x9f || op == 0xa3: // sqrt and div of floats
+		return weightFloatDivide
+	case 0xa8 <= op && op <= 0xab, 0xae <= op && op <= 0xb1: // trunc of a float to an integer
+		return weightTruncate
+	case op == 0x69 || op == 0x7b:
+		return weightPopcnt
+	case op == 0x67 || op == 0x68 || op == 0x79 || op == 0x7a:
+		return weightCount
+	case op == 0x6c || op == 0x7e:
+		return weightMultiply
+	case 0xb2 <= op && op <= 0xbf:
+		return weightConvert
+	case 0x5b <= op && op <= 0x66, 0x8b <= op && op <= 0xa6:
+		return weightFloat
+	}
+	return weightPlain
+}
+
+// misc reads an instruction of prefix 0xfc: its weight, and its price for each
+// unit of its operand. Its code is one byte, as wazero's compiler reads it.
+func (f *function) misc() (weight, per uint64, err error) {
+	in := &f.in
+	code := in.byte()
+	switch code {
+	case 0, 1, 2, 3, 4, 5, 6, 7: // saturating float to integer
+		return weightTruncSat, 0, nil
+	case 8: // memory.init
+		if err := f.dataIndex(); err != nil {
+			return 0, 0, err
+		}
+		return weightPlain, unitsPerByte, f.memory()
+	case 9: // data.drop
+		return weightPlain, 0, f.dataIndex()
+	case 10: // memory.copy
+		if err := f.memory(); err != nil {
+			return 0, 0, err
+		}
+		return weightPlain, unitsPerByte, f.memory()
+	case 11: // memory.fill
+		return weightPlain, unitsPerByte, f.memory()
+	case 12: // table.init
+		if err := f.index(in.u32(), f.w.elements, "element segment"); err != nil {
+			return 0, 0, err
+		}
+		return weightPlain, unitsPerEntry, f.index(in.u32(), f.w.tables, "table")
+	case 13: // elem.drop
+		return weightPlain, 0, f.index(in.u32(), f.w.elements, "element segment")
+	case 14: // table.copy
+		if err := f.index(in.u32(), f.w.tables, "table"); err != nil {
+			return 0, 0, err
+		}
+		return weightPlain, unitsPerEntry, f.index(in.u32(), f.w.tables, "table")
+	case 15, 17: // table.grow, table.fill
+		return weightPlain, unitsPerEntry, f.index(in.u32(), f.w.tables, "table")
+	case 16: // table.size
+		return weightPlain, 0, f.index(in.u32(), f.w.tables, "table")
+	}
+	if in.err != nil {
+		return 0, 0, in.err
+	}
+	return 0, 0, refused(fmt.Sprintf("instruction 0xfc 0x%02x", code))
+}
+
+func (f *function) blockType() error {
+	in := &f.in
+	switch b := in.peek(); {
+	case b == 0x40 || b == i32 || b == i64 || b == f32 || b == f64 || b == funcref || b == externref:
+		in.pos++
+		return nil
+	case b == v128:
+		return refused("SIMD")
+	case b >= 0x40 && b < 0x80:
+		return refused(fmt.Sprintf("a block of type 0x%02x", b))
+	}
+	return f.index(in.s33(), uint32(f.w.types), "type")
+}
+
+// label reads the depth of a branch, and tells whether it leaves the function.
+func (f *function) label() (bool, error) {
+	l := f.in.u32()
+	depth := uint32(len(f.open))
+	if f.in.err == nil && l > depth {
+		return false, malformed("a branch to depth %d in %d blocks", l, depth)
+	}
+	return l == depth, nil
+}
+
+func (f *function) memarg() error {
+	align := f.in.u32()
+	f.in.u32()
+	if align >= 0x40 && f.in.err == nil {
+		return refused("more than one memory")
+	}
+	return nil
+}
+
+// memory reads the memory of an instruction: one byte, 0, as wazero reads it.
+func (f *function) memory() error {
+	if b := f.in.byte(); b != 0 && f.in.err == nil {
+		return refused("more than one memory")
+	}
+	return nil
+}
+
+func (f *function) dataIndex() error {
+	if !f.w.hasDataCount {
+		return malformed("memory.init or data.drop without a data count section")
+	}
+	return f.index(f.in.u32(), f.w.data, "data segment")
+}
+
+// index checks that x names one of the n things of its kind in the module as
+// written. The counter is one past them: an index to it is refused here,
+// although the rewrite would make it valid.
+func (f *function) index(x, n uint32, kind string) error {
+	if f.in.err == nil && x >= n {
+		return malformed("%s %d of %d", kind, x, n)
+	}
+	return nil
+}
+
+// close ends a region: its charge, then its instructions. A region of no
+// weight holds only blocks, loops and ends, and is not charged.
+func (f *function) close() {
+	if f.weight > 0 {
+		f.body = f.charge(f.body, f.weight+weightCharge)
+	}
+	f.body = append(f.body, f.region...)
+	f.region, f.weight = f.region[:0], 0
+}
+
+// load copies the counter from the global into the local.
+func (f *function) load(b []byte) []byte {
+	b = appendU32(append(b, opGlobalGet), f.w.globals)
+	return appendU32(append(b, opLocalSet), f.counter)
+}
+
+// store copies the counter from the local into the global.
+func (f *function) store(b []byte) []byte {
+	b = appendU32(append(b, opLocalGet), f.counter)
+	return appendU32(append(b, opGlobalSet), f.w.globals)
+}
+
+// charge takes weight units off the counter, and stops below zero.
+func (f *function) charge(b []byte, weight uint64) []byte {
+	b = appendU32(append(b, opLocalGet), f.counter)
+	b = appendS64(append(b, opI64Const), int64(weight))
+	return f.stopBelowZero(append(b, opI64Sub))
+}
+
+// chargeOperand takes per units for each unit of the i32 on top of the stack
+// off the counter, and leaves that i32 where it was.
+func (f *function) chargeOperand(b []byte, per uint64) []byte {
+	b = appendU32(append(b, opLocalTee), f.scratch)
+	b = appendU32(append(b, opLocalGet), f.counter)
+	b = appendU32(append(b, opLocalGet), f.scratch)
+	b = appendS64(append(b, opI64ExtendU, opI64Const), int64(per))
+	return f.stopBelowZero(append(b, opI64Mul, opI64Sub))
+}
+
+// stopBelowZero keeps the count on top of the stack in the local counter, and
+// stops when it is below zero.
+func (f *function) stopBelowZero(b []byte) []byte {
+	b = appendU32(append(b, opLocalTee), f.counter)
+	b = append(b, opI64Const, 0, opI64LtS, opIf, 0x40)
+	return append(f.store(b), opUnreachable, opEnd)
+}
+
+// reader reads WebAssembly. Its first error stays, and every read after it
+// gives zero, so a caller may look at err once, before it acts on what it read.
+type reader struct {
+	b   []byte
+	pos int
+	err error
+}
+
+func (r *reader) fail(err error) {
+	if r.err == nil {
+		r.err = err
+	}
+	r.pos = len(r.b)
+}
+
+func (r *reader) peek() byte {
+	if r.pos >= len(r.b) {
+		return 0
+	}
+	return r.b[r.pos]
+}
+
+func (r *reader) byte() byte {
+	if r.pos >= len(r.b) {
+		r.fail(malformed("it ends in the middle"))
+		return 0
+	}
+	r.pos++
+	return r.b[r.pos-1]
+}
+
+func (r *reader) skip(n uint32) {
+	if uint64(n) > uint64(len(r.b)-r.pos) {
+		r.fail(malformed("it ends in the middle"))
+		return
+	}
+	r.pos += int(n)
+}
+
+// leb reads a number of at most bits bits in LEB128, as the standard has it:
+// at most ceil(bits/7) bytes, and in the last byte, the bits above the number
+// are zero, or for a signed number copies of its sign.
+func (r *reader) leb(bits uint, signed bool) uint64 {
+	var v uint64
+	for shift := uint(0); ; shift += 7 {
+		b := r.byte()
+		if r.err != nil {
+			return 0
+		}
+		v |= uint64(b&0x7f) << shift
+		if shift+7 >= bits { // the last byte there may be
+			left := bits - shift // bits of the number in it
+			extra := b & 0x7f >> left
+			sign := b&(1<<(left-1)) != 0
+			ok := b&0x80 == 0 && extra == 0
+			if signed {
+				ok = b&0x80 == 0 && (!sign && extra == 0 || sign && extra == 0x7f>>left)
+			}
+			if !ok {
+				r.fail(malformed("a number of %d bits is too long", bits))
+				return 0
+			}
+			if signed && sign && shift+left < 64 {
+				v |= ^uint64(0) << (shift + left)
+			}
+			return v
+		}
+		if b&0x80 == 0 {
+			if signed && b&0x40 != 0 {
+				v |= ^uint64(0) << (shift + 7)
+			}
+			return v
+		}
+	}
+}
+
+func (r *reader) u32() uint32 { return uint32(r.leb(32, false)) }
+func (r *reader) s32()        { r.leb(32, true) }
+func (r *reader) s64()        { r.leb(64, true) }
+
+// s33 reads a block type that is the index of a type. A negative one is
+// refused: the types that are single bytes were read before.
+func (r *reader) s33() uint32 {
+	v := int64(r.leb(33, true))
+	if v < 0 && r.err == nil {
+		r.fail(refused(fmt.Sprintf("a block of type %d", v)))
+	}
+	return uint32(v)
+}
+
+func (r *reader) name() []byte {
+	n := r.u32()
+	start := r.pos
+	r.skip(n)
+	return r.b[start:r.pos]
+}
+
+func (r *reader) valueType() error {
+	switch t := r.byte(); t {
+	case i32, i64, f32, f64, funcref, externref:
+	case v128:
+		return refused("SIMD")
+	default:
+		if r.err == nil {
+			return refused(fmt.Sprintf("values of type 0x%02x", t))
+		}
+	}
+	return r.err
+}
+
+func appendU32(b []byte, v uint32) []byte {
+	for v >= 0x80 {
+		b = append(b, byte(v)|0x80)
+		v >>= 7
+	}
+	return append(b, byte(v))
+}
+
+func appendS64(b []byte, v int64) []byte {
+	for {
+		c := byte(v & 0x7f)
+		v >>= 7
+		if v == 0 && c&0x40 == 0 || v == -1 && c&0x40 != 0 {
+			return append(b, c)
+		}
+		b = append(b, c|0x80)
+	}
+}
+
+func appendSection(b []byte, id byte, payload []byte) []byte {
+	return append(appendU32(append(b, id), uint32(len(payload))), payload...)
+}
