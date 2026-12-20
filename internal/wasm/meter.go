@@ -88,7 +88,7 @@ const (
 	// parameters and results of one, because wazero keeps every type it was
 	// given, by its text, for the life of its runtime. The Go apps of examples
 	// declare 16 and 17 types. So one module may make a runtime keep at most
-	// maxTypes times maxTypeValues values, about half a MiB of text.
+	// maxTypes times maxTypeValues values, about 1.1 MiB of text at most.
 	maxTypes      = 1024
 	maxTypeValues = 128
 	// maxDepth bounds how deep the blocks of a function nest.

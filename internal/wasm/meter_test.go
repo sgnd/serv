@@ -142,6 +142,21 @@ var calls = wasm(
 		code(noLocals(), 0x42, 0xe4, 0x00, 0x10, 0, 0x41, 7, 0x0b)),
 )
 
+// exitBy is (func (export "f") (param i32) (result i32) (call $g (local.get 0)))
+// with $g of the given body, (param i32) (result i32). The branches of the
+// bodies below leave $g by its own label, so the counter must be stored
+// before they leave, or $g gives its units back to f.
+func exitBy(g ...byte) []byte {
+	return wasm(
+		sec(secType, functype(tI32, tI32)),
+		sec(secFunction, leb(0), leb(0)),
+		sec(secExport, export("f", 0, 0)),
+		sec(secCode,
+			code(noLocals(), 0x20, 0, 0x10, 1, 0x0b),
+			code(noLocals(), g...)),
+	)
+}
+
 // grows is (memory 1 2) (func (export "f") (param i32) (result i32)
 // (memory.grow (local.get 0))) and (func (export "fill") (param i32) (result i32)
 // (memory.fill (i32.const 0) (i32.const 7) (local.get 0)) (i32.const 0)).
@@ -301,6 +316,13 @@ func TestEveryPathIsCharged(t *testing.T) {
 		{"memory.grow that fails", grows, "f", 5, 0xffffffff, 4 + 5*unitsPerPage},
 		{"memory.fill", grows, "fill", 1000, 0, 5 + 2 + 1000*unitsPerByte},
 		{"code after a branch", skipped, "f", 0, 1, 5 + 3},
+		// exitBy: f is 1+16+2, its call gives 19 with what $g used.
+		// br_if 0 that leaves: 1+1+1, +2; one that does not: then 1+1, +2.
+		{"br_if that leaves the function", exitBy(0x41, 5, 0x20, 0, 0x0d, 0, 0x1a, 0x41, 6, 0x0b), "f", 1, 5, 19 + 5},
+		{"br_if that stays in the function", exitBy(0x41, 5, 0x20, 0, 0x0d, 0, 0x1a, 0x41, 6, 0x0b), "f", 0, 6, 19 + 5 + 4},
+		{"br that leaves the function", exitBy(0x41, 7, 0x0c, 0, 0x0b), "f", 0, 7, 19 + 4},
+		{"br out of a block that leaves the function", exitBy(0x02, 0x40, 0x41, 7, 0x0c, 1, 0x0b, 0x41, 8, 0x0b), "f", 0, 7, 19 + 4},
+		{"br_table that leaves the function", exitBy(0x41, 7, 0x20, 0, 0x0e, 1, 0, 0, 0x0b), "f", 0, 7, 19 + 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want, _, wantErr := runUnits(t, rt, tc.code, 0, tc.fn, tc.arg)
