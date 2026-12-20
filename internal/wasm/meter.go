@@ -180,6 +180,7 @@ type rewriter struct {
 
 func (w *rewriter) sections(r *reader) error {
 	last := 0
+	tail := -1 // where the custom sections at the end of the output begin
 	for r.pos < len(r.b) {
 		start := r.pos
 		id := r.byte()
@@ -196,9 +197,13 @@ func (w *rewriter) sections(r *reader) error {
 		if id == secCustom {
 			// What it holds means nothing to the code: wazero reads names and
 			// debug information from it. It stays as it is.
+			if tail < 0 {
+				tail = len(w.out)
+			}
 			w.out = append(w.out, raw...)
 			continue
 		}
+		tail = -1
 		if id == secTag {
 			return refused("exceptions")
 		}
@@ -259,8 +264,17 @@ func (w *rewriter) sections(r *reader) error {
 			return tooLarge()
 		}
 	}
+	// The counter's sections go before the custom sections at the end, so that
+	// the module ends as it was written: wazero refuses a module that ends in a
+	// custom section of no data, and has to refuse the rewrite of it too.
+	var end []byte
+	if tail >= 0 && !w.wroteExports {
+		end = bytes.Clone(w.out[tail:])
+		w.out = w.out[:tail]
+	}
 	w.writeGlobals(nil, 0)
 	w.writeExports(nil, 0)
+	w.out = append(w.out, end...)
 	if w.funcs > w.funcImports && !w.sawCode {
 		return malformed("it has %d functions and no code for them", w.funcs-w.funcImports)
 	}

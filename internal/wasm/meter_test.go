@@ -721,26 +721,33 @@ func TestTheRewriteIsBounded(t *testing.T) {
 	}
 }
 
-// A table may grow only to the limit: table.grow then answers -1, as the
-// standard lets it.
+// A table may grow only to the limit, also when it says it may grow further:
+// table.grow then answers -1, as the standard lets it.
 func TestATableGrowsToTheLimitOnly(t *testing.T) {
-	// (table 1 funcref) (func (export "f") (param i32) (result i32)
-	// (table.grow (ref.null func) (local.get 0)))
-	code := wasm(
-		sec(secType, functype(tI32, tI32)),
-		sec(secFunction, leb(0)),
-		sec(secTable, []byte{funcref, 0, 1}),
-		sec(secExport, export("f", 0, 0)),
-		sec(secCode, code(noLocals(), 0xd0, funcref, 0x20, 0, 0xfc, 15, 0, 0x0b)),
-	)
 	rt := testRuntime(t)
-	got, _, err := runUnits(t, rt, mustMeter(t, code), 1<<40, "f", maxTable)
-	if err != nil || int32(got[0]) != -1 {
-		t.Errorf("growing past the limit gave %v, %v; want -1", got, err)
-	}
-	got, _, err = runUnits(t, rt, mustMeter(t, code), 1<<40, "f", maxTable-1)
-	if err != nil || got[0] != 1 {
-		t.Errorf("growing to the limit gave %v, %v; want 1", got, err)
+	for name, table := range map[string][]byte{
+		"no maximum":                {funcref, 0, 1},
+		"a maximum above the limit": {funcref, 1, 1, 0x80, 0x80, 0x08},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// (table 1 funcref) (func (export "f") (param i32) (result i32)
+			// (table.grow (ref.null func) (local.get 0)))
+			code := mustMeter(t, wasm(
+				sec(secType, functype(tI32, tI32)),
+				sec(secFunction, leb(0)),
+				sec(secTable, table),
+				sec(secExport, export("f", 0, 0)),
+				sec(secCode, code(noLocals(), 0xd0, funcref, 0x20, 0, 0xfc, 15, 0, 0x0b)),
+			))
+			got, _, err := runUnits(t, rt, code, 1<<40, "f", maxTable)
+			if err != nil || int32(got[0]) != -1 {
+				t.Errorf("growing past the limit gave %v, %v; want -1", got, err)
+			}
+			got, _, err = runUnits(t, rt, code, 1<<40, "f", maxTable-1)
+			if err != nil || got[0] != 1 {
+				t.Errorf("growing to the limit gave %v, %v; want 1", got, err)
+			}
+		})
 	}
 }
 
