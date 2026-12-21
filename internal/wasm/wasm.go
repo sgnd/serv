@@ -15,6 +15,7 @@ import (
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
+	"golang.org/x/sys/cpu"
 
 	"github.com/sgnd/serv/internal/rv"
 	"github.com/sgnd/serv/internal/state"
@@ -115,8 +116,8 @@ func New(ctx context.Context) (r *Runtime, err error) {
 // wazero takes where it has no compiler, stops calls at a depth of its own:
 // a node there would come to another state.
 func newRuntime(ctx context.Context) (*Runtime, error) {
-	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
-		return nil, fmt.Errorf("WebAssembly apps run on amd64 and arm64 only, not on %s", runtime.GOARCH)
+	if err := processorError(runtime.GOARCH, cpu.X86.HasSSE41); err != nil {
+		return nil, err
 	}
 	config := wazero.NewRuntimeConfigCompiler().
 		WithCoreFeatures(api.CoreFeaturesV2 &^ api.CoreFeatureSIMD).
@@ -141,6 +142,20 @@ func newRuntime(ctx context.Context) (*Runtime, error) {
 		return nil, errors.Join(fmt.Errorf("setting up the serv imports: %w", err), rt.Close(ctx))
 	}
 	return r, nil
+}
+
+// processorError tells why WebAssembly apps cannot run on a processor of
+// arch, or nil. wazero's compiler runs on amd64 with SSE4.1 and on arm64
+// (internal/platform/platform.go of wazero), and its code for amd64 uses
+// SSE4.1 without a check: elsewhere that code would stop the node.
+func processorError(arch string, sse41 bool) error {
+	switch {
+	case arch != "amd64" && arch != "arm64":
+		return fmt.Errorf("WebAssembly apps run on amd64 and arm64 only, not on %s", arch)
+	case arch == "amd64" && !sse41:
+		return errors.New("WebAssembly apps need SSE4.1 on amd64")
+	}
+	return nil
 }
 
 func (r *Runtime) Close(ctx context.Context) error { return r.rt.Close(ctx) }

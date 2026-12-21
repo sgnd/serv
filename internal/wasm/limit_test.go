@@ -109,6 +109,27 @@ func TestDepthIsACount(t *testing.T) {
 	}
 }
 
+// A runtime is made only on a processor wazero's compiler runs on: amd64 with
+// SSE4.1, and arm64. Elsewhere wazero would take its interpreter, which stops
+// calls at another depth, or the compiled code would stop the node.
+func TestOnlyProcessorsOfTheCompilerRunApps(t *testing.T) {
+	for _, tc := range []struct {
+		arch  string
+		sse41 bool
+		want  string // empty: it runs apps
+	}{
+		{"arm64", false, ""},
+		{"amd64", true, ""},
+		{"amd64", false, "WebAssembly apps need SSE4.1 on amd64"},
+		{"riscv64", false, "WebAssembly apps run on amd64 and arm64 only, not on riscv64"},
+	} {
+		err := processorError(tc.arch, tc.sse41)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || err.Error() != tc.want) {
+			t.Errorf("%s, SSE4.1 %v: %v, want %q", tc.arch, tc.sse41, err, tc.want)
+		}
+	}
+}
+
 // recursive is a module whose serv_call calls f(0). f(n) has the given i64
 // locals after n, calls f(n+1) first, and then would run body, which may call
 // g, a function that does nothing. So f calls itself for ever, with the
