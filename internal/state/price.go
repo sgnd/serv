@@ -5,7 +5,8 @@ package state
 // every node charges alike.
 
 // MaxRequestSteps is the most steps one request may take: about ten seconds
-// of the RISC-V machine. Bytes that system calls move count as steps.
+// of the RISC-V machine, five of WebAssembly. Bytes that system calls and host
+// calls move count as steps.
 const MaxRequestSteps = 500_000_000
 
 // ValueSteps is what a look at a stored value costs beside its bytes.

@@ -118,8 +118,9 @@ const (
 	// maxTypes and maxTypeValues bound the function types of a module and the
 	// parameters and results of one, because wazero keeps every type it was
 	// given, by its text, for the life of its runtime. The Go apps of examples
-	// declare 16 and 17 types. So one module may make a runtime keep at most
-	// maxTypes times maxTypeValues values, about 1.1 MiB of text at most.
+	// declare 16 and 17 types. The rewrite adds at most one type for each of
+	// them. So one module may make a runtime keep at most twice maxTypes times
+	// maxTypeValues values, about 2.2 MiB of text at most.
 	maxTypes      = 1024
 	maxTypeValues = 128
 	// maxDepth bounds how deep the blocks of a function nest.

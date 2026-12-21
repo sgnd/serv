@@ -13,8 +13,17 @@
 //
 //	GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o app.wasm .
 //
-// An app must not depend on the wall clock, random numbers, goroutine timing
-// or map order for what it stores or answers: every node must get the same result.
+// Every node must get the same result from a request, and serv gives an app
+// nothing that could differ: the time it reads is that of the request, its
+// clock counts the steps of the call and moves to the end of a sleep, and its
+// random numbers come from the request, so they are the same on every node
+// and not for secrets. A NaN it stores, or looks at bit by bit, is
+// 0x7ff8000000000000.
+//
+// A request may take 500 million steps, a step being 64 plain instructions;
+// host calls, SQL and random bytes cost steps too. Calls may go 64 MiB of
+// frames deep, and memory is 128 MiB. A request that runs longer or calls
+// deeper fails, the same way on every node, and changes nothing.
 package serv
 
 import (

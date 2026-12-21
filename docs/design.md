@@ -224,6 +224,26 @@ official RISC-V tests, a claim bound to an app's log (today the two sides
 are given the same program by hand), who may be a node for which app, and
 payment.
 
+### WebAssembly apps
+
+Since v0.22.0 an app of WebAssembly counts its own work. Every node
+rewrites the code when it compiles it (`internal/wasm/meter.go`). The log
+keeps the bytes the owner sent, and the rewrite follows from those bytes and
+the version of serv alone, so the count is the same on every processor and
+with any version of wazero.
+
+| What | How |
+|---|---|
+| A step | 64 plain instructions, about 10 ns; division, floats, calls and the like weigh more (`BenchmarkPrice`). The code is cut into regions that run to their end once entered, and a region is charged in full when it begins |
+| The limit | 500 million steps a request, for an entry and a question alike, as for a Linux program. At the limit the call fails with "the app did not finish in 500000000 steps", on every node in the same region, and writes nothing |
+| A call | Gets an instance of its own. What the instance starts with costs what it costs a Linux program: a page of 64 KiB 2048 steps, data and table entries a step for every 16 bytes. Then `_initialize` and `serv_call` run |
+| Host calls and SQL | 50 steps a call and a step for every 16 bytes it moves; a look at a stored value 300 more; a write 1200 more and a step for every 4 bytes; a statement of SQL what it costs a Linux program. The numbers are in `internal/state/price.go` |
+| Depth | Each function has a frame weight, an upper bound of the stack a call of it takes: 256 bytes and 16 for each parameter, local and instruction. The calls that run may weigh 64 MiB; one more fails with "the app calls deeper than it may" |
+| NaN | Where the bits of a float can be seen (a store, a reinterpret, the sign of copysign), a NaN is 0x7ff8000000000000, or 0x7fc00000 as f32 |
+| WASI | serv's own: no arguments, environment or files. The wall clock is the time of the request; the clock of the call counts a nanosecond a step and moves to the alarm of a sleep; random bytes come from the request. Output is dropped. Anything else answers "not open" or "not there". Each function costs a call, random bytes a step for every 16 more |
+| Refused, with the reason | SIMD, threads, tail calls, exceptions, a start function, more than one memory, imports other than functions, code above 32 MiB |
+| Processors | amd64 and arm64. Elsewhere wazero has only an interpreter, which stops calls at a depth of its own |
+
 ## Private apps
 
 Each app has a data key of 256 bits. An entry is sealed with it before it
@@ -313,11 +333,10 @@ names another owner than before starts the app anew.
 
 - **Every write is a transaction.** Gas and one block of waiting (about 0.2 to 2 seconds on a layer 2, 12 seconds on Ethereum). The 2 MB example app took 46 transactions to deploy. A busy write path does not fit.
 - **A node that runs an app reads all of it.** On the chain an app is sealed, see "Private apps"; that it exists, when it writes, and about how much, is seen.
-- **Code must be deterministic.** An app sees a fixed clock and fixed random numbers; it cannot call the network. Ordinary containers are not deterministic, which is why they need the Linux virtual machine above.
+- **Code must be deterministic.** An app sees the time of its request, a clock that counts its steps and random numbers drawn from the request; it cannot call the network. Ordinary containers are not deterministic, which is why they need the Linux virtual machine above.
 - **Someone must run nodes.** Until the operator network exists, that is you, on any computer. That computer is replaceable; it is not yet "nobody's".
 - **A reader trusts the node it asks** until state roots are checked on the chain.
-- **An app of WebAssembly can loop forever** when it is written to: there is no metering for it yet, so only deploy code you trust. A question to it ends after ten seconds, and Linux programs have a limit of steps.
-- **An app of WebAssembly can differ between kinds of processor** in two ways: how deep its calls may go, and the bits of a number that is not one (NaN) when the app stores them. A Linux program has neither.
+- **A node that runs WebAssembly apps is amd64 or arm64.** Elsewhere wazero has no compiler, and its interpreter stops calls at another depth. Linux programs run on any processor.
 - **Apps in one node share that computer.** When it has no memory left the node ends, with all its apps. And apps at names of one domain (`shop.example.com`, `blog.example.com`) can set cookies for each other in a browser, as any two sites there can: give apps that do not trust each other domains of their own.
 - **The services of an app have no sign-in.** They listen on a local address of their own, apart from the one visitors use.
 - **Signatures are the chain's own (secp256k1), not post-quantum.** That waits on the chains.
