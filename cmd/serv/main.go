@@ -75,9 +75,11 @@ Usage:
         Bring up everything one file describes: for each app, build it, start
         a node, put its code and its static site on the chain, and serve.
         The services of a compose file become one app; docker builds them.
-        Run it again after a change: only what changed is written. An app
-        of another account is written into only when the file names it
-        under "owner".
+        The code of every app is checked first, as every node checks it:
+        code no node can run is refused with the reason, and nothing is
+        written. Run it again after a change: only what changed is
+        written. An app of another account is written into only when the
+        file names it under "owner".
 
   serv run [-input file] [-limit steps] program [arguments]
         Run a program in serv's own machine (RISC-V). The program is an
@@ -118,7 +120,8 @@ Usage:
   serv deploy [-node url] file
         Give a running node, at its -services address, the code of the app: WebAssembly, a Linux program
         for RISC-V, a package, or the archive of a container image. The node writes it to the
-        chain; every node of the app then runs it.
+        chain; every node of the app then runs it. Code no node can run is
+        refused first, with the reason, and the node gets nothing.
 
   serv version
 `

@@ -44,6 +44,8 @@ apps:
 | `site` | Folder of the static site |
 | `chain` | `rpc` and `contract` of an EVM chain. Absent: a chain held in memory, lost on exit |
 
+`serv up` checks the code of every app before it writes anything, as every node checks it before the first call. Code no node can run (WebAssembly with SIMD, say, or a module above a limit) is refused with the reason, and nothing goes to the chain. `serv deploy` checks the same way.
+
 Run `serv up` again after a change: only files and code that changed are written.
 
 ### A compose file
