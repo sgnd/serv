@@ -77,8 +77,8 @@ Usage:
         The services of a compose file become one app; docker builds them.
         The code of every app is checked first, with the check every node
         makes before it compiles it: what it refuses is refused with the
-        reason, and nothing is written. Run it again after a change: only what changed is
-        written. An app of another account is written into only when the
+        reason, and nothing is written. Run it again after a change: only
+        what changed is written. An app of another account is written into only when the
         file names it under "owner".
 
   serv run [-input file] [-limit steps] program [arguments]
