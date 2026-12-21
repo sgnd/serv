@@ -18,10 +18,10 @@
 // clock counts the steps of the call and moves to the end of a sleep, and its
 // random numbers come from the request, so they are the same on every node
 // and not for secrets. A NaN it stores, or looks at bit by bit, is
-// 0x7ff8000000000000.
+// 0x7ff8000000000000, or 0x7fc00000 as a float32.
 //
 // A request may take 500 million steps, a step being 64 plain instructions;
-// host calls, SQL and random bytes cost steps too. Calls may go 64 MiB of
+// host calls, SQL and random bytes cost steps too. Calls may go 32 MiB of
 // frames deep, and memory is 128 MiB. A request that runs longer or calls
 // deeper fails, the same way on every node, and changes nothing.
 package serv
