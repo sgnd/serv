@@ -86,17 +86,20 @@ func deepTo(n int64) []byte {
 }
 
 // How deep an app may call is a count of frame weights, the same for an entry
-// and a question and on every processor. A frame weighs 256 bytes and 16 for
-// each parameter, local and instruction: serv_call 256+16*3 = 304, f
-// 256+16*(1+8) = 400. 304 + 167,771 frames of f fit in 64 MiB, one more does not.
+// and a question and on every processor. A frame weighs 4096 bytes and 16 for
+// each value it may hold: 8 instructions each, the variables (the locals,
+// the globals, and 8 of the rewrite and memory) twice for every block, loop or
+// if and twice more, and the parameters and results of its calls. serv_call:
+// 8*2 + 8*3 + 1 = 41 values, 4752 bytes; f: 9*4 + 8*8 + 1 = 101 values, 5712
+// bytes. 4752 + 5,873 frames of f fit in 32 MiB, one more does not.
 func TestDepthIsACount(t *testing.T) {
 	r := newTestRuntime(t)
 	for _, query := range []bool{false, true} {
 		req := state.Request{Query: query}
-		if _, err := r.Run([32]byte{1}, deepTo(167_770), req, memStore{}); err != nil {
+		if _, err := r.Run([32]byte{1}, deepTo(5_872), req, memStore{}); err != nil {
 			t.Errorf("as deep as it may (a question: %v): %v", query, err)
 		}
-		_, err := r.Run([32]byte{2}, deepTo(167_771), req, memStore{})
+		_, err := r.Run([32]byte{2}, deepTo(5_873), req, memStore{})
 		if err == nil || err.Error() != "the app calls deeper than it may" {
 			t.Errorf("a frame deeper (a question: %v): %v", query, err)
 		}
@@ -106,42 +109,127 @@ func TestDepthIsACount(t *testing.T) {
 	}
 }
 
-// A function whose frame holds many values, in locals and on its stack across
-// a call, calls itself until it may not: serv's limit comes first, and never
-// the one of wazero's compiler.
-func TestWazeroNeverStopsFirst(t *testing.T) {
-	const locals, stacked = 1000, 200
-	var body []byte
-	for i := range locals { // local i+1 = n + i
-		body = append(body, 0x20, 0)
-		body = append(body, i64c(int64(i))...)
-		body = append(body, 0x7c, 0x21)
-		body = append(body, leb(uint64(i+1))...)
-	}
-	for i := range stacked {
-		body = append(append(body, 0x20), leb(uint64(i+1))...)
-	}
-	body = append(body, 0x20, 0, 0x42, 1, 0x7c, 0x10, 1) // f(n + 1)
-	for range stacked - 1 {
-		body = append(body, 0x7c)
-	}
-	for i := range locals {
-		body = append(append(append(body, 0x20), leb(uint64(i+1))...), 0x7c)
-	}
-	body = append(body, 0x1a, 0x0b)
-	code := wasm(
+// recursive is a module whose serv_call calls f(0). f(n) has the given i64
+// locals after n, calls f(n+1) first, and then would run body, which may call
+// g, a function that does nothing. So f calls itself for ever, with the
+// frame that body makes it need.
+func recursive(locals int, body []byte) []byte {
+	return wasm(
 		sec(secType, functype("", ""), functype(tI64, "")),
-		sec(secFunction, leb(0), leb(1)),
+		sec(secFunction, leb(0), leb(1), leb(0)),
 		memory1,
 		sec(secExport, export("serv_call", 0, 0)),
 		sec(secCode,
 			code(noLocals(), 0x42, 0, 0x10, 1, 0x0b),
-			code(vec(cat(leb(locals), []byte{i64})), body...)),
+			code(vec(cat(leb(uint64(locals)), []byte{i64})), cat([]byte{0x20, 0, 0x42, 1, 0x7c, 0x10, 1}, body, []byte{0x0b})...),
+			code(noLocals(), 0x0b)),
 	)
-	r := newTestRuntime(t)
-	_, err := r.Run([32]byte{4}, code, state.Request{}, memStore{})
-	if err == nil || err.Error() != "the app calls deeper than it may" {
-		t.Errorf("ended with %.200v", err)
+}
+
+func localGet(i int) []byte { return cat([]byte{0x20}, leb(uint64(i))) }
+func localSet(i int) []byte { return cat([]byte{0x21}, leb(uint64(i))) }
+
+// bump adds one to locals 1 to n.
+func bump(n int) []byte {
+	var b []byte
+	for i := 1; i <= n; i++ {
+		b = cat(b, localGet(i), []byte{0x42, 1, 0x7c}, localSet(i))
+	}
+	return b
+}
+
+// sumAll reads locals 1 to n after a call of g, and drops their sum.
+func sumAll(n int) []byte {
+	b := cat([]byte{0x10, 2}, localGet(1))
+	for i := 2; i <= n; i++ {
+		b = cat(b, localGet(i), []byte{0x7c})
+	}
+	return append(b, 0x1a)
+}
+
+// loopNest is k nested loops, each of which calls g and turns again while n
+// is -1; the innermost adds one to each of the locals.
+func loopNest(k, locals int) []byte {
+	b := bytes.Repeat([]byte{0x03, 0x40, 0x10, 2}, k)
+	b = append(b, bump(locals)...)
+	for range k {
+		b = cat(b, localGet(0), []byte{0x42, 0x7f, 0x51, 0x0d, 0, 0x0b})
+	}
+	return recursive(locals, b)
+}
+
+// merges is k ifs one after the other, each of which sets every local in
+// both arms, and then a call and a read of every local.
+func merges(k, locals int) []byte {
+	var b []byte
+	for range k {
+		b = cat(b, localGet(0), []byte{0x50, 0x04, 0x40})
+		for i := 1; i <= locals; i++ {
+			b = cat(b, localGet(0), localSet(i))
+		}
+		b = append(b, 0x05)
+		b = append(b, bump(locals)...)
+		b = append(b, 0x0b)
+	}
+	return recursive(locals, append(b, sumAll(locals)...))
+}
+
+// branches is k nested blocks that a br_table leaves to any of them, each
+// followed by a change of every local, and then a call and a read of every
+// local.
+func branches(k, locals int) []byte {
+	b := bytes.Repeat([]byte{0x02, 0x40}, k)
+	b = cat(b, localGet(0), []byte{0xa7, 0x0e}, leb(uint64(k-1)))
+	for i := range k {
+		b = append(b, leb(uint64(i))...)
+	}
+	for range k {
+		b = cat(b, []byte{0x0b}, bump(locals))
+	}
+	return recursive(locals, append(b, sumAll(locals)...))
+}
+
+// stacked has many locals, and many values on its stack across the call.
+func stacked(locals, values int) []byte {
+	var b []byte
+	for i := 1; i <= locals; i++ {
+		b = cat(b, localGet(0), i64c(int64(i)), []byte{0x7c}, localSet(i))
+	}
+	for i := 1; i <= values; i++ {
+		b = append(b, localGet(i)...)
+	}
+	b = append(b, 0x10, 2)
+	b = append(b, bytes.Repeat([]byte{0x7c}, values-1)...)
+	return recursive(locals, append(append(b, 0x1a), sumAll(locals)...))
+}
+
+// Functions whose frames hold many values call themselves until they may not:
+// serv's limit comes first, and never the limit of wazero's compiler, on
+// every processor. In wazero's compiler a local that changes in a loop or an
+// arm of an if is a new value where the paths meet, so the frame grows with
+// the locals times the blocks.
+func TestWazeroNeverStopsFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code []byte
+	}{
+		{"50 loops of 50 locals", loopNest(50, 50)},
+		{"100 loops of 100 locals", loopNest(100, 100)},
+		{"200 loops of 200 locals", loopNest(200, 200)},
+		{"300 loops of 300 locals", loopNest(300, 300)},
+		{"50 loops of 300 locals", loopNest(50, 300)},
+		{"300 loops of 50 locals", loopNest(300, 50)},
+		{"200 ifs of 200 locals", merges(200, 200)},
+		{"a br_table to 300 blocks of 100 locals", branches(300, 100)},
+		{"1000 locals and 200 values across a call", stacked(1000, 200)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestRuntime(t)
+			_, err := r.Run(sha256.Sum256(tc.code), tc.code, state.Request{}, memStore{})
+			if err == nil || err.Error() != "the app calls deeper than it may" {
+				t.Errorf("ended with %.200v", err)
+			}
+		})
 	}
 }
 

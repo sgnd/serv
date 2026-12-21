@@ -39,7 +39,8 @@ import (
 // written, so that an app cannot name the counter, which is one past them.
 //
 // How deep an app calls is a count too: every function has a frame weight, an
-// upper bound of the stack one call of it takes, from the function alone. It
+// upper bound of the stack one call of it takes, from the function alone
+// (frameValues). It
 // adds it to a second global, exported as depthName, when it starts, stops
 // when the sum is above maxStack, and takes it off on its way out. So every
 // processor stops a call at the same depth, before wazero's own limit.
@@ -95,14 +96,30 @@ const (
 	depthName      = "serv:depth"
 	reservedPrefix = "serv:"
 
-	// The frame weight of a function is frameBase bytes and frameSlot for each
-	// of its parameters, locals and instructions as written: wazero's compiler
-	// keeps a value in a slot of 8 bytes, and an instruction leaves at most
-	// one value. Their sum may be maxStack, a sixth of the 400 MB at which
-	// wazero's compiler stops a call itself.
-	frameBase = 256
+	// The frame weight of a function is an upper bound of the frame that
+	// wazero's compiler (wazevo, v1.12.0) gives it. That frame is the space for
+	// the arguments and results of its calls, 16 bytes for every register it
+	// saves, a slot for every value it spills, never shared, and 32 bytes
+	// (backend/isa/arm64/machine.go:603-616, backend/isa/amd64/machine.go:
+	// 2371-2388). frameBase covers all but the slots: 32, 16 for each of at
+	// most 64 registers, and the arguments and results of a call, at most
+	// maxTypeValues of 8 bytes each way.
+	//
+	// The values are counted as frameValues says, at frameSlot bytes: a slot
+	// of 8, and as much again for the copies and the temporaries of the
+	// backend.
+	frameBase = 4096
 	frameSlot = 16
-	maxStack  = 64 << 20
+	// valuesPerInstruction is what one instruction as written and the code the
+	// rewrite puts around it make at most: a call_indirect makes about ten
+	// with its region, most instructions one or two.
+	valuesPerInstruction = 8
+
+	// maxStack is the sum the frame weights of the calls that run may reach.
+	// wazero's compiler grows the stack of a call while it is at most
+	// 50,000,000 bytes long (call_engine.go:694-716), so a call never needs
+	// more than that: 32 MiB leaves a half again for what the count misses.
+	maxStack = 32 << 20
 
 	// The NaN of the RISC-V machine (internal/rv/float.go).
 	canonical32 = 0x7fc00000
@@ -208,8 +225,10 @@ type rewriter struct {
 	blockTypes   [][]byte // of each type: the block type of its results, for the block of a body
 	added        [][]byte // types of results alone, after the types of the module, for blockTypes
 	funcImports  uint32
-	funcs        uint32 // imported and defined
-	funcTypes    []byte // the function section, to read the type of each code again
+	funcs        uint32   // imported and defined
+	funcTypes    []byte   // the function section, to read the type of each code again
+	typeOf       []uint32 // the type of each function, imported and defined
+	results      []uint32 // of each type
 	tables       uint32
 	memories     uint32
 	globals      uint32 // of the module as written: the counter is the next one
@@ -369,6 +388,7 @@ func (w *rewriter) typeSection(p *reader) error {
 			}
 		}
 		w.params = append(w.params, params)
+		w.results = append(w.results, results)
 		w.blockTypes = append(w.blockTypes, w.blockType(i, params, p.b[at:p.pos]))
 	}
 	if p.err != nil {
@@ -406,10 +426,12 @@ func (w *rewriter) importSection(p *reader) error {
 		p.name()
 		switch kind := p.byte(); kind {
 		case 0x00:
-			if t := p.u32(); p.err == nil && int(t) >= w.types {
+			t := p.u32()
+			if p.err == nil && int(t) >= w.types {
 				return malformed("import %d is of type %d of %d", i, t, w.types)
 			}
 			w.funcImports++
+			w.typeOf = append(w.typeOf, t)
 		case 0x01, 0x02, 0x03, 0x04:
 			return refused("an import other than a function: serv gives an app functions only")
 		default:
@@ -425,9 +447,11 @@ func (w *rewriter) importSection(p *reader) error {
 func (w *rewriter) functionSection(p *reader) error {
 	n := p.u32()
 	for i := uint32(0); i < n && p.err == nil; i++ {
-		if t := p.u32(); p.err == nil && int(t) >= w.types {
+		t := p.u32()
+		if p.err == nil && int(t) >= w.types {
 			return malformed("function %d is of type %d of %d", i, t, w.types)
 		}
+		w.typeOf = append(w.typeOf, t)
 	}
 	if uint64(w.funcs)+uint64(n) >= 1<<32 {
 		return malformed("it has too many functions")
@@ -752,6 +776,8 @@ type function struct {
 
 	locals       uint32 // parameters and locals of the function as written
 	instructions uint64 // of the function as written, for its frame weight
+	constructs   uint64 // blocks, loops, ifs and work that grows with an operand
+	callValues   uint64 // parameters and results of the calls it makes
 	counter      uint32 // the local that holds the units left
 	scratch      uint32 // an i32 local for an operand that is charged
 	seen32       uint32 // an f32 and an f64 local for a float that may be seen
@@ -795,7 +821,7 @@ func (f *function) rewrite(params uint32, block []byte) error {
 // body. After the end of that block, the one way out: store the counter and
 // take the weight off the depth.
 func (f *function) frame(at int, block []byte) {
-	weight := int64(frameBase + frameSlot*(uint64(f.locals)+f.instructions))
+	weight := int64(frameBase + frameSlot*f.frameValues())
 	f.body = f.store(f.body)
 	f.body = append(f.addDepth(f.body, -weight), opEnd)
 	f.w.tail = append(f.w.tail[:0], f.body[at:]...)
@@ -804,6 +830,28 @@ func (f *function) frame(at int, block []byte) {
 	b = appendS64(append(b, opI64Const), maxStack)
 	b = append(b, opI64GtS, opIf, 0x40, opUnreachable, opEnd, opBlock)
 	f.body = append(append(b, block...), f.w.tail...)
+}
+
+// frameValues counts the values wazero's compiler can make for a call of the
+// function, so that the frame weight is an upper bound of its frame. Its
+// frontend keeps every local, every global, and the base and the length of
+// memory as a variable (frontend/frontend.go:370-451). A variable becomes a
+// new value, a parameter of a block, only where paths meet: a block with more
+// than one way in, or a loop's first block (ssa/builder.go:489-580), and each
+// block, loop, if and work that grows with an operand makes at most two such
+// blocks (frontend/lower.go). So there are at most that many values for every
+// variable, besides those of the entry and the way out of the rewrite;
+// valuesPerInstruction for each instruction and its rewrite; and the
+// parameters and results of every call. The ifs of the rewrite make none:
+// their then arm stops, so the block after one has one way in.
+func (f *function) frameValues() uint64 {
+	variables := uint64(f.locals) + uint64(f.w.globals) + 8 // 4 locals and 2 globals of the rewrite, and memory
+	return variables*(2*f.constructs+2) + valuesPerInstruction*f.instructions + f.callValues
+}
+
+// calls counts the parameters and results of a call of type t.
+func (f *function) calls(t uint32) {
+	f.callValues += uint64(f.w.params[t]) + uint64(f.w.results[t])
 }
 
 // addDepth adds weight to the depth.
@@ -880,6 +928,9 @@ func (f *function) instruction() (done bool, err error) {
 	start := in.pos
 	op := in.byte()
 	f.instructions++
+	if op == opBlock || op == opLoop || op == opIf {
+		f.constructs++
+	}
 	weight := uint64(weightPlain)
 	var (
 		closes bool   // a region starts after it
@@ -930,10 +981,15 @@ func (f *function) instruction() (done bool, err error) {
 	case opReturn: // a branch to the end of the block of the body
 	case opCall:
 		weight, calls = weightCall, true
-		err = f.index(in.u32(), f.w.funcs, "function")
+		x := in.u32()
+		if err = f.index(x, f.w.funcs, "function"); err == nil && in.err == nil {
+			f.calls(f.w.typeOf[x])
+		}
 	case 0x11: // call_indirect
 		weight, calls = weightCallIndirect, true
-		if err = f.index(in.u32(), uint32(f.w.types), "type"); err == nil {
+		y := in.u32()
+		if err = f.index(y, uint32(f.w.types), "type"); err == nil && in.err == nil {
+			f.calls(y)
 			err = f.index(in.u32(), f.w.tables, "table")
 		}
 	case 0x1c: // select with a type
@@ -1002,7 +1058,8 @@ func (f *function) instruction() (done bool, err error) {
 		f.region = f.canonical(f.region, f64)
 	}
 	switch {
-	case per != 0:
+	case per != 0: // wazero makes a loop of most of these
+		f.constructs++
 		f.region = f.chargeOperand(f.region, per)
 	case calls:
 		f.region = f.store(f.region)

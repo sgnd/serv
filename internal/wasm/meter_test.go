@@ -263,16 +263,16 @@ func TestTheRewriteIsAPureFunction(t *testing.T) {
 		code []byte
 		want string
 	}{
-		{"nothing", nothing, "2601acd774c9dbaef8f006ffd44340271e92032df03f99a7d0211382578fc857"},
-		{"forever", forever, "d0cbbcfd62b8dac658bbaed4e6874d5f8889305421eca9b35c0a6f5804fa834d"},
-		{"deep", deep, "95fb81e25b93fa916c4278132303498c49d3b96b8c91ab67f1ba62a95bb02223"},
-		{"sum", sum, "4426b56f385ee018181524a2fc9aecb0d7c7e6db465f9d56d7fd485c1095df2d"},
-		{"choose", choose, "de4dcdfab20d32321c65c6de2037fecec8567c99730883f2cbb080b54bafcbbc"},
-		{"either", either, "782c0ec641fa8d9895b5abe0a71131521328b33d29518236686088f22bbd4aa4"},
-		{"calls", calls, "25192188c364b52221f70071af056dc5a449aabf075fa5a00e023cc6d9322b03"},
-		{"grows", grows, "45c4539f2d8505aa7197001022cfac5b3889099bfbed41928a767c3b2c7f15d3"},
-		{"skipped", skipped, "d92fad6d494b7e988ed22d1b76f3f5d98cdd780697b94f45a69b23921ec19553"},
-		{"pair", pair, "d9c509e00d19590f06e7ea6d4e7c572090effa4cb68401f2c8bddf9de83d5931"},
+		{"nothing", nothing, "1abf51ca5f94cd44d79e35b18ff02df8cc64f93e280c9ecf436213947e7de5b6"},
+		{"forever", forever, "2f213ac4b2839a4604e375a92a5ee2fedfc76433d2128b604197b052af7b13e2"},
+		{"deep", deep, "19ec77f1e130ed4fd2500465d04da3d4ee1923a3b081e7e56c4801809de6f891"},
+		{"sum", sum, "035192a58bf6e6098949eb8de40498844940c4d67ae1d769d2bb6e78e90ab72c"},
+		{"choose", choose, "4be49fbdcb6db6c37a920432bf91bf95c0705195c782c4b4b4e59ce2a10b7314"},
+		{"either", either, "5f2deb6d83bd0dd3000de9a21d2fde3c82ed61126b7562fbfb8d617789eec447"},
+		{"calls", calls, "3dcba1090db1c7aadcc06b2c8f93726a869ca8d1b6c41a2909cb77ce8b5689e6"},
+		{"grows", grows, "a9d2644315de027800a12021b9fc622b543020e92517951c583ad4dbd2596ec2"},
+		{"skipped", skipped, "50e94e7eb2a3baf7cc6f8ed2a184737d4cbc1a6fb54bd4a35dc7b9423555dd55"},
+		{"pair", pair, "bb32c0285a761329bf59a87de416638706aa3c87645f800ba518e9bf1740452d"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var wg sync.WaitGroup
