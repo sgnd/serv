@@ -138,6 +138,10 @@ func (n *Node) Services() http.Handler {
 			return
 		}
 		sum, err := n.Deploy(r.Context(), code)
+		if refused := (codeRefused{}); errors.As(err, &refused) {
+			http.Error(w, refused.Error(), http.StatusUnprocessableEntity)
+			return
+		}
 		if err != nil {
 			slog.Error("deploy failed", "err", err)
 			http.Error(w, "deploy failed; the node's log has the reason", http.StatusBadGateway) // the error may hold the RPC address

@@ -180,6 +180,7 @@ func TestAServerWithItsFiles(t *testing.T) {
 	ctx := context.Background()
 	ledger, app := &chain.Mem{Now: func() uint64 { return 1_700_000_000 }}, chain.AppID{4}
 	first := node.New(ledger, app, chain.Address{1}, &Runner{})
+	first.SetCheck(Check)
 	if _, err := first.Deploy(ctx, code); err != nil {
 		t.Fatal(err)
 	}
@@ -205,6 +206,7 @@ func TestAServerWithItsFiles(t *testing.T) {
 		}
 	}
 	late := node.New(ledger, app, chain.Address{2}, &Runner{})
+	late.SetCheck(Check)
 	if err := late.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}

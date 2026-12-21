@@ -253,6 +253,7 @@ func TestANodeThatReplaysTheLogHasTheSameServer(t *testing.T) {
 	ctx := context.Background()
 	ledger, app := &chain.Mem{Now: func() uint64 { return 1_700_000_000 }}, chain.AppID{7}
 	first := node.New(ledger, app, chain.Address{1}, &Runner{})
+	first.SetCheck(Check)
 	if _, err := first.Deploy(ctx, code); err != nil {
 		t.Fatal(err)
 	}
@@ -273,6 +274,8 @@ func TestANodeThatReplaysTheLogHasTheSameServer(t *testing.T) {
 	asked := hits(first) // a question on one node only
 
 	late := node.New(ledger, app, chain.Address{2}, &Runner{})
+
+	late.SetCheck(Check)
 	if err := late.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -347,6 +350,7 @@ func TestFormsOfAnAnswer(t *testing.T) {
 func TestHeadersThroughANode(t *testing.T) {
 	code := program(t, "counter-server")
 	n := node.New(&chain.Mem{}, chain.AppID{9}, chain.Address{1}, &Runner{})
+	n.SetCheck(Check)
 	if _, err := n.Deploy(context.Background(), code); err != nil {
 		t.Fatal(err)
 	}
@@ -399,6 +403,7 @@ func TestARequestCannotPoseAsAnotherSender(t *testing.T) {
 	code := program(t, "counter-server")
 	ctx := context.Background()
 	n := node.New(&chain.Mem{}, chain.AppID{3}, chain.Address{1}, &Runner{})
+	n.SetCheck(Check)
 	if _, err := n.Deploy(ctx, code); err != nil {
 		t.Fatal(err)
 	}

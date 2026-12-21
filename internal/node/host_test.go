@@ -114,6 +114,7 @@ func TestHostRunsWhatItIsTold(t *testing.T) {
 func TestHostLetsRequestsFinish(t *testing.T) {
 	app := asked{make(chan struct{}), make(chan struct{})}
 	n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{1}, app)
+	n.SetCheck(anyCode)
 	if _, err := n.Deploy(t.Context(), []byte("code")); err != nil {
 		t.Fatal(err)
 	}
@@ -251,6 +252,7 @@ func TestAppsLeaveTurnsToOthers(t *testing.T) {
 			r = slow{}
 		}
 		n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{1}, r)
+		n.SetCheck(anyCode)
 		if _, err := n.Deploy(t.Context(), []byte("code")); err != nil {
 			t.Error(err)
 		}

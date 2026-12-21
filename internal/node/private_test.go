@@ -373,6 +373,8 @@ func TestAPrivateAppKeepsTheRulesOfAPublicOne(t *testing.T) {
 	owner := chain.Address{1}
 	open := New(&chain.Mem{Now: at}, chain.AppID{9}, owner, nil)
 	sealed := New(&chain.Mem{Now: at}, chain.AppID{9}, owner, nil)
+	open.SetCheck(anyCode)
+	sealed.SetCheck(anyCode)
 	key := readingKey(t)
 	sealed.Read(owner, key)
 	if _, err := sealed.SetReaders(ctx, []seal.Public{key.Public()}); err != nil {

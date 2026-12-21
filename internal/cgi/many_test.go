@@ -53,6 +53,7 @@ func TestTwentyAppsInOneNode(t *testing.T) {
 		names = append(names, name)
 		list = append(list, node.App{Name: name})
 		n := node.New(c, id(name), chain.Address{1}, &Runner{})
+		n.SetCheck(Check)
 		began := time.Now()
 		if _, err := n.Deploy(ctx, code); err != nil {
 			t.Fatal(err)
@@ -76,6 +77,7 @@ func TestTwentyAppsInOneNode(t *testing.T) {
 	nodes := map[string]*node.Node{}
 	h := &node.Host{Follow: time.Second, Open: func(ctx context.Context, app node.App) (*node.Node, func(), error) {
 		n := node.New(c, id(app.Name), chain.Address{2}, &Runner{})
+		n.SetCheck(Check)
 		mu.Lock()
 		nodes[app.Name] = n
 		mu.Unlock()

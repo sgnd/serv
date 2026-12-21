@@ -17,6 +17,7 @@ import (
 func TestQuestionsBesideRequests(t *testing.T) {
 	c := &chain.Mem{}
 	n := node.New(c, chain.AppID{1}, chain.Address{1}, &Runner{})
+	n.SetCheck(Check)
 	ctx := t.Context()
 	if _, err := n.Deploy(ctx, program(t, "counter-server")); err != nil {
 		t.Fatal(err)
@@ -62,6 +63,7 @@ func TestQuestionsBesideRequests(t *testing.T) {
 	}
 	wg.Wait()
 	again := node.New(c, chain.AppID{1}, chain.Address{2}, &Runner{})
+	again.SetCheck(Check)
 	if err := again.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
