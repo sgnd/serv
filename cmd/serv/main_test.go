@@ -1,14 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/evm"
@@ -24,6 +33,15 @@ const accountKey = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2
 // dialled and asked for an owner. Nothing can be sent to it.
 func fakeChain(t *testing.T, owner chain.Address) string {
 	t.Helper()
+	url, _ := askedChain(t, owner)
+	return url
+}
+
+// askedChain is fakeChain, and tells the methods it was called with, in order.
+func askedChain(t *testing.T, owner chain.Address) (url string, asked func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var methods []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var call struct {
 			Method string `json:"method"`
@@ -32,6 +50,9 @@ func fakeChain(t *testing.T, owner chain.Address) string {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		mu.Lock()
+		methods = append(methods, call.Method)
+		mu.Unlock()
 		answer := `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"not answered by this test"}}`
 		switch call.Method {
 		case "eth_chainId":
@@ -43,7 +64,11 @@ func fakeChain(t *testing.T, owner chain.Address) string {
 		_, _ = w.Write([]byte(answer))
 	}))
 	t.Cleanup(srv.Close)
-	return srv.URL
+	return srv.URL, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(methods)
+	}
 }
 
 // An app that the host would refuse is refused before its runtime is made:
@@ -73,6 +98,201 @@ func TestAnAppOfSomebodyElseBuildsNoRuntime(t *testing.T) {
 			}
 			if built != 0 {
 				t.Errorf("%d runtimes were made for an app that is refused", built)
+			}
+		})
+	}
+}
+
+// leb is n in the unsigned LEB128 of WebAssembly.
+func leb(n int) []byte {
+	var b []byte
+	for {
+		c := byte(n & 0x7f)
+		if n >>= 7; n == 0 {
+			return append(b, c)
+		}
+		b = append(b, c|0x80)
+	}
+}
+
+// section is a section of a module: its id, its size and its content.
+func section(id byte, content ...byte) []byte {
+	return append(append([]byte{id}, leb(len(content))...), content...)
+}
+
+// app is a WebAssembly module with one function, exported as serv_call, whose
+// body is code.
+func app(code ...byte) []byte {
+	export := append(append([]byte{1, 9}, "serv_call"...), 0, 0)
+	body := append(append([]byte{0}, code...), 0x0b) // no locals; end
+	m := []byte("\x00asm\x01\x00\x00\x00")
+	m = append(m, section(1, 1, 0x60, 0, 0)...) // one type: no parameters, no results
+	m = append(m, section(3, 1, 0)...)          // one function of it
+	m = append(m, section(7, export...)...)
+	return append(m, section(10, append(append([]byte{1}, leb(len(body))...), body...)...)...)
+}
+
+// refusedCode is code that no node runs, and what the refusal names.
+var refusedCode = []struct {
+	name, reason string
+	code         []byte
+}{
+	{"SIMD", "SIMD", app(append(append([]byte{0xfd, 0x0c}, make([]byte, 16)...), 0x1a)...)}, // v128.const 0; drop
+	{"over a limit", "1025 function types", func() []byte {
+		types := leb(1025)
+		for range 1025 {
+			types = append(types, 0x60, 0, 0)
+		}
+		return append([]byte("\x00asm\x01\x00\x00\x00"), section(1, types...)...)
+	}()},
+	{"not WebAssembly", "not a valid WebAssembly module", []byte("an app, honestly")},
+}
+
+// linuxCode starts as a Linux program does. It is no WebAssembly.
+var linuxCode = []byte("\x7fELF and then not a module")
+
+// serv up checks the code of every app before it sends anything to the chain:
+// code no node can run would be there for good, and fail at every call. App a
+// is fine; it is not written either, since b is refused.
+func TestServUpChecksTheCodeFirst(t *testing.T) {
+	alone(t)
+	t.Setenv("SERV_KEY", accountKey)
+	for _, c := range refusedCode {
+		t.Run(c.name, func(t *testing.T) {
+			url, asked := askedChain(t, chain.Address{}) // nobody has the apps yet: serv would create them
+			dir := t.TempDir()
+			for name, code := range map[string][]byte{"good.wasm": app(), "bad.wasm": c.code} {
+				if err := os.WriteFile(filepath.Join(dir, name), code, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file := filepath.Join(dir, "serv.yaml")
+			yaml := fmt.Sprintf("chain:\n  rpc: %s\n  contract: \"0x0900000000000000000000000000000000000000\"\napps:\n"+
+				"  a:\n    listen: 127.0.0.1:0\n    code: good.wasm\n  b:\n    listen: localhost:0\n    code: bad.wasm\n", url)
+			if err := os.WriteFile(file, []byte(yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var said bytes.Buffer
+			err := run(t.Context(), []string{"up", "-f", file}, &said, &said)
+			if err == nil || !strings.Contains(err.Error(), "b: bad.wasm: ") || !strings.Contains(err.Error(), c.reason) {
+				t.Errorf("serv up does not refuse the code of b for %q: %v", c.reason, err)
+			}
+			for _, m := range asked() {
+				if m != "eth_chainId" && m != "eth_call" {
+					t.Errorf("serv up went on to %s before it refused the code: %v", m, asked())
+					break
+				}
+			}
+		})
+	}
+}
+
+// Code serv up takes is written as it was given: each node rewrites a module
+// to count its steps when it compiles it, and that rewrite never goes on the
+// chain. A Linux program is no WebAssembly and is not looked at as one.
+func TestServUpWritesTheCodeAsGiven(t *testing.T) {
+	alone(t)
+	dir := t.TempDir()
+	codes := map[string][]byte{"module.wasm": app(), "program": linuxCode}
+	for name, code := range codes {
+		if err := os.WriteFile(filepath.Join(dir, name), code, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(dir, "serv.yaml")
+	yaml := "apps:\n  a:\n    listen: 127.0.0.1:0\n    code: module.wasm\n  b:\n    listen: localhost:0\n    code: program\n"
+	if err := os.WriteFile(file, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	said := &lockedBuffer{}
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, []string{"up", "-f", file}, said, said) }()
+	want := map[string]string{}
+	for app, name := range map[string]string{"a": "module.wasm", "b": "program"} {
+		want[app] = fmt.Sprintf("serv: %s: code deployed, %d bytes, hash %x\n", app, len(codes[name]), sha256.Sum256(codes[name]))
+	}
+	for end := time.Now().Add(time.Minute); !strings.Contains(said.String(), want["a"]) || !strings.Contains(said.String(), want["b"]); time.Sleep(10 * time.Millisecond) {
+		select {
+		case err := <-done:
+			t.Fatalf("serv up ended: %v\n%s", err, said.String())
+		default:
+		}
+		if time.Now().After(end) {
+			t.Fatalf("serv up did not write the code as given; it said:\n%s", said.String())
+		}
+	}
+	stop()
+	<-done
+}
+
+// lockedBuffer is a buffer that one goroutine writes and another reads.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// serv deploy checks the code before it gives it to the node, which would
+// write it to the chain at once; and code it takes reaches the node as given.
+func TestServDeployChecksTheCodeFirst(t *testing.T) {
+	var mu sync.Mutex
+	var got [][]byte
+	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		got = append(got, body)
+		mu.Unlock()
+		sum := sha256.Sum256(body)
+		_, _ = io.WriteString(w, hex.EncodeToString(sum[:]))
+	}))
+	t.Cleanup(node.Close)
+	deploy := func(t *testing.T, code []byte) ([][]byte, error) {
+		t.Helper()
+		mu.Lock()
+		got = nil
+		mu.Unlock()
+		file := filepath.Join(t.TempDir(), "code")
+		if err := os.WriteFile(file, code, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := run(t.Context(), []string{"deploy", "-node", node.URL, file}, io.Discard, io.Discard)
+		mu.Lock()
+		defer mu.Unlock()
+		return got, err
+	}
+	for _, c := range refusedCode {
+		t.Run(c.name, func(t *testing.T) {
+			sent, err := deploy(t, c.code)
+			if err == nil || !strings.Contains(err.Error(), c.reason) {
+				t.Errorf("serv deploy does not refuse the code for %q: %v", c.reason, err)
+			}
+			if len(sent) != 0 {
+				t.Errorf("serv deploy gave the node code it refused, %d times", len(sent))
+			}
+		})
+	}
+	for name, code := range map[string][]byte{"a module": app(), "a Linux program": linuxCode} {
+		t.Run(name, func(t *testing.T) {
+			sent, err := deploy(t, code)
+			if err != nil || len(sent) != 1 || !bytes.Equal(sent[0], code) {
+				t.Errorf("serv deploy gave the node %d codes, not the one given: %v", len(sent), err)
 			}
 		})
 	}

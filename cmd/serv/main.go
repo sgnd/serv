@@ -561,6 +561,30 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	defer root.Close() //nolint:errcheck // read only
 
+	// The code of every app is built and checked before anything is sent to
+	// the chain: code that no node can run would be there for good.
+	codes := make(map[string][]byte)
+	for _, name := range slices.Sorted(maps.Keys(cfg.Apps)) {
+		app := cfg.Apps[name]
+		if len(app.Build) > 0 {
+			cmd := exec.CommandContext(ctx, app.Build[0], app.Build[1:]...)
+			cmd.Dir = root.Name()
+			cmd.Env = append(withoutKey(), app.BuildEnv...)
+			cmd.Stdout, cmd.Stderr = stderr, stderr
+			if err := cmd.Run(); err != nil {
+				return fmt.Errorf("building %q: %w", name, err)
+			}
+		}
+		if app.Code == "" {
+			continue
+		}
+		code, err := appCode(ctx, root, name, app, stdout)
+		if err != nil {
+			return err
+		}
+		codes[name] = code
+	}
+
 	rt, err := wasm.New(ctx)
 	if err != nil {
 		return err
@@ -584,15 +608,6 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var nodes []running
 	for _, name := range slices.Sorted(maps.Keys(cfg.Apps)) {
 		app := cfg.Apps[name]
-		if len(app.Build) > 0 {
-			cmd := exec.CommandContext(ctx, app.Build[0], app.Build[1:]...)
-			cmd.Dir = root.Name()
-			cmd.Env = append(withoutKey(), app.BuildEnv...)
-			cmd.Stdout, cmd.Stderr = stderr, stderr
-			if err := cmd.Run(); err != nil {
-				return fmt.Errorf("building %q: %w", name, err)
-			}
-		}
 		readers, err := readersFrom(app.Readers, root.ReadFile)
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
@@ -601,40 +616,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if app.Code != "" {
-			code, err := root.ReadFile(app.Code)
-			if err != nil {
-				return err
-			}
-			if image.Is(code) {
-				size := len(code)
-				if code, err = image.Pack(ctx, code, sqldb.Engine{}, stdout); err != nil {
-					return fmt.Errorf("%s: %s: %w", name, app.Code, err)
-				}
-				fmt.Fprintf(stdout, "serv: %s: container image of %d bytes made a package of %d\n", name, size, len(code))
-			}
-			if app.Files != "" {
-				if !bytes.HasPrefix(code, []byte("\x7fELF")) {
-					return fmt.Errorf("%s: files: goes with code that is one Linux program; %q is something else (a package brings its own files)", name, app.Code)
-				}
-				files, err := readSite(root, app.Files)
-				if err != nil {
-					return err
-				}
-				packed := make(map[string][]byte, len(files))
-				for file, f := range files {
-					packed[file] = f.Data
-				}
-				if code, err = cgi.Pack(code, packed); err != nil {
-					return fmt.Errorf("%s: %w", name, err)
-				}
-				fmt.Fprintf(stdout, "serv: %s: %d files packed with the code (names that begin with a point are left out)\n", name, len(files))
-			}
-			if cgi.IsProgram(code) { // before it is paid for
-				if err := cgi.Check(code); err != nil {
-					return fmt.Errorf("%s: %w", name, err)
-				}
-			}
+		if code, ok := codes[name]; ok {
 			if err := deployCode(ctx, n, name, code, stdout); err != nil {
 				return err
 			}
@@ -684,6 +666,55 @@ func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state
 		err = askRent(ctx, n, client, rent, app, stdout)
 	}
 	return n, banner, err
+}
+
+// appCode reads the code of an app, makes a package of a container image and
+// of a program with its files, and checks it.
+func appCode(ctx context.Context, root *os.Root, name string, app appConfig, stdout io.Writer) ([]byte, error) {
+	code, err := root.ReadFile(app.Code)
+	if err != nil {
+		return nil, err
+	}
+	if image.Is(code) {
+		size := len(code)
+		if code, err = image.Pack(ctx, code, sqldb.Engine{}, stdout); err != nil {
+			return nil, fmt.Errorf("%s: %s: %w", name, app.Code, err)
+		}
+		fmt.Fprintf(stdout, "serv: %s: container image of %d bytes made a package of %d\n", name, size, len(code))
+	}
+	if app.Files != "" {
+		if !bytes.HasPrefix(code, []byte("\x7fELF")) {
+			return nil, fmt.Errorf("%s: files: goes with code that is one Linux program; %q is something else (a package brings its own files)", name, app.Code)
+		}
+		files, err := readSite(root, app.Files)
+		if err != nil {
+			return nil, err
+		}
+		packed := make(map[string][]byte, len(files))
+		for file, f := range files {
+			packed[file] = f.Data
+		}
+		if code, err = cgi.Pack(code, packed); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		fmt.Fprintf(stdout, "serv: %s: %d files packed with the code (names that begin with a point are left out)\n", name, len(files))
+	}
+	if err := checkCode(code); err != nil {
+		return nil, fmt.Errorf("%s: %s: %w", name, app.Code, err)
+	}
+	return code, nil
+}
+
+// checkCode says why no node runs code, before it is written to the chain,
+// where it would stay. A Linux program or a package is checked as serv's
+// machine reads it; anything else as WebAssembly, by the rewrite every node
+// makes of a module before it compiles it. The chain gets the code as it is
+// given: each node makes the same rewrite of it.
+func checkCode(code []byte) error {
+	if cgi.IsProgram(code) {
+		return cgi.Check(code)
+	}
+	return wasm.Check(code)
 }
 
 // deployCode puts code on the chain unless it is there.
@@ -866,6 +897,9 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		if code, err = image.Pack(ctx, code, sqldb.Engine{}, stdout); err != nil {
 			return fmt.Errorf("%s: %w", fs.Arg(0), err)
 		}
+	}
+	if err := checkCode(code); err != nil { // the node writes what it is given at once
+		return fmt.Errorf("%s: %w", fs.Arg(0), err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(*nodeURL, "/")+"/_serv/deploy", bytes.NewReader(code))
 	if err != nil {

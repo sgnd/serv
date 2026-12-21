@@ -303,7 +303,7 @@ func TestANodeNamesTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := filepath.Join(t.TempDir(), "code.bin")
-	if err := os.WriteFile(code, []byte("the code of this account, and its data"), 0o600); err != nil {
+	if err := os.WriteFile(code, app(), 0o600); err != nil { // serv deploy gives a node only code it can run
 		t.Fatal(err)
 	}
 	written := func(t *testing.T, app string) int {
