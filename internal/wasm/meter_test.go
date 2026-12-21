@@ -16,6 +16,7 @@ import (
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 
+	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/state"
 )
 
@@ -884,83 +885,61 @@ func TestATableGrowsToTheLimitOnly(t *testing.T) {
 	}
 }
 
-// The Go apps of examples are rewritten, compile, and answer as before. The
-// test logs their types, sizes and compile times.
+// The Go apps of examples are rewritten, compile, and answer as they did.
+// The test logs their types, sizes, compile times and the steps of a request.
 func TestTheExamplesAreRewritten(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the examples")
 	}
-	for _, example := range []string{"guestbook", "notes"} {
-		t.Run(example, func(t *testing.T) {
-			code := buildExample(t, example)
+	for _, tc := range []struct {
+		example, request, want string
+		store                  state.Store
+	}{
+		{"guestbook", "GET /count\n", "200 text/plain; charset=utf-8\n0", memStore{}},
+		{"notes", "POST /notes\nfirst", "201 application/json\n{\"changes\":1,\"last_insert_rowid\":1}", state.Scratch(sqldb.Engine{}, 0)},
+	} {
+		t.Run(tc.example, func(t *testing.T) {
+			code := buildGo(t, "../../examples/"+tc.example)
 			m, err := meter(code)
 			if err != nil {
 				t.Fatal(err)
 			}
 			r := newTestRuntime(t)
-			compile := func(code []byte) (wazero.CompiledModule, time.Duration) {
+			compile := func(code []byte) time.Duration {
 				start := time.Now()
-				c, err := r.entries.rt.CompileModule(context.Background(), code)
+				c, err := r.rt.CompileModule(context.Background(), code)
 				if err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = c.Close(context.Background()) })
-				return c, time.Since(start)
+				return time.Since(start)
 			}
-			plain, plainTime := compile(code)
-			counted, countedTime := compile(m.code)
+			plainTime, countedTime := compile(code), compile(m.code)
 			t.Logf("%d types; %d bytes, %d rewritten (%.2f times); compiled in %v, rewritten in %v",
 				m.types, len(code), len(m.code), float64(len(m.code))/float64(len(code)), plainTime, countedTime)
-			want := callExample(t, r, plain, false)
-			got := callExample(t, r, counted, true)
-			if !bytes.Equal(got, want) {
-				t.Errorf("rewritten answers %q, as written %q", got, want)
+			out, used, err := r.run(sha256.Sum256(code), code, state.Request{Payload: []byte(tc.request)}, tc.store)
+			if err != nil || string(out) != tc.want {
+				t.Errorf("answered %q, %v; want %q", out, err, tc.want)
 			}
+			t.Logf("start and first answer: %d steps", used/unitsPerStep)
 		})
 	}
 }
 
-func buildExample(t *testing.T, example string) []byte {
+// buildGo builds the Go package in dir as an app of WebAssembly.
+func buildGo(t *testing.T, dir string) []byte {
 	t.Helper()
-	out := t.TempDir() + "/" + example + ".wasm"
-	cmd := exec.Command("go", "build", "-buildmode=c-shared", "-o", out, "../../examples/"+example)
+	out := t.TempDir() + "/app.wasm"
+	cmd := exec.Command("go", "build", "-buildmode=c-shared", "-o", out, dir)
 	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm")
 	if msg, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("building %s: %v\n%s", example, err, msg)
+		t.Fatalf("building %s: %v\n%s", dir, err, msg)
 	}
 	code, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return code
-}
-
-// callExample starts an example and asks it for its first page.
-func callExample(t *testing.T, r *Runtime, compiled wazero.CompiledModule, metered bool) []byte {
-	t.Helper()
-	c := &call{req: state.Request{Payload: []byte("GET /count\n")}, store: memStore{}}
-	ctx := context.WithValue(context.Background(), callKey{}, c)
-	mod, err := r.entries.rt.InstantiateModule(ctx, compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = mod.Close(ctx) }()
-	limit := int64(state.MaxRequestSteps * unitsPerStep)
-	if metered {
-		mod.ExportedGlobal(counterName).(api.MutableGlobal).Set(uint64(limit))
-	}
-	for _, fn := range []string{"_initialize", "serv_call"} {
-		if f := mod.ExportedFunction(fn); f != nil {
-			if _, err := f.Call(ctx); err != nil {
-				t.Fatalf("%s: %v", fn, err)
-			}
-		}
-	}
-	if metered {
-		used := limit - int64(mod.ExportedGlobal(counterName).Get())
-		t.Logf("start and first page: %d units, %d steps", used, used/unitsPerStep)
-	}
-	return c.response
 }
 
 type memStore map[string][]byte

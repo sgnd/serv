@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/node"
@@ -108,6 +109,77 @@ func TestAppRunsFromTheLog(t *testing.T) {
 	}
 	if got := query(t, b, "GET /list\n"); got != want {
 		t.Fatalf("list on the fresh node =\n%s", got)
+	}
+}
+
+// spender writes a value, then loops for ever:
+//
+//	(import "serv" "kv_set" (func (param i32 i32 i32 i32)))
+//	(memory (export "memory") 1) (data (i32.const 0) "k")
+//	(func (export "serv_call") (call 0 (i32.const 0) (i32.const 1) (i32.const 0) (i32.const 1)) (loop (br 0)))
+var spender = []byte("\x00asm\x01\x00\x00\x00" +
+	"\x01\x0b\x02\x60\x04\x7f\x7f\x7f\x7f\x00\x60\x00\x00" +
+	"\x02\x0f\x01\x04serv\x06kv_set\x00\x00" +
+	"\x03\x02\x01\x01" +
+	"\x05\x03\x01\x00\x01" +
+	"\x07\x16\x02\x06memory\x02\x00\x09serv_call\x00\x01" +
+	"\x0a\x13\x01\x11\x00\x41\x00\x41\x01\x41\x00\x41\x01\x10\x00\x03\x40\x0c\x00\x0b\x0b" +
+	"\x0b\x07\x01\x00\x41\x00\x0b\x01k")
+
+// endsWithin runs f and gives its error. The limit only ends a test that
+// would hang: code that does not end cannot be stopped, so it runs on until
+// the test binary ends.
+func endsWithin(t *testing.T, f func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- f() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(3 * time.Minute):
+		t.Fatal("the app did not end")
+		return nil
+	}
+}
+
+const outOfSteps = "the app did not finish in 500000000 steps"
+
+// An entry that would run for ever fails at the step limit, the same way on
+// every node: the entry stays in the log, and what it wrote is dropped.
+func TestAnEntryEndsAtTheStepLimit(t *testing.T) {
+	ctx := context.Background()
+	n := newNode(t, &chain.Mem{}, chain.Address{1})
+	if _, err := n.Deploy(ctx, spender); err != nil {
+		t.Fatal(err)
+	}
+	before := n.Status()
+	start := time.Now()
+	err := endsWithin(t, func() error {
+		_, err := n.Write(ctx, state.EncodeCall([]byte("POST /\n"), nil))
+		return err
+	})
+	t.Logf("ended in %v", time.Since(start))
+	if !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), outOfSteps) {
+		t.Errorf("ended with %v, want %q", err, outOfSteps)
+	}
+	after := n.Status()
+	if after.Root != before.Root || after.Applied != before.Applied+1 {
+		t.Errorf("after the entry %+v, before it %+v: want the same state, and the entry applied", after, before)
+	}
+}
+
+// A question ends at the same limit, and by no clock.
+func TestAQuestionEndsAtTheStepLimit(t *testing.T) {
+	n := newNode(t, &chain.Mem{}, chain.Address{1})
+	if _, err := n.Deploy(context.Background(), spender); err != nil {
+		t.Fatal(err)
+	}
+	err := endsWithin(t, func() (err error) {
+		n.View(func(m *state.Machine) { _, err = m.Query([]byte("GET /\n"), nil, 0) })
+		return err
+	})
+	if !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), outOfSteps) {
+		t.Errorf("ended with %v, want %q", err, outOfSteps)
 	}
 }
 
