@@ -297,3 +297,24 @@ func TestServDeployChecksTheCodeFirst(t *testing.T) {
 		})
 	}
 }
+
+// Every node serv makes checks code as serv up does, so that its own
+// services deploy only code that serv up would deploy.
+func TestServNodesCheckTheCode(t *testing.T) {
+	for _, c := range refusedCode {
+		t.Run(c.name, func(t *testing.T) {
+			n := newNode(&chain.Mem{}, appID("a"), chain.Address{}, nil)
+			if _, err := n.Deploy(t.Context(), c.code); err == nil || !strings.Contains(err.Error(), c.reason) {
+				t.Errorf("the node does not refuse the code for %q: %v", c.reason, err)
+			}
+		})
+	}
+	for name, code := range map[string][]byte{"a module": app(), "a Linux program": linuxCode} {
+		t.Run(name, func(t *testing.T) {
+			n := newNode(&chain.Mem{}, appID("a"), chain.Address{}, nil)
+			if sum, err := n.Deploy(t.Context(), code); err != nil || sum != sha256.Sum256(code) {
+				t.Errorf("the node does not deploy the code given: %x, %v", sum, err)
+			}
+		})
+	}
+}

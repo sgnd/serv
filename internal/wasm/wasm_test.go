@@ -43,7 +43,9 @@ func newNode(t *testing.T, c chain.Chain, sender chain.Address) *node.Node {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rt.Close(context.Background()) }) // nothing to do about a failed close in a test
-	return node.New(c, chain.AppID{9}, sender, rt)
+	n := node.New(c, chain.AppID{9}, sender, rt)
+	n.SetCheck(wasm.Check)
+	return n
 }
 
 func query(t *testing.T, n *node.Node, payload string) string {
@@ -200,6 +202,7 @@ func TestCodeThatDoesNotMatchItsHashIsRefused(t *testing.T) {
 func TestCodeThatIsNotWebAssemblyFailsTheCall(t *testing.T) {
 	ctx := context.Background()
 	n := newNode(t, &chain.Mem{}, chain.Address{})
+	n.SetCheck(func([]byte) error { return nil }) // as code a node of another check wrote
 	if _, err := n.Deploy(ctx, []byte("plain text")); err != nil {
 		t.Fatal(err)
 	}

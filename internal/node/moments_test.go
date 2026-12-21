@@ -116,6 +116,7 @@ func (s slow) Run(_ [32]byte, _ []byte, req state.Request, store state.Store) ([
 func TestReadsGoOnWhileTheAppWorks(t *testing.T) {
 	app := slow{make(chan struct{}), make(chan struct{})}
 	n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{1}, app)
+	n.SetCheck(anyCode)
 	ctx := t.Context()
 	if _, err := n.Deploy(ctx, []byte("code")); err != nil {
 		t.Fatal(err)

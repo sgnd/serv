@@ -1,7 +1,10 @@
 package node
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/state"
+	"github.com/sgnd/serv/internal/wasm"
 )
 
 var app = chain.AppID{1}
@@ -232,4 +236,117 @@ func TestHTTP(t *testing.T) {
 	if code, got := do("GET", "/_serv/status", ""); code != 200 || !strings.Contains(got, `"applied":9`) {
 		t.Fatalf("GET /status = %d %s; want 9 applied entries", code, got)
 	}
+}
+
+// module is a WebAssembly module with one function, of no parameters and no
+// results, whose body is code.
+func module(code ...byte) []byte {
+	body := append(append([]byte{0}, code...), 0x0b) // no locals; end
+	m := []byte("\x00asm\x01\x00\x00\x00\x01\x04\x01\x60\x00\x00\x03\x02\x01\x00")
+	return append(append(m, 0x0a, byte(len(body)+2), 1, byte(len(body))), body...)
+}
+
+// Code a node's check refuses, and what the refusal names.
+var refusedCode = []struct {
+	name, reason string
+	code         []byte
+}{
+	{"SIMD", "SIMD", module(append(append([]byte{0xfd, 0x0c}, make([]byte, 16)...), 0x1a)...)}, // v128.const 0; drop
+	{"not WebAssembly", "not a valid WebAssembly module", []byte("an app, honestly")},
+}
+
+// anyCode is the check of a node whose code no runtime of serv runs: a
+// stand-in runner, or a test of how code is written to the log.
+func anyCode([]byte) error { return nil }
+
+// written is how many entries the log of app holds.
+func written(t *testing.T, c *chain.Mem) int {
+	t.Helper()
+	entries, err := c.Read(t.Context(), app, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(entries)
+}
+
+// Deploy checks the code before it writes any of it: code no node can run
+// would stay on the chain for good. A node that was given no check deploys
+// nothing.
+func TestDeployChecksTheCode(t *testing.T) {
+	for _, c := range refusedCode {
+		t.Run(c.name, func(t *testing.T) {
+			ch := &chain.Mem{}
+			n := New(ch, app, chain.Address{}, nil)
+			n.SetCheck(wasm.Check)
+			if _, err := n.Deploy(t.Context(), c.code); err == nil || !strings.Contains(err.Error(), c.reason) {
+				t.Errorf("Deploy does not refuse the code for %q: %v", c.reason, err)
+			}
+			if got := written(t, ch); got != 0 {
+				t.Errorf("%d entries written for code that was refused", got)
+			}
+		})
+	}
+	t.Run("no check", func(t *testing.T) {
+		ch := &chain.Mem{}
+		if _, err := New(ch, app, chain.Address{}, nil).Deploy(t.Context(), module()); err == nil {
+			t.Error("a node without a check deploys code")
+		}
+		if got := written(t, ch); got != 0 {
+			t.Errorf("%d entries written by a node without a check", got)
+		}
+	})
+	t.Run("a module it takes", func(t *testing.T) {
+		ch := &chain.Mem{}
+		n := New(ch, app, chain.Address{}, nil)
+		n.SetCheck(wasm.Check)
+		code := module()
+		sum, err := n.Deploy(t.Context(), code)
+		if err != nil || sum != sha256.Sum256(code) {
+			t.Fatalf("Deploy = %x, %v; want the hash of the code given", sum, err)
+		}
+		if hash, ok := n.AppHash(); !ok || hash != sha256.Sum256(code) {
+			t.Errorf("the app runs code of hash %x, not the code given", hash)
+		}
+	})
+}
+
+// The deploy of the services refuses what Deploy refuses, and tells why.
+func TestTheDeployOfTheServicesChecksTheCode(t *testing.T) {
+	post := func(t *testing.T, n *Node, code []byte) (int, string) {
+		t.Helper()
+		srv := httptest.NewServer(n.Services())
+		t.Cleanup(srv.Close)
+		resp, err := srv.Client().Post(srv.URL+"/_serv/deploy", "application/wasm", bytes.NewReader(code))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, strings.TrimSpace(string(b))
+	}
+	for _, c := range refusedCode {
+		t.Run(c.name, func(t *testing.T) {
+			ch := &chain.Mem{}
+			n := New(ch, app, chain.Address{}, nil)
+			n.SetCheck(wasm.Check)
+			if status, said := post(t, n, c.code); status != http.StatusUnprocessableEntity || !strings.Contains(said, c.reason) {
+				t.Errorf("the deploy answered %d %q; want %d naming %q", status, said, http.StatusUnprocessableEntity, c.reason)
+			}
+			if got := written(t, ch); got != 0 {
+				t.Errorf("%d entries written for code that was refused", got)
+			}
+		})
+	}
+	t.Run("a module it takes", func(t *testing.T) {
+		n := New(&chain.Mem{}, app, chain.Address{}, nil)
+		n.SetCheck(wasm.Check)
+		code := module()
+		sum := sha256.Sum256(code)
+		if status, said := post(t, n, code); status != http.StatusOK || said != hex.EncodeToString(sum[:]) {
+			t.Errorf("the deploy answered %d %q; want the hash of the code given", status, said)
+		}
+	})
 }

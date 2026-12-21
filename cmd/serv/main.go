@@ -191,7 +191,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
-	n := node.New(&chain.Mem{}, appID(*app), chain.Address{}, runner(rt))
+	n := newNode(&chain.Mem{}, appID(*app), chain.Address{}, runner(rt))
 	return serve(ctx, n, addresses{*addr, *services, *redis, *postgres}, 0, stdout, fmt.Sprintf("app %q, chain in memory (lost on exit)", *app))
 }
 
@@ -464,7 +464,7 @@ func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runne
 	if err != nil {
 		return nil, "", err
 	}
-	n := node.New(client, id, client.Address(), rt)
+	n := newNode(client, id, client.Address(), rt)
 	n.Read(owner, key)
 	if err := n.Sync(ctx); err != nil {
 		if errors.Is(err, seal.ErrNoKey) {
@@ -659,7 +659,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 // names that account.
 func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state.Runner, want privacy, owner chain.Address, stdout io.Writer) (*node.Node, string, error) {
 	if client == nil {
-		return node.New(&chain.Mem{}, appID(app), chain.Address{}, rt), fmt.Sprintf("app %q, chain in memory (lost on exit)", app), nil
+		return newNode(&chain.Mem{}, appID(app), chain.Address{}, rt), fmt.Sprintf("app %q, chain in memory (lost on exit)", app), nil
 	}
 	if owner == (chain.Address{}) {
 		owner = client.Address()
@@ -706,6 +706,14 @@ func appCode(ctx context.Context, root *os.Root, name string, app appConfig, std
 		return nil, fmt.Errorf("%s: %s: %w", name, app.Code, err)
 	}
 	return code, nil
+}
+
+// newNode is a node of app that deploys only code checkCode takes, by every
+// way it is given code: serv up, serv deploy and its own services.
+func newNode(c chain.Chain, app chain.AppID, sender chain.Address, rt state.Runner) *node.Node {
+	n := node.New(c, app, sender, rt)
+	n.SetCheck(checkCode)
+	return n
 }
 
 // checkCode says why no node runs code, before it is written to the chain,

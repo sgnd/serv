@@ -56,6 +56,7 @@ type Node struct {
 	unsealedFull bool // the limit was reached, and said
 
 	mu        sync.Mutex // held for moments only
+	check     Check      // nil: this node deploys no code
 	rent      Rent       // nil: this node asks no rent
 	paidUntil uint64     // what rent answered last
 	writers   map[*writer]bool
@@ -94,6 +95,22 @@ const perApp = 4
 
 // Rent tells the second up to which the rent of the node's app is paid.
 type Rent func(ctx context.Context) (uint64, error)
+
+// codeRefused is the error of code a check refused: nothing of it was written.
+type codeRefused struct{ error }
+
+func (r codeRefused) Unwrap() error { return r.error }
+
+// Check says why no node can run code as an app, or nil when one can.
+type Check func(code []byte) error
+
+// SetCheck gives the node the check that Deploy runs on code before it
+// writes any of it. A node without one deploys nothing.
+func (n *Node) SetCheck(check Check) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.check = check
+}
 
 // SetRent makes the node serve its app only while the rent is paid. It
 // reads the rent once; Sync reads it again.
@@ -171,10 +188,21 @@ func (n *Node) SetReaders(ctx context.Context, readers []seal.Public) (changed b
 }
 
 // Deploy writes code to the log in parts and makes it the app. Every node
-// that follows the log then runs the same code.
+// that follows the log then runs the same code. Code the node's check refuses
+// is not written, and neither is any code of a node without a check: on the
+// chain it would stay for good.
 func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 	if len(code) == 0 || len(code) > state.MaxApp {
 		return [32]byte{}, fmt.Errorf("app code must be 1 to %d bytes", state.MaxApp)
+	}
+	n.mu.Lock()
+	check := n.check
+	n.mu.Unlock()
+	if check == nil {
+		return [32]byte{}, errors.New("this node has no check of app code, so it deploys none")
+	}
+	if err := check(code); err != nil {
+		return [32]byte{}, codeRefused{err}
 	}
 	for part := range slices.Chunk(code, state.MaxValue) {
 		if _, err := n.Write(ctx, state.EncodeAppChunk(part)); err != nil {

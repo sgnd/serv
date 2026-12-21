@@ -21,6 +21,7 @@ func TestAServerUsesTheSQLServiceOfItsApp(t *testing.T) {
 	ctx := context.Background()
 	ledger, app := &chain.Mem{Now: func() uint64 { return 1_700_000_000 }}, chain.AppID{9}
 	first := node.New(ledger, app, chain.Address{1}, &Runner{})
+	first.SetCheck(Check)
 	if _, err := first.Deploy(ctx, code); err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +64,7 @@ func TestAServerUsesTheSQLServiceOfItsApp(t *testing.T) {
 	}
 	// A node that replays the log has the same database and the same server.
 	late := node.New(ledger, app, chain.Address{2}, &Runner{})
+	late.SetCheck(Check)
 	if err := late.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
