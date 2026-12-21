@@ -43,7 +43,7 @@ var floats = func() []byte {
 func TestOneOutcomeOfWebAssemblyOnEveryComputer(t *testing.T) {
 	r := newTestRuntime(t)
 	h := sha256.New()
-	for i, code := range [][]byte{floats, clocks, deepTo(5_872), deepTo(5_873)} {
+	for i, code := range [][]byte{floats, clocks, deepTo(26_377), deepTo(26_378)} {
 		out, used, err := r.run(sha256.Sum256(code), code, state.Request{Time: 1_700_000_000, Payload: []byte("POST /\n")}, memStore{})
 		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(out))))
 		h.Write(out)
@@ -53,7 +53,7 @@ func TestOneOutcomeOfWebAssemblyOnEveryComputer(t *testing.T) {
 		}
 		t.Logf("app %d: %d units, %v, answer %x", i, used, err, out)
 	}
-	const want = "f56d4f704800c132f10950e8875803f564e046500ae59ed5608f6959d0ea32e3"
+	const want = "5227f31779ba85f16da9bf531f362dc875fa4965f13926972a0a216d6e599b99"
 	if got := hex.EncodeToString(h.Sum(nil)); got != want {
 		t.Errorf("the outcome is %s, want %s", got, want)
 	}

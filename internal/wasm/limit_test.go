@@ -2,9 +2,13 @@ package wasm
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"strings"
 	"testing"
+
+	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
 
 	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/state"
@@ -86,20 +90,30 @@ func deepTo(n int64) []byte {
 }
 
 // How deep an app may call is a count of frame weights, the same for an entry
-// and a question and on every processor. A frame weighs 4096 bytes and 16 for
-// each value it may hold: 8 instructions each, the variables (the locals,
-// the globals, and 8 of the rewrite and memory) twice for every block, loop or
-// if and twice more, and the parameters and results of its calls. serv_call:
-// 8*2 + 8*3 + 1 = 41 values, 4752 bytes; f: 9*4 + 8*8 + 1 = 101 values, 5712
-// bytes. 4752 + 5,873 frames of f fit in 32 MiB, one more does not.
+// and a question and on every processor. A frame weighs 64 bytes, 16 for each
+// of its first 64 values, and 8 for each value and for each parameter and
+// result of its largest call. Its values: 24 for the variables of the
+// rewrite and memory, its entry and its way out; its parameters, locals and
+// globals; 1 for each instruction with a result; 4 for each region charged; a
+// call 4 for what wazero loads again after it (memory, the counter and the
+// depth) and 1 for the counter; and where paths meet, each variable written
+// in a block, once a block.
+//
+// serv_call (i32.const, call, end): 24, 1 for the constant, 5 for the call, 4
+// for its region, 1 and 4 written in the block of the body: 39 values, 64 +
+// 16*39 + 8*(39+1) = 1008 bytes. f: 24 and its parameter, 1 for the constant
+// and 1 for i32.sub, 5 for the call, 4 for each of 2 regions, and written in
+// the block of the body 1, in the if 1 and 4 in both: 50 values, 64 + 16*50 +
+// 8*(50+1) = 1272 bytes. 1008 + 26,378 frames of f fit in 32 MiB, one more
+// does not.
 func TestDepthIsACount(t *testing.T) {
 	r := newTestRuntime(t)
 	for _, query := range []bool{false, true} {
 		req := state.Request{Query: query}
-		if _, err := r.Run([32]byte{1}, deepTo(5_872), req, memStore{}); err != nil {
+		if _, err := r.Run([32]byte{1}, deepTo(26_377), req, memStore{}); err != nil {
 			t.Errorf("as deep as it may (a question: %v): %v", query, err)
 		}
-		_, err := r.Run([32]byte{2}, deepTo(5_873), req, memStore{})
+		_, err := r.Run([32]byte{2}, deepTo(26_378), req, memStore{})
 		if err == nil || err.Error() != "the app calls deeper than it may" {
 			t.Errorf("a frame deeper (a question: %v): %v", query, err)
 		}
@@ -130,19 +144,32 @@ func TestOnlyProcessorsOfTheCompilerRunApps(t *testing.T) {
 	}
 }
 
+// stackType is the type of the blocks of stackValues: 128 i64 in, none out.
+var stackType = functype(strings.Repeat(tI64, 128), "")
+
 // recursive is a module whose serv_call calls f(0). f(n) has the given i64
 // locals after n, calls f(n+1) first, and then would run body, which may call
 // g, a function that does nothing. So f calls itself for ever, with the
-// frame that body makes it need.
+// frame that body makes it need. Type 3 is stackType.
 func recursive(locals int, body []byte) []byte {
+	return shapeModule(locals, cat([]byte{0x20, 0, 0x42, 1, 0x7c, 0x10, 1}, body))
+}
+
+// bounded is recursive, but f(n) calls f(n-1), and returns at 0. serv_call is
+// not there; f is exported.
+func bounded(locals int, body []byte) []byte {
+	return shapeModule(locals, cat([]byte{0x20, 0, 0x50, 0x0d, 0, 0x20, 0, 0x42, 1, 0x7d, 0x10, 1}, body))
+}
+
+func shapeModule(locals int, body []byte) []byte {
 	return wasm(
-		sec(secType, functype("", ""), functype(tI64, "")),
+		sec(secType, functype("", ""), functype(tI64, ""), functype("", ""), stackType),
 		sec(secFunction, leb(0), leb(1), leb(0)),
 		memory1,
-		sec(secExport, export("serv_call", 0, 0)),
+		sec(secExport, export("serv_call", 0, 0), export("f", 0, 1)),
 		sec(secCode,
 			code(noLocals(), 0x42, 0, 0x10, 1, 0x0b),
-			code(vec(cat(leb(uint64(locals)), []byte{i64})), cat([]byte{0x20, 0, 0x42, 1, 0x7c, 0x10, 1}, body, []byte{0x0b})...),
+			code(vec(cat(leb(uint64(locals)), []byte{i64})), append(body, 0x0b)...),
 			code(noLocals(), 0x0b)),
 	)
 }
@@ -170,18 +197,18 @@ func sumAll(n int) []byte {
 
 // loopNest is k nested loops, each of which calls g and turns again while n
 // is -1; the innermost adds one to each of the locals.
-func loopNest(k, locals int) []byte {
+func loopNest(k, locals int) shape {
 	b := bytes.Repeat([]byte{0x03, 0x40, 0x10, 2}, k)
 	b = append(b, bump(locals)...)
 	for range k {
 		b = cat(b, localGet(0), []byte{0x42, 0x7f, 0x51, 0x0d, 0, 0x0b})
 	}
-	return recursive(locals, b)
+	return shape{locals, b}
 }
 
 // merges is k ifs one after the other, each of which sets every local in
 // both arms, and then a call and a read of every local.
-func merges(k, locals int) []byte {
+func merges(k, locals int) shape {
 	var b []byte
 	for range k {
 		b = cat(b, localGet(0), []byte{0x50, 0x04, 0x40})
@@ -192,13 +219,13 @@ func merges(k, locals int) []byte {
 		b = append(b, bump(locals)...)
 		b = append(b, 0x0b)
 	}
-	return recursive(locals, append(b, sumAll(locals)...))
+	return shape{locals, append(b, sumAll(locals)...)}
 }
 
 // branches is k nested blocks that a br_table leaves to any of them, each
 // followed by a change of every local, and then a call and a read of every
 // local.
-func branches(k, locals int) []byte {
+func branches(k, locals int) shape {
 	b := bytes.Repeat([]byte{0x02, 0x40}, k)
 	b = cat(b, localGet(0), []byte{0xa7, 0x0e}, leb(uint64(k-1)))
 	for i := range k {
@@ -207,11 +234,11 @@ func branches(k, locals int) []byte {
 	for range k {
 		b = cat(b, []byte{0x0b}, bump(locals))
 	}
-	return recursive(locals, append(b, sumAll(locals)...))
+	return shape{locals, append(b, sumAll(locals)...)}
 }
 
 // stacked has many locals, and many values on its stack across the call.
-func stacked(locals, values int) []byte {
+func stacked(locals, values int) shape {
 	var b []byte
 	for i := 1; i <= locals; i++ {
 		b = cat(b, localGet(0), i64c(int64(i)), []byte{0x7c}, localSet(i))
@@ -221,7 +248,59 @@ func stacked(locals, values int) []byte {
 	}
 	b = append(b, 0x10, 2)
 	b = append(b, bytes.Repeat([]byte{0x7c}, values-1)...)
-	return recursive(locals, append(append(b, 0x1a), sumAll(locals)...))
+	return shape{locals, append(append(b, 0x1a), sumAll(locals)...)}
+}
+
+// stackValues puts 128 values on the stack into a block and k nested loops,
+// each of which takes them: the innermost leaves by the block, or would send
+// 128 new values back to any loop.
+func stackValues(k int) shape {
+	b := cat(bytes.Repeat(i64c(9), 128), []byte{0x02, 3}, bytes.Repeat([]byte{0x03, 3}, k))
+	b = cat(b, localGet(0), []byte{0x42, 0x7f, 0x52, 0x0d}, leb(uint64(k)))
+	b = cat(b, bytes.Repeat([]byte{0x1a}, 128), bytes.Repeat(i64c(7), 128), localGet(0), []byte{0xa7, 0x0e}, leb(uint64(k-1)))
+	for i := range k {
+		b = append(b, leb(uint64(i))...)
+	}
+	b = append(b, bytes.Repeat([]byte{0x0b}, k+1)...)
+	return shape{0, b}
+}
+
+// shape is the frame of f: its locals and what it runs after its call.
+type shape struct {
+	locals int
+	body   []byte
+}
+
+// shapes are functions with large frames: nests of loops of many locals, ifs
+// and a br_table that merge many locals, many values on the stack across a
+// call, and many values carried into nested loops.
+func shapes(large bool) []struct {
+	name string
+	shape
+} {
+	all := []struct {
+		name string
+		shape
+	}{
+		{"50 loops of 50 locals", loopNest(50, 50)},
+		{"100 loops of 100 locals", loopNest(100, 100)},
+		{"50 loops of 300 locals", loopNest(50, 300)},
+		{"300 loops of 50 locals", loopNest(300, 50)},
+		{"200 ifs of 200 locals", merges(200, 200)},
+		{"a br_table to 300 blocks of 100 locals", branches(300, 100)},
+		{"1000 locals and 200 values across a call", stacked(1000, 200)},
+		{"128 values into 300 loops", stackValues(300)},
+	}
+	if large {
+		all = append(all, []struct {
+			name string
+			shape
+		}{
+			{"200 loops of 200 locals", loopNest(200, 200)},
+			{"300 loops of 300 locals", loopNest(300, 300)},
+		}...)
+	}
+	return all
 }
 
 // Functions whose frames hold many values call themselves until they may not:
@@ -230,25 +309,70 @@ func stacked(locals, values int) []byte {
 // arm of an if is a new value where the paths meet, so the frame grows with
 // the locals times the blocks.
 func TestWazeroNeverStopsFirst(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		code []byte
-	}{
-		{"50 loops of 50 locals", loopNest(50, 50)},
-		{"100 loops of 100 locals", loopNest(100, 100)},
-		{"200 loops of 200 locals", loopNest(200, 200)},
-		{"300 loops of 300 locals", loopNest(300, 300)},
-		{"50 loops of 300 locals", loopNest(50, 300)},
-		{"300 loops of 50 locals", loopNest(300, 50)},
-		{"200 ifs of 200 locals", merges(200, 200)},
-		{"a br_table to 300 blocks of 100 locals", branches(300, 100)},
-		{"1000 locals and 200 values across a call", stacked(1000, 200)},
-	} {
+	for _, tc := range shapes(true) {
 		t.Run(tc.name, func(t *testing.T) {
+			code := recursive(tc.locals, tc.body)
 			r := newTestRuntime(t)
-			_, err := r.Run(sha256.Sum256(tc.code), tc.code, state.Request{}, memStore{})
+			_, err := r.Run(sha256.Sum256(code), code, state.Request{}, memStore{})
 			if err == nil || err.Error() != "the app calls deeper than it may" {
 				t.Errorf("ended with %.200v", err)
+			}
+		})
+	}
+}
+
+// The frame weight of a function bounds the frame wazero's compiler gives it.
+// The test finds the deepest call that serv lets run, and the deepest wazero
+// runs when serv's depth is not counted. When every weight bounds its frame,
+// wazero goes at least 50,000,000 / maxStack times as deep, the bytes to
+// which it grows a stack against the weight serv lets run. CI runs it on both
+// kinds of processors.
+func TestTheFrameWeightBoundsTheFrame(t *testing.T) {
+	rt := testRuntime(t)
+	thin := struct {
+		name string
+		shape
+	}{"128 values into 1000 loops", stackValues(1000)} // where the old weight came closest
+	for _, tc := range append(shapes(false), thin) {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			compiled, err := rt.CompileModule(ctx, mustMeter(t, bounded(tc.locals, tc.body)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = compiled.Close(ctx) }()
+			// runs tells whether f(n) ends well, with the depth counted or not.
+			runs := func(n uint64, counted bool) bool {
+				mod, err := rt.InstantiateModule(ctx, compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = mod.Close(ctx) }()
+				mod.ExportedGlobal(counterName).(api.MutableGlobal).Set(1 << 62)
+				if !counted {
+					mod.ExportedGlobal(depthName).(api.MutableGlobal).Set(1 << 63) // far below zero
+				}
+				_, err = mod.ExportedFunction("f").Call(ctx, n)
+				return err == nil
+			}
+			deepest := func(counted bool) uint64 {
+				lo, hi := uint64(0), uint64(1)
+				for runs(hi, counted) {
+					lo, hi = hi, 2*hi
+				}
+				for lo+1 < hi {
+					if mid := (lo + hi) / 2; runs(mid, counted) {
+						lo = mid
+					} else {
+						hi = mid
+					}
+				}
+				return lo
+			}
+			serv, wazero := deepest(true), deepest(false)
+			t.Logf("serv lets %d run, wazero %d: %.2f times", serv, wazero, float64(wazero)/float64(max(serv, 1)))
+			if (wazero+1)*maxStack < (serv+1)*50_000_000 {
+				t.Errorf("wazero stops at %d, serv at %d: a frame is above its weight", wazero, serv)
 			}
 		})
 	}
@@ -372,5 +496,22 @@ func TestSQLOfAnAppIsCharged(t *testing.T) {
 				t.Errorf("used %d units, want %d", used, want)
 			}
 		})
+	}
+}
+
+// A Go app goes as deep as ordinary Go programs do: it decodes JSON nested
+// 300 levels deep, ten times what documents and APIs nest, and a plain
+// function calls itself 10,000 deep, as a walk of a deep tree does.
+func TestAGoAppGoesDeep(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds an app")
+	}
+	code := buildGo(t, "./testdata/deep")
+	r := newTestRuntime(t)
+	for _, request := range []string{"json 300", "down 10000"} {
+		out, err := r.Run(sha256.Sum256(code), code, state.Request{Payload: []byte(request)}, memStore{})
+		if _, n, _ := strings.Cut(request, " "); err != nil || string(out) != n {
+			t.Errorf("%s: answered %q, %v", request, out, err)
+		}
 	}
 }
