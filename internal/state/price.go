@@ -5,11 +5,16 @@ package state
 // every node charges alike.
 
 // MaxRequestSteps is the most steps one request may take: about ten seconds
-// of the RISC-V machine. Bytes that system calls move count as steps.
+// of the RISC-V machine, five of WebAssembly. Bytes that system calls and host
+// calls move count as steps.
 const MaxRequestSteps = 500_000_000
 
 // ValueSteps is what a look at a stored value costs beside its bytes.
 const ValueSteps = 300
+
+// WriteSteps is what a write of n bytes of stored values costs a request: it
+// is looked at, written, kept in the log and in the state.
+func WriteSteps(n uint64) uint64 { return 4*ValueSteps + n/4 }
 
 const (
 	// What one statement of SQL costs a request: the work of opening the

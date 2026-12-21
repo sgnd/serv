@@ -5,7 +5,7 @@ For AI agents and people who change this repository. How serv works: [docs/desig
 ## Rules of the code
 
 - Every node must come to the same state from the same log. Nothing that decides an answer, a count of steps, a stop or a hash may depend on the order of a map, the clock or the kind of the computer, a cache, or whether a machine was copied.
-- Work has a price in steps, about 10 ns for one. New work in `internal/rv` gets a price and a line in the price benchmark. A number that more than one runtime pays or obeys, such as the limit of a request and the price of SQL, is written once, in `internal/state/price.go`.
+- Work has a price in steps. A step is about 10 ns: 64 plain instructions of WebAssembly; the RISC-V machine interprets, and takes longer for one. New work in `internal/rv` or `internal/wasm` gets a price and a line in its price benchmark. A number that more than one runtime pays or obeys, such as the limit of a request and the prices of SQL and of a write, is written once, in `internal/state/price.go`; the prices of the RISC-V machine that WebAssembly apps pay too are `rv.CallSteps`, `rv.PageSteps` and `rv.BytesAStep`.
 - What a program can make a node hold in memory has a limit.
 - No code for older versions: rename, and change every caller in the same change.
 - A new dependency needs a reason in the description of the change.
@@ -20,7 +20,7 @@ go test ./...
 
 Tests with a chain or a Redis are skipped unless a variable names it, or `forge build` ran; the message of the skip says which. CI runs on two kinds of processors.
 
-`TestTheSameOnEveryComputer` and `TestOneStateOnEveryComputer` compare with fixed values. When one changes, nodes of the old and the new version do not agree on a log: say so in the description, and take a new version.
+`TestTheSameOnEveryComputer`, `TestOneStateOnEveryComputer` and `TestOneOutcomeOfWebAssemblyOnEveryComputer` compare with fixed values, and `TestTheRewriteIsAPureFunction` with fixed hashes of rewritten code. When one changes, nodes of the old and the new version do not agree on a log: say so in the description, and take a new version.
 
 ## Where things are
 

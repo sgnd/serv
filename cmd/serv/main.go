@@ -40,7 +40,7 @@ import (
 	"github.com/sgnd/serv/internal/wasm"
 )
 
-const version = "0.21.0"
+const version = "0.22.0"
 
 const usage = `serv runs apps and their services on a blockchain.
 

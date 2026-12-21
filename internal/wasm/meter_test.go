@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 
+	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/state"
 )
 
@@ -157,6 +159,20 @@ func exitBy(g ...byte) []byte {
 	)
 }
 
+// pair is (func (export "f") (param i32) (result i32 i32)
+// (return (local.get 0) (i32.add (local.get 0) (i32.const 1)))) and
+// (func (export "g") (result i64 i64) (i64.const 1) (i64.const 2)). The block
+// of the body of f gets a type of its own, after those of the module; that of
+// g has the type of g.
+var pair = wasm(
+	sec(secType, functype(tI32, tI32+tI32), functype("", tI64+tI64)),
+	sec(secFunction, leb(0), leb(1)),
+	sec(secExport, export("f", 0, 0), export("g", 0, 1)),
+	sec(secCode,
+		code(noLocals(), 0x20, 0, 0x20, 0, 0x41, 1, 0x6a, 0x0f, 0x0b),
+		code(noLocals(), 0x42, 1, 0x42, 2, 0x0b)),
+)
+
 // grows is (memory 1 2) (func (export "f") (param i32) (result i32)
 // (memory.grow (local.get 0))) and (func (export "fill") (param i32) (result i32)
 // (memory.fill (i32.const 0) (i32.const 7) (local.get 0)) (i32.const 0)).
@@ -247,15 +263,16 @@ func TestTheRewriteIsAPureFunction(t *testing.T) {
 		code []byte
 		want string
 	}{
-		{"nothing", nothing, "a4068c08ce6b0691fdae3a1ad4f526377145f688747a7172c0980f7cdf3e57a1"},
-		{"forever", forever, "ed7760a8dee52c73b295c538bcbead6cfe07ecbc61c5a4dfc6163d312171a985"},
-		{"deep", deep, "c7323e9bdf4f81485bcae2805e2b5203c3f2eb5a2020e119e3d60c6b123abbda"},
-		{"sum", sum, "6414eb0a49bb3f169f184a0ab84728a4af0e8c624d7f7091647ae9ce35b66ee7"},
-		{"choose", choose, "6c5818cab28f25f9d1aa84330ed2623d61a22562453816870109263ddef83a5b"},
-		{"either", either, "334c797a73411eecdddb72004eb5aee88bfe09939d248869d0e4fe4cef4d1a6b"},
-		{"calls", calls, "55f69b73668e6306e8938bc22673507c3370f434a21371379018d340a8e6c04f"},
-		{"grows", grows, "b976fbacbedff811607ef5d9385dd4fa3a497afc83569d1d276900352b115b52"},
-		{"skipped", skipped, "4039bc411327627273c3bd316252afe7d176cfe4ece84fe53d3a5523bb2c27f9"},
+		{"nothing", nothing, "09e42e409d312e2f8014c753be808a2e996834319536aae85843d98d97e02132"},
+		{"forever", forever, "97f1e829da6d4fe80897cc6fb469b52dd843e4c8a9342402c28692ed363f9cf6"},
+		{"deep", deep, "55a8a92ce60852053c574db6aa3a07d746158c860aa9632b2ff1adc2e2e0e717"},
+		{"sum", sum, "451007c79215494f1f2b12a34a9e449cbc61f4d11fcda23253be9af585514f0d"},
+		{"choose", choose, "ccbeb802c5b91c6b42ad65219578debe49795e7ece5dfcdff52f514094585d50"},
+		{"either", either, "15e557a392f3365ca7a3c46b8ff46bd93b63ec7bb5002fed823913f90b7b53e4"},
+		{"calls", calls, "33aa5e2230ac5f254503ba2e84e536ed9ff626f42cc5a9d802cd37c2d18f23be"},
+		{"grows", grows, "cd22cd3972abb051fce4dcd14e45f491ac330d9e9156b9cbd90aa1ef4d6d9210"},
+		{"skipped", skipped, "2350bc6bbc0c8a536fa8701f9ebd194f3db2719dd95acb7eac06fe75bc8ddcfc"},
+		{"pair", pair, "eaac49016b91320047ee17c29d243a76d774f7e71b34bdb2aff4c3a3383d2b62"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var wg sync.WaitGroup
@@ -316,6 +333,8 @@ func TestEveryPathIsCharged(t *testing.T) {
 		{"memory.grow that fails", grows, "f", 5, 0xffffffff, 4 + 5*unitsPerPage},
 		{"memory.fill", grows, "fill", 1000, 0, 5 + 2 + 1000*unitsPerByte},
 		{"code after a branch", skipped, "f", 0, 1, 5 + 3},
+		// pair: 5 and 2, return being a branch to the end of the body.
+		{"return of two results", pair, "f", 5, 5, 5 + 2},
 		// exitBy: f is 1+16+2, its call gives 19 with what $g used.
 		// br_if 0 that leaves: 1+1+1, +2; one that does not: then 1+1, +2.
 		{"br_if that leaves the function", exitBy(0x41, 5, 0x20, 0, 0x0d, 0, 0x1a, 0x41, 6, 0x0b), "f", 1, 5, 19 + 5},
@@ -335,6 +354,53 @@ func TestEveryPathIsCharged(t *testing.T) {
 			}
 			if used != tc.used {
 				t.Errorf("used %d units, want %d", used, tc.used)
+			}
+		})
+	}
+}
+
+// The bits of a NaN that an app can see are those of one NaN, whatever NaN the
+// processor or the app made: 0x7ff8000000000000, and 0x7fc00000 for f32. Each
+// function gives the bits that went through one way out.
+func TestANaNIsStoredOneWay(t *testing.T) {
+	f64 := func(bits uint64) []byte { return binary.LittleEndian.AppendUint64([]byte{0x44}, bits) }
+	f32 := func(bits uint32) []byte { return binary.LittleEndian.AppendUint32([]byte{0x43}, bits) }
+	const (
+		nan64   = 0xfff8000000000123 // a NaN with a sign and a payload
+		nan32   = 0xffc00123
+		minus64 = 0xc004000000000000 // -2.5
+	)
+	zero := []byte{0x41, 0}
+	cases := []struct {
+		name string
+		body []byte
+		want uint64
+	}{
+		{"f64.store", cat(zero, f64(nan64), []byte{0x39, 3, 0}, zero, []byte{0x29, 3, 0}), 0x7ff8000000000000},
+		{"f32.store", cat(zero, f32(nan32), []byte{0x38, 2, 0}, zero, []byte{0x35, 2, 0}), 0x7fc00000},
+		{"f64.store of 0/0", cat(zero, f64(0), f64(0), []byte{0xa3, 0x39, 3, 0}, zero, []byte{0x29, 3, 0}), 0x7ff8000000000000},
+		{"i64.reinterpret_f64", cat(f64(nan64), []byte{0xbd}), 0x7ff8000000000000},
+		{"i32.reinterpret_f32", cat(f32(nan32), []byte{0xbc, 0xad}), 0x7fc00000},
+		{"the sign of f64.copysign", cat(f64(0x3ff0000000000000), f64(nan64), []byte{0xa6, 0xbd}), 0x3ff0000000000000},
+		{"the sign of f32.copysign", cat(f32(0x3f800000), f32(nan32), []byte{0x98, 0xbc, 0xad}), 0x3f800000},
+		{"a number that is not a NaN", cat(zero, f64(minus64), []byte{0x39, 3, 0}, zero, []byte{0x29, 3, 0}), minus64},
+	}
+	funcs, exports, codes := make([][]byte, len(cases)), make([][]byte, len(cases)), make([][]byte, len(cases))
+	for i, c := range cases {
+		funcs[i], exports[i] = leb(0), export(c.name, 0, uint64(i))
+		codes[i] = code(noLocals(), append(c.body, 0x0b)...)
+	}
+	module := mustMeter(t, wasm(sec(secType, functype("", tI64)), sec(secFunction, funcs...), memory1,
+		sec(secExport, exports...), sec(secCode, codes...)))
+	rt := testRuntime(t)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, _, err := runUnits(t, rt, module, 1<<40, c.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got[0] != c.want {
+				t.Errorf("the bits are %#x, want %#x", got[0], c.want)
 			}
 		})
 	}
@@ -380,6 +446,35 @@ func TestMemoryGrowsOnlyWhenPaidFor(t *testing.T) {
 	}
 	if left := int64(counter.Get()); left >= 0 {
 		t.Errorf("the counter is %d after the stop, want it below zero", left)
+	}
+}
+
+// What an instance starts with costs what the same costs a Linux program: a
+// call, a step for every 16 bytes of data and of table entries of 8 bytes,
+// and 2048 steps for every page of memory.
+func TestWhatAnInstanceStartsWithIsCharged(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code []byte
+		want uint64
+	}{
+		{"nothing", nothing, 50 + 1*2048},
+		{"no memory", sum, 50},
+		{"memory, data and a table", wasm(
+			sec(secTable, []byte{funcref, 0, 10}, []byte{externref, 0, 6}),
+			sec(secMemory, []byte{1, 3, 5}),
+			sec(secData, cat(leb(1), str(strings.Repeat("x", 100))), cat(leb(0), []byte{0x41, 0, 0x0b}, str("yz")))),
+			50 + 102/16 + 3*2048 + 16*8/16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := meter(tc.code)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.start != tc.want {
+				t.Errorf("starts for %d steps, want %d", m.start, tc.want)
+			}
+		})
 	}
 }
 
@@ -530,6 +625,11 @@ func opcodes() map[byte]kind {
 	set(0xa8, 0xab, 64) // trunc of floats to i32
 	set(0xae, 0xb1, 64) // to i64
 	set(0xb2, 0xbf, 16) // conversions and reinterpret
+	// Where a float may be seen, a comparison more for its NaN: f32.store,
+	// f64.store, the copysigns and the reinterprets of a float.
+	k[0x38], k[0x39] = kind{weight: 1 + 8}, kind{weight: 1 + 8}
+	k[0x98], k[0xa6] = kind{weight: 8 + 8}, kind{weight: 8 + 8}
+	k[0xbc], k[0xbd] = kind{weight: 16 + 8}, kind{weight: 16 + 8}
 	return k
 }
 
@@ -785,83 +885,61 @@ func TestATableGrowsToTheLimitOnly(t *testing.T) {
 	}
 }
 
-// The Go apps of examples are rewritten, compile, and answer as before. The
-// test logs their types, sizes and compile times.
+// The Go apps of examples are rewritten, compile, and answer as they did.
+// The test logs their types, sizes, compile times and the steps of a request.
 func TestTheExamplesAreRewritten(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the examples")
 	}
-	for _, example := range []string{"guestbook", "notes"} {
-		t.Run(example, func(t *testing.T) {
-			code := buildExample(t, example)
+	for _, tc := range []struct {
+		example, request, want string
+		store                  state.Store
+	}{
+		{"guestbook", "GET /count\n", "200 text/plain; charset=utf-8\n0", memStore{}},
+		{"notes", "POST /notes\nfirst", "201 application/json\n{\"changes\":1,\"last_insert_rowid\":1}", state.Scratch(sqldb.Engine{}, 0)},
+	} {
+		t.Run(tc.example, func(t *testing.T) {
+			code := buildGo(t, "../../examples/"+tc.example)
 			m, err := meter(code)
 			if err != nil {
 				t.Fatal(err)
 			}
 			r := newTestRuntime(t)
-			compile := func(code []byte) (wazero.CompiledModule, time.Duration) {
+			compile := func(code []byte) time.Duration {
 				start := time.Now()
-				c, err := r.entries.rt.CompileModule(context.Background(), code)
+				c, err := r.rt.CompileModule(context.Background(), code)
 				if err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = c.Close(context.Background()) })
-				return c, time.Since(start)
+				return time.Since(start)
 			}
-			plain, plainTime := compile(code)
-			counted, countedTime := compile(m.code)
+			plainTime, countedTime := compile(code), compile(m.code)
 			t.Logf("%d types; %d bytes, %d rewritten (%.2f times); compiled in %v, rewritten in %v",
 				m.types, len(code), len(m.code), float64(len(m.code))/float64(len(code)), plainTime, countedTime)
-			want := callExample(t, r, plain, false)
-			got := callExample(t, r, counted, true)
-			if !bytes.Equal(got, want) {
-				t.Errorf("rewritten answers %q, as written %q", got, want)
+			out, used, err := r.run(sha256.Sum256(code), code, state.Request{Payload: []byte(tc.request)}, tc.store)
+			if err != nil || string(out) != tc.want {
+				t.Errorf("answered %q, %v; want %q", out, err, tc.want)
 			}
+			t.Logf("start and first answer: %d steps", used/unitsPerStep)
 		})
 	}
 }
 
-func buildExample(t *testing.T, example string) []byte {
+// buildGo builds the Go package in dir as an app of WebAssembly.
+func buildGo(t *testing.T, dir string) []byte {
 	t.Helper()
-	out := t.TempDir() + "/" + example + ".wasm"
-	cmd := exec.Command("go", "build", "-buildmode=c-shared", "-o", out, "../../examples/"+example)
+	out := t.TempDir() + "/app.wasm"
+	cmd := exec.Command("go", "build", "-buildmode=c-shared", "-o", out, dir)
 	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm")
 	if msg, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("building %s: %v\n%s", example, err, msg)
+		t.Fatalf("building %s: %v\n%s", dir, err, msg)
 	}
 	code, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return code
-}
-
-// callExample starts an example and asks it for its first page.
-func callExample(t *testing.T, r *Runtime, compiled wazero.CompiledModule, metered bool) []byte {
-	t.Helper()
-	c := &call{req: state.Request{Payload: []byte("GET /count\n")}, store: memStore{}}
-	ctx := context.WithValue(context.Background(), callKey{}, c)
-	mod, err := r.entries.rt.InstantiateModule(ctx, compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = mod.Close(ctx) }()
-	limit := int64(state.MaxRequestSteps * unitsPerStep)
-	if metered {
-		mod.ExportedGlobal(counterName).(api.MutableGlobal).Set(uint64(limit))
-	}
-	for _, fn := range []string{"_initialize", "serv_call"} {
-		if f := mod.ExportedFunction(fn); f != nil {
-			if _, err := f.Call(ctx); err != nil {
-				t.Fatalf("%s: %v", fn, err)
-			}
-		}
-	}
-	if metered {
-		used := limit - int64(mod.ExportedGlobal(counterName).Get())
-		t.Logf("start and first page: %d units, %d steps", used, used/unitsPerStep)
-	}
-	return c.response
 }
 
 type memStore map[string][]byte
@@ -884,7 +962,7 @@ func (s memStore) Del(key string) error {
 // A module the rewrite takes stays valid, one that wazero refuses stays
 // refused, and no input makes the rewrite panic or differ from itself.
 func FuzzRewrite(f *testing.F) {
-	for _, code := range [][]byte{nothing, forever, deep, sum, choose, either, calls, grows, skipped, world([]byte{0x0b})} {
+	for _, code := range [][]byte{nothing, forever, deep, sum, choose, either, calls, grows, skipped, pair, world([]byte{0x0b})} {
 		f.Add(code)
 	}
 	rt := testRuntime(f)

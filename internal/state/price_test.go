@@ -32,4 +32,7 @@ func TestTheFixedPrices(t *testing.T) {
 	if ValueSteps != 300 {
 		t.Errorf("a look at a stored value costs %d steps", uint64(ValueSteps))
 	}
+	if got := WriteSteps(4001); got != 4*300+1000 {
+		t.Errorf("a write of 4001 bytes costs %d steps", got)
+	}
 }

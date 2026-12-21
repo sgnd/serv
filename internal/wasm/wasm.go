@@ -1,7 +1,8 @@
 // Package wasm runs app code: a WebAssembly module that exports serv_call and
-// talks to serv through the imports of module "serv". Every call gets a new
-// instance with nothing but those imports and a fixed clock and random
-// source, so the answer depends only on the code, the request and the store.
+// talks to serv through the imports of module "serv" and serv's own WASI.
+// Every call gets a new instance of the code as meter rewrote it, so that it
+// counts its steps: the answer, the steps it takes and where it stops depend
+// only on the code, the request and the store, on every computer.
 package wasm
 
 import (
@@ -9,38 +10,35 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
-	"time"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
-	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
+	"golang.org/x/sys/cpu"
 
+	"github.com/sgnd/serv/internal/rv"
 	"github.com/sgnd/serv/internal/state"
 )
 
 const (
-	memoryPages = 4096    // 256 MiB per call
+	memoryPages = 2048    // 128 MiB per call, as a Linux server has
 	maxResponse = 4 << 20 // bytes an app may answer with
 	notFound    = -1      // kv_get: no such key
 )
 
-// queryTime is how long an app may take for a question. Only this node
-// answers it, so a clock may end it. What changes the state has no such
-// limit: every node has to come to the same end.
-var queryTime = 10 * time.Second
+// The ways a call stops that serv tells apart from a failure of the app's own.
+var (
+	errOutOfSteps = fmt.Errorf("the app did not finish in %d steps", state.MaxRequestSteps)
+	errTooDeep    = errors.New("the app calls deeper than it may")
+)
 
-// Runtime is a state.Runner. It is safe for concurrent use.
+// limit is the units of a request.
+const limit = state.MaxRequestSteps * unitsPerStep
+
+// Runtime is a state.Runner. It is safe for concurrent use. It compiles code
+// and runs it, an entry and a question alike.
 type Runtime struct {
-	entries *engine
-	// Questions have an engine of their own: what lets a clock end the code
-	// also makes it take more of the stack, and at which depth a call of an
-	// entry fails is part of its outcome.
-	questions *engine
-}
-
-// engine compiles code and runs it.
-type engine struct {
 	rt wazero.Runtime
 
 	// mu guards the fields below and the running and used of every module in
@@ -54,38 +52,42 @@ type engine struct {
 
 // The code of at most maxCompiled apps, and at most maxCompiledBytes of
 // WebAssembly, is kept compiled. Code that runs is never forgotten, so while
-// calls run the engine may hold more.
+// calls run the runtime may hold more.
 const (
 	maxCompiled      = 64
 	maxCompiledBytes = 256 << 20
 )
 
-// module is the code of one app. It is in engine.compiled from the moment its
+// module is the code of one app. It is in Runtime.compiled from the moment its
 // compile begins, so a call that needs the same code finds it and waits for
 // the compile instead of making a second one.
 type module struct {
-	// The compiled code and err are written once, under the lock, before done is
-	// closed, and read by anyone only after done is closed. A module that failed
-	// to compile is not in engine.compiled any more.
+	// The compiled code, start and err are written once, under the lock,
+	// before done is closed, and read by anyone only after done is closed. A
+	// module that failed to compile is not in Runtime.compiled any more.
 	wazero.CompiledModule
-	err  error
-	done chan struct{}
+	start uint64 // steps an instance costs before its code runs
+	err   error
+	done  chan struct{}
 	// broke is what the compile panicked with, when it did: written before done
 	// is closed, like err. Every call that waited panics with it too, so all of
 	// them end the way the call that compiled ends.
 	broke any
 
-	size    int    // bytes of WebAssembly, counted in engine.bytes
+	size    int    // bytes of WebAssembly, counted in Runtime.bytes
 	running int    // calls that hold it, and its own compile while that runs
 	used    uint64 // the larger the later
 }
 
-// call is what the host functions of one running instance work on.
+// call is what the host functions of one running instance work on. Each call
+// has an instance of its own, and so a counter of its own.
 type call struct {
 	req      state.Request
 	store    state.Store
 	response []byte
-	result   []byte // the answer of the last SQL statement, or its error
+	result   []byte            // the answer of the last SQL statement, or its error
+	units    api.MutableGlobal // the units left, the counter of the instance
+	wasi
 }
 
 type callKey struct{}
@@ -110,23 +112,19 @@ func New(ctx context.Context) (r *Runtime, err error) {
 	return r, err
 }
 
+// newRuntime makes a runtime of wazero's compiler. Its interpreter, which
+// wazero takes where it has no compiler, stops calls at a depth of its own:
+// a node there would come to another state.
 func newRuntime(ctx context.Context) (*Runtime, error) {
-	config := wazero.NewRuntimeConfig().WithMemoryLimitPages(memoryPages)
-	entries, err := newEngine(ctx, config)
-	if err != nil {
+	if err := processorError(runtime.GOARCH, cpu.X86.HasSSE41); err != nil {
 		return nil, err
 	}
-	questions, err := newEngine(ctx, config.WithCloseOnContextDone(true))
-	if err != nil {
-		return nil, errors.Join(err, entries.rt.Close(ctx))
-	}
-	return &Runtime{entries, questions}, nil
-}
-
-func newEngine(ctx context.Context, config wazero.RuntimeConfig) (*engine, error) {
+	config := wazero.NewRuntimeConfigCompiler().
+		WithCoreFeatures(api.CoreFeaturesV2 &^ api.CoreFeatureSIMD).
+		WithMemoryLimitPages(memoryPages)
 	rt := wazero.NewRuntimeWithConfig(ctx, config)
-	r := &engine{rt: rt, compiled: make(map[[32]byte]*module)}
-	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
+	r := &Runtime{rt: rt, compiled: make(map[[32]byte]*module)}
+	if err := instantiateWASI(ctx, rt); err != nil {
 		return nil, errors.Join(fmt.Errorf("setting up WASI: %w", err), rt.Close(ctx))
 	}
 	b := rt.NewHostModuleBuilder("serv")
@@ -146,50 +144,91 @@ func newEngine(ctx context.Context, config wazero.RuntimeConfig) (*engine, error
 	return r, nil
 }
 
-func (r *Runtime) Close(ctx context.Context) error {
-	return errors.Join(r.entries.rt.Close(ctx), r.questions.rt.Close(ctx))
+// processorError tells why WebAssembly apps cannot run on a processor of
+// arch, or nil. wazero's compiler runs on amd64 with SSE4.1 and on arm64
+// (internal/platform/platform.go of wazero), and its code for amd64 uses
+// SSE4.1 without a check: elsewhere that code would stop the node.
+func processorError(arch string, sse41 bool) error {
+	switch {
+	case arch != "amd64" && arch != "arm64":
+		return fmt.Errorf("WebAssembly apps run on amd64 and arm64 only, not on %s", arch)
+	case arch == "amd64" && !sse41:
+		return errors.New("WebAssembly apps need SSE4.1 on amd64")
+	}
+	return nil
 }
 
+func (r *Runtime) Close(ctx context.Context) error { return r.rt.Close(ctx) }
+
 // Run implements state.Runner.
-func (r *Runtime) Run(codeHash [32]byte, code []byte, req state.Request, store state.Store) (out []byte, err error) {
-	e := r.entries
-	if req.Query {
-		e = r.questions
-	}
-	compiled, err := e.compile(codeHash, code)
+func (r *Runtime) Run(codeHash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {
+	out, _, err := r.run(codeHash, code, req, store)
+	return out, err
+}
+
+// run is Run, and tells the units the call used when it did not fail. A call
+// starts with the units of a request. The instance is made without its start
+// functions and charged for what it starts with; then _initialize, the start
+// of a WASI reactor, runs when there is one, and serv_call.
+func (r *Runtime) run(codeHash [32]byte, code []byte, req state.Request, store state.Store) (out []byte, used int64, err error) {
+	compiled, err := r.compile(codeHash, code)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	defer e.leave(compiled)
+	defer r.leave(compiled)
 	c := &call{req: req, store: store}
 	ctx := context.WithValue(context.Background(), callKey{}, c)
-	if req.Query {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, queryTime)
-		defer cancel()
-	}
-	// No name: instances of one module may run side by side. _initialize is
-	// the start function of a WASI reactor; a module without one is fine.
-	mod, err := e.rt.InstantiateModule(ctx, compiled.CompiledModule, wazero.NewModuleConfig().WithName("").WithStartFunctions("_initialize"))
+	// No name: instances of one module may run side by side.
+	mod, err := r.rt.InstantiateModule(ctx, compiled.CompiledModule, wazero.NewModuleConfig().WithName("").WithStartFunctions())
 	if err != nil {
-		return nil, fmt.Errorf("starting the app: %w", err)
+		return nil, 0, fmt.Errorf("starting the app: %w", err)
 	}
 	defer func() { err = errors.Join(err, mod.Close(ctx)) }()
-	fn := mod.ExportedFunction("serv_call")
-	if fn == nil {
-		return nil, errors.New("app does not export serv_call")
+	units, ok := mod.ExportedGlobal(counterName).(api.MutableGlobal)
+	depth := mod.ExportedGlobal(depthName)
+	if !ok || depth == nil {
+		return nil, 0, errors.New("the app code does not count its steps")
 	}
-	if _, err := fn.Call(ctx); err != nil {
-		return nil, fmt.Errorf("running the app: %w", err)
+	serve := mod.ExportedFunction("serv_call")
+	if serve == nil {
+		return nil, 0, errors.New("app does not export serv_call")
 	}
-	return c.response, nil
+	left := int64(limit) - int64(compiled.start)*unitsPerStep
+	if left < 0 {
+		return nil, 0, errOutOfSteps
+	}
+	units.Set(uint64(left))
+	c.units = units
+	for _, fn := range []api.Function{mod.ExportedFunction("_initialize"), serve} {
+		if fn == nil {
+			continue
+		}
+		if _, err := fn.Call(ctx); err != nil {
+			return nil, 0, stopped(units, depth, err)
+		}
+	}
+	return c.response, limit - int64(units.Get()), nil
+}
+
+// stopped is the error of a call that trapped. Only a counter below zero
+// tells that the steps ran out: a trap of the app's own leaves the counter as
+// it was stored last, however many units it used since. The depth is in the
+// global itself, and above maxStack only when it stopped the call.
+func stopped(units, depth api.Global, err error) error {
+	switch {
+	case int64(units.Get()) < 0:
+		return errOutOfSteps
+	case int64(depth.Get()) > maxStack:
+		return errTooDeep
+	}
+	return fmt.Errorf("running the app: %w", err)
 }
 
 // compile gives the code to run; leave has to follow. The first call that needs
 // code which is not there compiles it itself, outside the lock; a call for the
 // same code that comes meanwhile waits for that compile and gets its result. A
 // compile that fails leaves nothing, so the next call tries again.
-func (r *engine) compile(hash [32]byte, code []byte) (*module, error) {
+func (r *Runtime) compile(hash [32]byte, code []byte) (*module, error) {
 	m, mine, err := r.enter(hash, len(code))
 	if err != nil {
 		return nil, err
@@ -212,7 +251,7 @@ func (r *engine) compile(hash [32]byte, code []byte) (*module, error) {
 // code that does not run, what was not used for the longest time is forgotten,
 // until the entry fits the limits. The oldest is a single one, whatever order
 // the map is read in, because every call has its own value of used.
-func (r *engine) enter(hash [32]byte, size int) (*module, bool, error) {
+func (r *Runtime) enter(hash [32]byte, size int) (*module, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.uses++
@@ -245,9 +284,10 @@ func (r *engine) enter(hash [32]byte, size int) (*module, bool, error) {
 	return m, true, nil
 }
 
-// build compiles the code of m, which enter made, and ends the compile for
-// everyone that waits.
-func (r *engine) build(hash [32]byte, m *module, code []byte) {
+// build rewrites the code of m, which enter made, so that it counts its steps,
+// compiles it, and ends the compile for everyone that waits. Code the rewrite
+// refuses fails as code that does not compile, with the reason.
+func (r *Runtime) build(hash [32]byte, m *module, code []byte) {
 	ended := false
 	defer func() {
 		if ended {
@@ -257,26 +297,32 @@ func (r *engine) build(hash [32]byte, m *module, code []byte) {
 		// wait get the same panic as this one: a panic of this kind stops the
 		// node, and none of them may answer as if only the app had failed.
 		m.broke = recover()
-		r.end(hash, m, nil, errors.New("the compile of the app code did not end"))
+		r.end(hash, m, nil, 0, errors.New("the compile of the app code did not end"))
 		if m.broke != nil {
 			panic(m.broke)
 		}
 	}()
-	cm, err := r.rt.CompileModule(context.Background(), code)
+	counted, err := meter(code)
+	if err != nil {
+		ended = true
+		r.end(hash, m, nil, 0, err)
+		return
+	}
+	cm, err := r.rt.CompileModule(context.Background(), counted.code)
 	ended = true
 	if err != nil {
 		err = fmt.Errorf("app code is not a valid WebAssembly module: %w", err)
 	}
-	r.end(hash, m, cm, err)
+	r.end(hash, m, cm, counted.start, err)
 }
 
 // end gives the result of a compile to m and wakes up the calls that wait for
 // it. A compile that failed is forgotten: those calls get its error, and a call
 // that comes later makes a new entry.
-func (r *engine) end(hash [32]byte, m *module, cm wazero.CompiledModule, err error) {
+func (r *Runtime) end(hash [32]byte, m *module, cm wazero.CompiledModule, start uint64, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	m.CompiledModule, m.err = cm, err
+	m.CompiledModule, m.start, m.err = cm, start, err
 	if err != nil {
 		delete(r.compiled, hash)
 		r.bytes -= m.size
@@ -284,7 +330,7 @@ func (r *engine) end(hash [32]byte, m *module, cm wazero.CompiledModule, err err
 	close(m.done)
 }
 
-func (r *engine) leave(m *module) {
+func (r *Runtime) leave(m *module) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	m.running--
@@ -295,6 +341,25 @@ func (r *engine) leave(m *module) {
 
 func current(ctx context.Context) *call { return ctx.Value(callKey{}).(*call) }
 
+// charge takes steps off the units the call has left, before the work they
+// pay for wherever its size is known before. Below zero the call stops.
+func (c *call) charge(steps uint64) {
+	steps = min(steps, state.MaxRequestSteps+1)
+	left := int64(c.units.Get()) - int64(steps)*unitsPerStep
+	c.units.Set(uint64(left))
+	if left < 0 {
+		panic(errOutOfSteps)
+	}
+}
+
+// moved is the price of a host call that moves n bytes: the call and a step
+// for every rv.BytesAStep bytes, as a system call of a Linux program pays.
+func moved(n int) uint64 { return rv.CallSteps + uint64(n)/rv.BytesAStep }
+
+// written is the price of a write of a value of n bytes with its key, as a
+// Linux program pays for one.
+func written(n int) uint64 { return rv.CallSteps + state.WriteSteps(uint64(n)) }
+
 func read(m api.Module, ptr, size uint32) []byte {
 	b, ok := m.Memory().Read(ptr, size)
 	if !ok {
@@ -303,41 +368,58 @@ func read(m api.Module, ptr, size uint32) []byte {
 	return b
 }
 
+// copied is how much of v fits into a buffer of size bytes.
+func copied(v []byte, size uint32) int { return int(min(uint64(len(v)), uint64(size))) }
+
 // fill copies as much of v as fits into the app's buffer and returns the
 // full length, so the app can ask again with a larger buffer.
 func fill(m api.Module, ptr, size uint32, v []byte) int64 {
-	n := min(uint32(len(v)), size)
-	if !m.Memory().Write(ptr, v[:n]) {
+	if !m.Memory().Write(ptr, v[:copied(v, size)]) {
 		panic(fmt.Sprintf("app passed a buffer out of range: %d bytes at %d", size, ptr))
 	}
 	return int64(len(v))
 }
 
 func hostRequest(ctx context.Context, m api.Module, ptr, size uint32) int64 {
-	return fill(m, ptr, size, current(ctx).req.Payload)
+	c := current(ctx)
+	c.charge(moved(copied(c.req.Payload, size)))
+	return fill(m, ptr, size, c.req.Payload)
 }
 
 // hostHeaders gives the headers of the request: "name: value" lines.
 func hostHeaders(ctx context.Context, m api.Module, ptr, size uint32) int64 {
-	return fill(m, ptr, size, current(ctx).req.Headers)
+	c := current(ctx)
+	c.charge(moved(copied(c.req.Headers, size)))
+	return fill(m, ptr, size, c.req.Headers)
 }
 
 func hostRespond(ctx context.Context, m api.Module, ptr, size uint32) {
+	c := current(ctx)
+	c.charge(moved(int(size)))
 	if size > maxResponse {
 		panic(fmt.Sprintf("answer of %d bytes is above the limit of %d", size, maxResponse))
 	}
-	current(ctx).response = append([]byte(nil), read(m, ptr, size)...)
+	c.response = append([]byte(nil), read(m, ptr, size)...)
 }
 
-func hostNow(ctx context.Context) int64 { return int64(current(ctx).req.Time) }
+func hostNow(ctx context.Context) int64 {
+	c := current(ctx)
+	c.charge(rv.CallSteps)
+	return int64(c.req.Time)
+}
 
 func hostSender(ctx context.Context, m api.Module, ptr uint32) {
 	c := current(ctx)
+	c.charge(rv.CallSteps)
 	fill(m, ptr, uint32(len(c.req.Sender)), c.req.Sender[:])
 }
 
+// hostKVGet costs a look at a stored value besides the bytes of its key and
+// those it copies, which are known only once it looked.
 func hostKVGet(ctx context.Context, m api.Module, kptr, klen, ptr, size uint32) int64 {
-	v, ok := current(ctx).store.Get(string(read(m, kptr, klen)))
+	c := current(ctx)
+	v, ok := c.store.Get(string(read(m, kptr, klen)))
+	c.charge(moved(int(klen)+copied(v, size)) + state.ValueSteps)
 	if !ok {
 		return notFound
 	}
@@ -345,13 +427,17 @@ func hostKVGet(ctx context.Context, m api.Module, kptr, klen, ptr, size uint32) 
 }
 
 func hostKVSet(ctx context.Context, m api.Module, kptr, klen, vptr, vlen uint32) {
-	if err := current(ctx).store.Set(string(read(m, kptr, klen)), read(m, vptr, vlen)); err != nil {
+	c := current(ctx)
+	c.charge(written(int(klen) + int(vlen)))
+	if err := c.store.Set(string(read(m, kptr, klen)), read(m, vptr, vlen)); err != nil {
 		panic(err.Error())
 	}
 }
 
 func hostKVDel(ctx context.Context, m api.Module, kptr, klen uint32) {
-	if err := current(ctx).store.Del(string(read(m, kptr, klen))); err != nil {
+	c := current(ctx)
+	c.charge(written(int(klen)))
+	if err := c.store.Del(string(read(m, kptr, klen))); err != nil {
 		panic(err.Error())
 	}
 }
@@ -360,9 +446,11 @@ func hostKVDel(ctx context.Context, m api.Module, kptr, klen uint32) {
 // not 0) or one statement that reads. args is a JSON array, or empty. It
 // returns the length of the answer, which the app then fetches with
 // sql_result; a failure is told as -1 minus the length of its text. What a
-// statement writes is kept only when the call is.
+// statement writes is kept only when the call is. Besides the call and its
+// bytes, a statement costs what it costs a Linux program, state.SQLPrice.
 func hostSQL(ctx context.Context, m api.Module, write, sptr, slen, aptr, alen uint32) int64 {
 	c := current(ctx)
+	c.charge(moved(int(slen) + int(alen)))
 	sql, ok := c.store.(state.SQLStore)
 	if !ok {
 		c.result = []byte("this app has no SQL service")
@@ -375,6 +463,11 @@ func hostSQL(ctx context.Context, m api.Module, write, sptr, slen, aptr, alen ui
 	} else {
 		c.result, err = sql.SQLQuery(statement, args)
 	}
+	answer := len(c.result)
+	if err != nil {
+		answer = 0
+	}
+	c.charge(state.SQLPrice(uint64(sql.SQLSize()), sql.SQLWork(), uint64(answer)))
 	if err != nil {
 		c.result = []byte(err.Error())
 		return -1 - int64(len(c.result))
@@ -384,5 +477,7 @@ func hostSQL(ctx context.Context, m api.Module, write, sptr, slen, aptr, alen ui
 
 // hostSQLResult gives the answer, or the error, of the last hostSQL.
 func hostSQLResult(ctx context.Context, m api.Module, ptr, size uint32) int64 {
-	return fill(m, ptr, size, current(ctx).result)
+	c := current(ctx)
+	c.charge(moved(copied(c.result, size)))
+	return fill(m, ptr, size, c.result)
 }

@@ -39,9 +39,8 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test -timeout 80m ./...
-      # Not run here: the tests that want a chain (see the job for it), those
-      # that compare with a real Redis, and on x86-64 the one that measures
-      # how deep the code of an app can call.
+      # Not run here: the tests that want a chain (see the job for it), and
+      # those that compare with a real Redis.
 
   race:
     runs-on: ubuntu-24.04

@@ -170,7 +170,7 @@ func (c *counted) Redis(ctx context.Context, commands [][][]byte) ([]byte, uint6
 }
 
 func (c *counted) Write(ctx context.Context, entry []byte) (state.Result, error) {
-	c.cost += 4*state.ValueSteps + uint64(len(entry))/4
+	c.cost += state.WriteSteps(uint64(len(entry)))
 	if len(entry) > 0 && entry[0] == state.OpSQL {
 		if err := c.spent(); err != nil {
 			return state.Result{}, err
