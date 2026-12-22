@@ -265,6 +265,7 @@ var refusedCode = []struct {
 	{"not WebAssembly", "not a valid WebAssembly module", []byte("an app, honestly")},
 	{"types that are wrong", "not a valid WebAssembly module", module(0x6a)}, // i32.add of nothing
 	{"a compile that would take too long", "would take too long to compile", loopsThatRead(200, 200)},
+	{"no code", "app code must be 1 to", nil},
 }
 
 // loopsThatRead is a module of loops loops in each other; the innermost reads

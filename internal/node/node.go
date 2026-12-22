@@ -96,7 +96,8 @@ const perApp = 4
 // Rent tells the second up to which the rent of the node's app is paid.
 type Rent func(ctx context.Context) (uint64, error)
 
-// codeRefused is the error of code a check refused: nothing of it was written.
+// codeRefused is the error of code refused by its size or by the check:
+// nothing of it was written.
 type codeRefused struct{ error }
 
 func (r codeRefused) Unwrap() error { return r.error }
@@ -195,7 +196,7 @@ func (n *Node) SetReaders(ctx context.Context, readers []seal.Public) (changed b
 // chain it would stay for good.
 func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 	if len(code) == 0 || len(code) > state.MaxApp {
-		return [32]byte{}, fmt.Errorf("app code must be 1 to %d bytes", state.MaxApp)
+		return [32]byte{}, codeRefused{fmt.Errorf("app code must be 1 to %d bytes", state.MaxApp)}
 	}
 	n.mu.Lock()
 	check := n.check
