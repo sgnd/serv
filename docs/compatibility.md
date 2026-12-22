@@ -17,7 +17,9 @@ v0.21.0 and v0.22.0 do not agree on the log of a WebAssembly app. From
 v0.22.0 on a part of the code of an app names the code it is of and where
 it goes: nodes of v0.22.0 refuse the parts and commits of an older log as
 bad entries and run no app from them, so an app deployed with an older
-version is deployed again. The log of a private app is opened by nodes of
+version is deployed again. What such an app stored through its calls before
+that is not rebuilt, and deploying again does not bring it back; what was
+written to the services straight stays. The log of a private app is opened by nodes of
 v0.21.0 only: older ones do not know sealed entries, and one that may write
 writes in the open, for good. Every writer of a private app runs v0.21.0 or
 later, or is taken off as a writer before it runs an older version. A node
