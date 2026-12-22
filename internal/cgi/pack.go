@@ -182,9 +182,17 @@ func IsProgram(code []byte) bool {
 	return bytes.HasPrefix(code, []byte("\x7fELF")) || isTar(code) || bytes.HasPrefix(code, gzipMagic)
 }
 
-// Check reports why code, for which IsProgram is true, can be no app.
+// Check reports why code, for which IsProgram is true, can be no app. It reads
+// the package and loads its programs as a node does when it starts the app
+// (Runner.start), with nothing stored yet, and runs none: each must be an
+// executable for 64-bit RISC-V the machine can load, with the loader it names
+// among the files of the package, and they must fit the memory of an app.
 func Check(code []byte) error {
-	_, err := unpack(code)
+	p, err := unpack(code)
+	if err != nil {
+		return err
+	}
+	_, err = p.load(&tree{store: shelves{}, pack: p, starts: true}, DefaultPages)
 	return err
 }
 

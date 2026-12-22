@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"strings"
@@ -141,6 +142,82 @@ func TestDamagedPackagesAreRefused(t *testing.T) {
 		if _, err := unpack(code); err == nil {
 			t.Errorf("%s was read", name)
 		}
+	}
+}
+
+// riscvProgram is a program for Linux of the processor named by machine (243
+// is 64-bit RISC-V), of one segment that is the whole file. It exits with
+// code 0. When loader is not empty, it names that program to link it.
+func riscvProgram(machine uint16, loader string) []byte {
+	le := binary.LittleEndian
+	b := make([]byte, 64)
+	copy(b, "\x7fELF\x02\x01\x01")
+	le.PutUint16(b[16:], 3) // it can be anywhere
+	le.PutUint16(b[18:], machine)
+	le.PutUint32(b[20:], 1)
+	le.PutUint64(b[24:], 64) // it starts right after this header
+	le.PutUint16(b[52:], 64)
+	le.PutUint16(b[54:], 56)
+	b = le.AppendUint32(b, 0x05d00893) // li a7, 93 (exit)
+	b = le.AppendUint32(b, 0x00000513) // li a0, 0
+	b = le.AppendUint32(b, 0x00000073) // ecall
+	segments := [][3]uint64{{1, 0, 0}} // its kind, where it is and its size: load the whole file
+	if loader != "" {
+		segments = append(segments, [3]uint64{3, uint64(len(b)), uint64(len(loader) + 1)}) // the name of its loader
+		b = append(b, loader+"\x00"...)
+	}
+	le.PutUint64(b[32:], uint64(len(b))) // the list of segments is at the end
+	le.PutUint16(b[56:], uint16(len(segments)))
+	size := uint64(len(b) + 56*len(segments))
+	for _, s := range segments {
+		segment := make([]byte, 56)
+		le.PutUint32(segment, uint32(s[0]))
+		le.PutUint32(segment[4:], 5) // read and run
+		le.PutUint64(segment[8:], s[1])
+		if s[0] == 1 {
+			s[2] = size
+		}
+		le.PutUint64(segment[32:], s[2])
+		le.PutUint64(segment[40:], s[2])
+		b = append(b, segment...)
+	}
+	return b
+}
+
+// The check before a deploy loads the programs of a package as a node does
+// when it starts the app: one the machine cannot load is refused with the
+// reason, before anything is written.
+func TestTheCheckLoadsThePrograms(t *testing.T) {
+	program := riscvProgram(243, "")
+	linked := riscvProgram(243, "/lib/ld.so")
+	withLoader, err := Pack(linked, map[string][]byte{"lib/ld.so": program})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutLoader, err := Pack(linked, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lying := bytes.Clone(program)
+	segments := binary.LittleEndian.Uint64(lying[32:])
+	binary.LittleEndian.PutUint64(lying[segments+32:], 1<<20) // the bytes of the first in the file
+	for _, c := range []struct {
+		name, reason string
+		code         []byte
+	}{
+		{"the start of an ELF file", "an executable for 64-bit RISC-V", elf},
+		{"a program for another processor", "an executable for 64-bit RISC-V", riscvProgram(62, "")},
+		{"a program that names more bytes than it has", "more bytes than it has", lying},
+		{"a package without the loader its program names", `needs its loader "/lib/ld.so"`, withoutLoader},
+		{"a program", "", program},
+		{"a program and its loader", "", withLoader},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := Check(c.code)
+			if c.reason == "" && err != nil || c.reason != "" && (err == nil || !strings.Contains(err.Error(), c.reason)) {
+				t.Errorf("the check: %v; want %q", err, c.reason)
+			}
+		})
 	}
 }
 
@@ -359,11 +436,12 @@ func TestMakingFilesAmongManyIsCharged(t *testing.T) {
 
 // Links that lead on and on, or to very long names, are refused soon.
 func TestLinksAreBounded(t *testing.T) {
+	program := riscvProgram(243, "")
 	build := func(links [][2]string) []byte {
 		var buf bytes.Buffer
 		w := tar.NewWriter(&buf)
-		_ = w.WriteHeader(&tar.Header{Name: "app", Typeflag: tar.TypeReg, Size: int64(len(elf))})
-		_, _ = w.Write(elf)
+		_ = w.WriteHeader(&tar.Header{Name: "app", Typeflag: tar.TypeReg, Size: int64(len(program))})
+		_, _ = w.Write(program)
 		for _, l := range links {
 			_ = w.WriteHeader(&tar.Header{Name: l[0], Typeflag: tar.TypeSymlink, Linkname: l[1]})
 		}

@@ -717,11 +717,11 @@ func newNode(c chain.Chain, app chain.AppID, sender chain.Address, rt state.Runn
 }
 
 // checkCode says why no node runs code, before it is written to the chain,
-// where it would stay. A Linux program or a package is checked as serv's
-// machine reads it; anything else as WebAssembly, as every node takes a
-// module before its first call: rewritten, compiled and made an instance of.
-// The chain gets the code as it is given: each node makes the same rewrite of
-// it.
+// where it would stay. A Linux program or a package is loaded as serv's
+// machine loads it when the app starts; anything else is taken as
+// WebAssembly, as every node takes a module before its first call:
+// rewritten, compiled and made an instance of. The chain gets the code as it
+// is given: each node makes the same rewrite of it.
 func checkCode(code []byte) error {
 	if cgi.IsProgram(code) {
 		return cgi.Check(code)
