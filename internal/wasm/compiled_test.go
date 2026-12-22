@@ -256,6 +256,45 @@ func TestCodeTheRewriteRefusesFailsTheCall(t *testing.T) {
 	}
 }
 
+// The check refuses what a node refuses before any code of the app runs: what
+// the rewrite refuses, a module wazero's compiler refuses, and one it cannot
+// start as an app. It gives the reason the call fails with, and passes code
+// that runs.
+func TestTheCheckRefusesWhatFailsBeforeAnAppRuns(t *testing.T) {
+	noCall := wasm(sec(secType, functype("", "")), sec(secFunction, leb(0)), memory1,
+		sec(secExport, export("call", 0, 0)), sec(secCode, code(noLocals(), 0x0b)))
+	farData := wasm(sec(secType, functype("", "")), sec(secFunction, leb(0)), memory1,
+		sec(secExport, export("serv_call", 0, 0)), sec(secCode, code(noLocals(), 0x0b)),
+		sec(secData, cat(leb(0), i32c(65536), []byte{0x0b}, str("past the end"))))
+	for _, tc := range []struct {
+		name    string
+		code    []byte
+		refused bool
+	}{
+		{"it is empty", nil, true},
+		{"it is text", []byte("plain text, not a module"), true},
+		{"its types are wrong", app(nil, nil, 0x6a), true}, // i32.add of nothing
+		{"it imports a function no node has", app([]imported{{"env", "nope", "", ""}}, nil), true},
+		{"it imports a function of serv with another type", app([]imported{{"serv", "now", tI32, ""}}, nil), true},
+		{"it exports no serv_call", noCall, true},
+		{"its data is past the end of its memory", farData, true},
+		{"it does nothing", nothing, false},
+		{"it calls 4 deep", deepTo(3), false},
+		{"it asks for the time", app([]imported{now}, nil, 0x10, 0, 0x1a), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ran := run(newTestRuntime(t), tc.code)
+			checked := Check(tc.code)
+			switch {
+			case !tc.refused && (ran != nil || checked != nil):
+				t.Errorf("the call: %v; the check: %v", ran, checked)
+			case tc.refused && (ran == nil || checked == nil || checked.Error() != ran.Error()):
+				t.Errorf("the call: %v\nthe check: %v", ran, checked)
+			}
+		})
+	}
+}
+
 // A compile that panics must not leave the calls that wait for it waiting for ever.
 func TestACompileThatPanicsLeavesNoOneWaiting(t *testing.T) {
 	r := newTestRuntime(t)

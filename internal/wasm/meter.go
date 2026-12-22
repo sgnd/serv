@@ -66,14 +66,6 @@ func meter(code []byte) (metered, error) {
 	return metered{code: w.out, types: w.types + len(w.added), start: start, joins: w.joins}, nil
 }
 
-// Check says why no node runs code as an app: the reason the rewrite of every
-// node refuses it with, before its first call. Code it passes is not proven to
-// compile: a module the rewrite reads may still be one wazero refuses.
-func Check(code []byte) error {
-	_, err := meter(code)
-	return err
-}
-
 // metered is a module rewritten by meter.
 type metered struct {
 	code  []byte // the module to compile

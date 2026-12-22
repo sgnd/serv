@@ -102,8 +102,8 @@ type codeRefused struct{ error }
 func (r codeRefused) Unwrap() error { return r.error }
 
 // Check says why code is refused as an app before it is written, or nil when
-// it passes. It runs what a node checks before it compiles code, not the
-// compile itself.
+// it passes: what a node does with code before its first call, and fails at
+// every call.
 type Check func(code []byte) error
 
 // SetCheck gives the node the check that Deploy runs on code before it
