@@ -351,6 +351,48 @@ func copies(n int, s shape) []byte {
 	)
 }
 
+// cond is local.get 0; i64.eqz: a condition of f that is not known before.
+var cond = []byte{0x20, 0, 0x50}
+
+// runOf is f of recursive with unit n times, one after another.
+func runOf(unit []byte, n int) []byte { return recursive(0, bytes.Repeat(unit, n)) }
+
+// The units of runOf: an if, a br_if to the end of f, a block left by a
+// br_if, and a read of local 0.
+var (
+	anIf   = cat(cond, []byte{0x04, 0x40, 0x0b})
+	aBrIf  = cat(cond, []byte{0x0d, 0})
+	aBlock = cat([]byte{0x02, 0x40}, cond, []byte{0x0d, 0, 0x0b})
+	aRead  = []byte{0x20, 0, 0x1a}
+)
+
+// globalsNest is recursive, with globals mutable globals in the module and in
+// f loops loops in each other, the innermost of which reads every global.
+func globalsNest(globals, loops int) []byte {
+	b := bytes.Repeat([]byte{0x03, 0x40, 0x10, 2}, loops)
+	for i := range globals {
+		b = cat(b, []byte{0x23}, leb(uint64(i)), []byte{0x1a})
+	}
+	for range loops {
+		b = cat(b, localGet(0), []byte{0x42, 0x7f, 0x51, 0x0d, 0, 0x0b})
+	}
+	var gs [][]byte
+	for range globals {
+		gs = append(gs, []byte{i64, 1, 0x42, 0, 0x0b})
+	}
+	return wasm(
+		sec(secType, functype("", ""), functype(tI64, ""), functype("", "")),
+		sec(secFunction, leb(0), leb(1), leb(0)),
+		memory1,
+		sec(secGlobal, gs...),
+		sec(secExport, export("serv_call", 0, 0)),
+		sec(secCode,
+			code(noLocals(), 0x42, 0, 0x10, 1, 0x0b),
+			code(noLocals(), cat([]byte{0x20, 0, 0x42, 1, 0x7c, 0x10, 1}, b, []byte{0x0b})...),
+			code(noLocals(), 0x0b)),
+	)
+}
+
 // noCompiles is a runtime whose compiler fails the test: code it is given
 // must be refused before it compiles.
 func noCompiles(t *testing.T) *Runtime {
@@ -368,7 +410,7 @@ func noCompiles(t *testing.T) *Runtime {
 // node refuses the same code. The cases that were timed took 1.4 seconds to
 // over 10 minutes to compile on an M2 under load (200 loops of 2000 locals did
 // not end in 10 minutes); the shapes that run in TestWazeroNeverStopsFirst
-// take 3 seconds at most, and 128 values into 160 loops, which the limit lets
+// take 3 seconds at most, and 128 values into 167 loops, which the limit lets
 // in, 1.2.
 func TestALongCompileIsRefused(t *testing.T) {
 	for _, tc := range []struct {
@@ -382,19 +424,46 @@ func TestALongCompileIsRefused(t *testing.T) {
 		{"a loop that reads 20000 locals", recursive(20000, readsIn(1, 20000).body)},
 		{"a loop of 1000 locals that a br_table of 1000 labels turns", recursive(1000, turnsBack(1000, 1000).body)},
 		{"8 functions of 100 loops of 100 locals", copies(8, loopNest(100, 100))},
-		{"128 values into 170 loops, just over the limit", recursive(0, stackValues(170).body)},
+		{"128 values into 168 loops, just over the limit", recursive(0, stackValues(168).body)},
 		{"128 values into 300 loops", recursive(0, stackValues(300).body)},
 		{"128 values into 1000 loops", recursive(0, stackValues(1000).body)},
+		{"20000 ifs one after another", runOf(anIf, 20000)},
+		{"20000 br_ifs one after another", runOf(aBrIf, 20000)},
+		{"20000 blocks one after another", runOf(aBlock, 20000)},
+		{"4000 br_ifs, then 20000 reads of a local", recursive(0, cat(bytes.Repeat(aBrIf, 4000), bytes.Repeat(aRead, 20000)))},
+		{"20 loops that read 1500 globals", globalsNest(1500, 20)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := run(noCompiles(t), tc.code)
 			if err == nil || !strings.Contains(err.Error(), "would take too long to compile") {
-				t.Errorf("the call: %.300v", err)
+				t.Fatalf("the call: %.300v", err) // the check would compile it for minutes
 			}
-			if checked := Check(tc.code); checked == nil || err == nil || checked.Error() != err.Error() {
+			if checked := Check(tc.code); checked == nil || checked.Error() != err.Error() {
 				t.Errorf("the check: %.300v", checked)
 			}
 		})
+	}
+}
+
+// The work the rewrite counts is a function of the bytes alone, in integers:
+// these numbers are the same on every computer (CI runs on two kinds of
+// processors), and change only with the count, which then needs a new
+// version of serv, as a change of the rewrite does.
+func TestTheCompileWorkIsTheSameOnEveryComputer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code []byte
+		work uint64
+	}{
+		{"1000 ifs one after another", runOf(anIf, 1000), 100_522_087},
+		{"1000 blocks one after another", runOf(aBlock, 1000), 110_483_087},
+		{"100 loops of 100 locals", recursive(100, loopNest(100, 100).body), 247_556_627},
+		{"20 loops that read 300 globals", globalsNest(300, 20), 84_712_807},
+		{"128 values into 100 loops", recursive(0, stackValues(100).body), 388_107_966},
+	} {
+		if m, err := meter(tc.code); err != nil || m.work != tc.work {
+			t.Errorf("%s: %d units, %v; want %d", tc.name, m.work, err, tc.work)
+		}
 	}
 }
 
@@ -435,7 +504,7 @@ func TestTheFrameWeightBoundsTheFrame(t *testing.T) {
 	thin := struct {
 		name string
 		shape
-	}{"128 values into 160 loops", stackValues(160)} // where the weight comes closest, and the most loops the compile limit lets in
+	}{"128 values into 167 loops", stackValues(167)} // where the weight comes closest, and the most loops the compile limit lets in
 	for _, tc := range append(shapes(), thin) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
