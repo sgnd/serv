@@ -398,7 +398,7 @@ func TestAPrivateAppKeepsTheRulesOfAPublicOne(t *testing.T) {
 				t.Fatalf("%s: %v", name, err)
 			}
 		}
-		if _, err := n.Write(ctx, state.EncodeAppChunk(nil)); !errors.Is(err, state.ErrBadEntry) {
+		if _, err := n.Write(ctx, state.EncodeAppChunk([32]byte{}, 0, nil)); !errors.Is(err, state.ErrBadEntry) {
 			t.Errorf("%s: an empty part of the code: %v", name, err)
 		}
 		if _, err := n.Write(ctx, state.EncodeSQL("SELECT nonsense", nil)); !errors.Is(err, state.ErrSQL) {

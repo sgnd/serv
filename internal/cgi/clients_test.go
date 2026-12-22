@@ -2,11 +2,9 @@ package cgi
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 
@@ -21,7 +19,6 @@ import (
 // a question is not kept, also not what the connection remembers.
 func TestAServerUsesRedisAndPostgres(t *testing.T) {
 	code := built(t, "./testdata/clients")
-	sum := sha256.Sum256(code)
 	r := &Runner{}
 	m := state.Machine{Runner: r, SQL: sqldb.Engine{}}
 	seq, now := uint64(0), uint64(1700000000)
@@ -29,13 +26,10 @@ func TestAServerUsesRedisAndPostgres(t *testing.T) {
 		seq++
 		return m.Apply(chain.Entry{Seq: seq, Time: now, Data: data})
 	}
-	for part := range slices.Chunk(code, state.MaxValue) {
-		if _, err := apply(state.EncodeAppChunk(part)); err != nil {
+	for _, e := range state.EncodeApp(code) {
+		if _, err := apply(e); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if _, err := apply(state.EncodeAppCommit(sum)); err != nil {
-		t.Fatal(err)
 	}
 	if r.now.server == nil {
 		t.Fatal("it is no server")

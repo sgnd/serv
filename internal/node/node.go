@@ -206,16 +206,16 @@ func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 	if err := check(code); err != nil {
 		return [32]byte{}, codeRefused{err}
 	}
-	for part := range slices.Chunk(code, state.MaxValue) {
-		if _, err := n.Write(ctx, state.EncodeAppChunk(part)); err != nil {
+	entries := state.EncodeApp(code)
+	for i, e := range entries {
+		if _, err := n.Write(ctx, e); err != nil {
+			if i == len(entries)-1 {
+				return [32]byte{}, fmt.Errorf("committing the code: %w", err)
+			}
 			return [32]byte{}, fmt.Errorf("writing the code: %w", err)
 		}
 	}
-	sum := sha256.Sum256(code)
-	if _, err := n.Write(ctx, state.EncodeAppCommit(sum)); err != nil {
-		return [32]byte{}, fmt.Errorf("committing the code: %w", err)
-	}
-	return sum, nil
+	return sha256.Sum256(code), nil
 }
 
 // File is one file of a site to deploy.

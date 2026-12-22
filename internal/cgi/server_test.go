@@ -2,14 +2,12 @@ package cgi
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -144,7 +142,6 @@ func TestAServerWritesFiles(t *testing.T) {
 // program writes that ends instead is not.
 func TestAServerWritesWhileItStarts(t *testing.T) {
 	code := built(t, "./testdata/setup")
-	sum := sha256.Sum256(code)
 	m := state.Machine{Runner: &Runner{}}
 	seq := uint64(0)
 	apply := func(data []byte) (state.Result, error) {
@@ -153,13 +150,10 @@ func TestAServerWritesWhileItStarts(t *testing.T) {
 	}
 	deploy := func() {
 		t.Helper()
-		for part := range slices.Chunk(code, state.MaxValue) {
-			if _, err := apply(state.EncodeAppChunk(part)); err != nil {
+		for _, e := range state.EncodeApp(code) {
+			if _, err := apply(e); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if _, err := apply(state.EncodeAppCommit(sum)); err != nil {
-			t.Fatal(err)
 		}
 	}
 	deploy()

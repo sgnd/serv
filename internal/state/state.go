@@ -26,8 +26,8 @@ const (
 	OpQueuePush byte = 4  // queue name, message
 	OpQueuePop  byte = 5  // queue name
 	OpBlobPut   byte = 6  // data
-	OpAppChunk  byte = 7  // next part of the app's code
-	OpAppCommit byte = 8  // SHA-256 of the whole code; makes it the app
+	OpAppChunk  byte = 7  // SHA-256 of the whole code, where in it the part begins (uvarint), the part
+	OpAppCommit byte = 8  // SHA-256 of the whole code, its size (uvarint); makes it the app
 	OpCall      byte = 9  // request for the app
 	OpSitePut   byte = 10 // path, content type, SHA-256 of each blob the file is made of
 	OpSiteDel   byte = 11 // path
@@ -49,6 +49,11 @@ var (
 	ErrAppFailed = errors.New("app failed")
 	ErrSQL       = errors.New("SQL failed")
 )
+
+// ErrOtherDeploy is a part or a commit of a deploy that is not the one being
+// written: another deploy began after it, or it never began. It changes
+// nothing.
+var ErrOtherDeploy = errors.New("another deploy began after this one, or this one was not begun")
 
 // SQLEngine is the SQL service: a database that is one image of bytes. Like
 // a Runner it must be deterministic. On an error Exec changes nothing.
@@ -136,7 +141,7 @@ const (
 	pQueue = "q\x00" // key: name ‖ NUL ‖ index (8 bytes)
 	pMeta  = "m\x00" // value: head index (8 bytes) ‖ tail index (8 bytes) ‖ expiry (8 bytes, when it has one)
 	pBlob  = "b\x00" // key: sha256 of the data
-	pApp   = "a\x00" // keys: parts, part and a number, code, hash
+	pApp   = "a\x00" // keys: parts (the code being written: its hash ‖ how many parts ‖ their size), part and a number, code, hash
 	pSite  = "s\x00" // key: path; value: length of the content type (1 byte) ‖ content type ‖ blob hashes
 	pRedis = "r\x00" // hashes, sets and sorted sets: kind (1 byte) ‖ expiry (8 bytes) ‖ items as two fields each
 	pSQL   = "d\x00" // key: "main"; value: the image of the database
@@ -194,9 +199,28 @@ func EncodeQueuePop(name string) []byte { return field([]byte{OpQueuePop}, []byt
 
 func EncodeBlobPut(data []byte) []byte { return field([]byte{OpBlobPut}, data) }
 
-func EncodeAppChunk(part []byte) []byte { return field([]byte{OpAppChunk}, part) }
+// EncodeApp gives the entries that make code the app, in the order they are
+// written: its parts, then the commit.
+func EncodeApp(code []byte) [][]byte {
+	sum := sha256.Sum256(code)
+	var entries [][]byte
+	for i, part := range slices.Collect(slices.Chunk(code, MaxValue)) {
+		entries = append(entries, EncodeAppChunk(sum, uint64(i)*MaxValue, part))
+	}
+	return append(entries, EncodeAppCommit(sum, uint64(len(code))))
+}
 
-func EncodeAppCommit(sum [32]byte) []byte { return field([]byte{OpAppCommit}, sum[:]) }
+// EncodeAppChunk is the part of the code of hash sum that begins at offset.
+// A part at offset 0 begins a deploy.
+func EncodeAppChunk(sum [32]byte, offset uint64, part []byte) []byte {
+	return field(binary.AppendUvarint(field([]byte{OpAppChunk}, sum[:]), offset), part)
+}
+
+// EncodeAppCommit makes the code of hash sum and size bytes the app, once
+// all its parts came.
+func EncodeAppCommit(sum [32]byte, size uint64) []byte {
+	return binary.AppendUvarint(field([]byte{OpAppCommit}, sum[:]), size)
+}
 
 func EncodeCall(payload, headers []byte) []byte {
 	return field(field([]byte{OpCall}, payload), headers)
@@ -327,33 +351,42 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		m.set(pSQL+"main", image)
 		return Result{Value: answer, Found: true}, nil
 	case OpAppChunk:
-		part := r.value()
+		sum, offset, part := r.hash(), r.uvarint(), r.value()
 		if !r.done() {
 			return Result{}, r.fail()
 		}
 		if len(part) == 0 {
 			return Result{}, fmt.Errorf("%w: a part of the app code is empty", ErrBadEntry)
 		}
-		many, size := m.parts()
-		if size += uint64(len(part)); size > MaxApp {
+		d, _ := m.deploying()
+		if offset == 0 { // a deploy begins: what an earlier one left is dropped
+			m.dropParts()
+			d = deploying{sum: sum}
+		} else if d.sum != sum || d.size != offset {
+			return Result{}, ErrOtherDeploy
+		}
+		if d.size+uint64(len(part)) > MaxApp {
 			return Result{}, fmt.Errorf("%w: app code above %d bytes", ErrBadEntry, MaxApp)
 		}
-		m.set(partKey(many), part)
-		m.set(pApp+"parts", binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, many+1), size))
+		m.set(partKey(d.many), part)
+		d.many, d.size = d.many+1, d.size+uint64(len(part))
+		m.set(pApp+"parts", binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(d.sum[:], d.many), d.size))
 	case OpAppCommit:
-		want := r.value()
+		want, size := r.hash(), r.uvarint()
 		if !r.done() {
 			return Result{}, r.fail()
 		}
-		many, size := m.parts()
-		code := make([]byte, 0, size)
-		for i := range many {
-			code = append(code, m.data.at(partKey(i))...)
-			m.data.del(partKey(i))
+		d, ok := m.deploying()
+		if !ok || d.sum != want || d.size != size {
+			return Result{}, ErrOtherDeploy
 		}
-		m.data.del(pApp + "parts")
+		code := make([]byte, 0, d.size)
+		for i := range d.many {
+			code = append(code, m.data.at(partKey(i))...)
+		}
+		m.dropParts()
 		sum := sha256.Sum256(code)
-		if len(code) == 0 || !bytes.Equal(want, sum[:]) {
+		if sum != want {
 			return Result{}, ErrBadApp
 		}
 		m.set(pApp+"code", code)
@@ -493,12 +526,29 @@ func (m *Machine) SiteData(path string) (parts [][]byte, contentType string, ok 
 	return parts, f.ContentType, true
 }
 
-// parts tells how many parts of the code of the next app came, and their size.
-func (m *Machine) parts() (many, size uint64) {
-	if v, ok := m.data.get(pApp + "parts"); ok {
-		return binary.BigEndian.Uint64(v), binary.BigEndian.Uint64(v[8:])
+// deploying is the code of a deploy that began and was not committed: its
+// hash, and how many of its parts came and their size.
+type deploying struct {
+	sum        [32]byte
+	many, size uint64
+}
+
+// deploying tells which code is being written, if any.
+func (m *Machine) deploying() (deploying, bool) {
+	v, ok := m.data.get(pApp + "parts")
+	if !ok {
+		return deploying{}, false
 	}
-	return 0, 0
+	return deploying{sum: [32]byte(v), many: binary.BigEndian.Uint64(v[32:]), size: binary.BigEndian.Uint64(v[40:])}, true
+}
+
+// dropParts drops the parts of the code being written.
+func (m *Machine) dropParts() {
+	d, _ := m.deploying()
+	for i := range d.many {
+		m.data.del(partKey(i))
+	}
+	m.data.del(pApp + "parts")
 }
 
 func partKey(i uint64) string {
@@ -773,6 +823,18 @@ func (r *reader) name() string {
 }
 
 func (r *reader) value() []byte { return r.bytes(MaxValue, "value") }
+
+// hash reads a SHA-256.
+func (r *reader) hash() [32]byte {
+	f := r.bytes(32, "hash")
+	if r.err == "" && len(f) != 32 {
+		r.err = "hash is not 32 bytes"
+	}
+	if r.err != "" {
+		return [32]byte{}
+	}
+	return [32]byte(f)
+}
 
 func (r *reader) done() bool {
 	if r.err == "" && len(r.b) != 0 {

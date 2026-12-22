@@ -14,6 +14,8 @@ Think of a recipe book nobody can change, and cooks. Any cook who follows the sa
 - A **node** is a cook. It reads the log from the start and computes the state of every service and of the app. Two nodes that read the same log hold the same state, byte for byte.
 - The app's code is in the log too. A new node needs only the chain's address to run the app, and for a private one a key its owner named.
 
+An entry holds at most 48 KiB of code, so code goes to the log in parts and a last entry, the commit, makes it the app. Each part names the SHA-256 of the whole code and where in it the part goes; the part at 0 begins a deploy and drops the parts an earlier one left. A part or a commit that does not follow the deploy begun last is refused and changes nothing. So of two deploys at once the one that began last is the app, whole, and the other fails at its next entry. This costs 34 to 37 bytes a part, and up to 4 for the size in the commit.
+
 | Part | Where | What it does |
 |---|---|---|
 | Log | On the chain (`contracts/ServLog.sol`) | Orders the writes. Stores one hash and one counter per app; the data is in events. Only accounts the owner allowed may write |

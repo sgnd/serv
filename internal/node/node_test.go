@@ -310,6 +310,100 @@ func TestDeployChecksTheCode(t *testing.T) {
 	})
 }
 
+// cutIn is a chain that runs then before the at-th entry its node appends,
+// counting from 1. An error of then is the error of that append.
+type cutIn struct {
+	*chain.Mem
+	appended, at int
+	then         func() error
+}
+
+func (c *cutIn) Append(ctx context.Context, id chain.AppID, sender chain.Address, data []byte) (chain.Entry, error) {
+	if c.appended++; c.appended == c.at {
+		if err := c.then(); err != nil {
+			return chain.Entry{}, err
+		}
+	}
+	return c.Mem.Append(ctx, id, sender, data)
+}
+
+// codeOf is code of three parts, all of them the byte b.
+func codeOf(b byte) []byte { return bytes.Repeat([]byte{b}, 2*state.MaxValue+1) }
+
+// deploysAgree checks that a node that replays the log from the start comes
+// to the state of nodes, and runs the code want.
+func deploysAgree(t *testing.T, c *chain.Mem, want []byte, nodes ...*Node) {
+	t.Helper()
+	fresh := New(c, app, chain.Address{}, nil)
+	nodes = append(nodes, fresh)
+	for _, n := range nodes {
+		if err := n.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range nodes {
+		if hash, ok := n.AppHash(); !ok || hash != sha256.Sum256(want) {
+			t.Errorf("a node runs code of hash %x (%v), want %x", hash, ok, sha256.Sum256(want))
+		}
+		if n.Status() != fresh.Status() {
+			t.Errorf("a node is at %+v, the one that replayed the log at %+v", n.Status(), fresh.Status())
+		}
+	}
+}
+
+// A deploy that broke off after some of its parts leaves them in the log for
+// good. The next deploy starts clean all the same.
+func TestADeployAfterOneThatBrokeOff(t *testing.T) {
+	c := &chain.Mem{}
+	broken := New(&cutIn{Mem: c, at: 2, then: func() error { return errors.New("the connection broke") }}, app, chain.Address{0xa}, nil)
+	broken.SetCheck(anyCode)
+	if _, err := broken.Deploy(t.Context(), codeOf('a')); err == nil {
+		t.Fatal("a deploy whose second part was not written did not fail")
+	}
+	n := New(c, app, chain.Address{0xb}, nil)
+	n.SetCheck(anyCode)
+	if _, err := n.Deploy(t.Context(), codeOf('b')); err != nil {
+		t.Fatalf("the deploy after one that broke off: %v", err)
+	}
+	deploysAgree(t, c, codeOf('b'), broken, n)
+}
+
+// Two writers deploy at once, and their parts come in turns. The deploy that
+// began last is the app; the other stops at its next part with the reason,
+// and none of the code is a mix of the two.
+func TestTwoDeploysAtOnce(t *testing.T) {
+	c := &chain.Mem{}
+	later := New(c, app, chain.Address{0xb}, nil)
+	later.SetCheck(anyCode)
+	var laterErr error
+	first := New(&cutIn{Mem: c, at: 2, then: func() error {
+		_, laterErr = later.Deploy(t.Context(), codeOf('b'))
+		return nil
+	}}, app, chain.Address{0xa}, nil)
+	first.SetCheck(anyCode)
+	_, err := first.Deploy(t.Context(), codeOf('a'))
+	if err == nil || !strings.Contains(err.Error(), "another deploy") {
+		t.Errorf("the deploy that began first: %v; want it to fail as another deploy began", err)
+	}
+	if laterErr != nil {
+		t.Errorf("the deploy that began later: %v", laterErr)
+	}
+	entries, err := c.Read(t.Context(), app, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var byFirst int
+	for _, e := range entries {
+		if e.Sender == (chain.Address{0xa}) {
+			byFirst++
+		}
+	}
+	if byFirst != 2 {
+		t.Errorf("the deploy that began first wrote %d entries, want 2: its first part and the one refused", byFirst)
+	}
+	deploysAgree(t, c, codeOf('b'), first, later)
+}
+
 // The deploy of the services refuses what Deploy refuses, and tells why.
 func TestTheDeployOfTheServicesChecksTheCode(t *testing.T) {
 	post := func(t *testing.T, n *Node, code []byte) (int, string) {

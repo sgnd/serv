@@ -13,7 +13,11 @@ version: steps and hashes changed with v0.20.0 and again with v0.20.1, so nodes
 of v0.19, v0.20.0 and v0.20.1 on one log do not agree, and an app that failed
 for too many steps may run now. A WebAssembly app counts its steps from
 v0.22.0 on, and gets another clock, other random bytes and one NaN: nodes of
-v0.21.0 and v0.22.0 do not agree on the log of a WebAssembly app. The log of a private app is opened by nodes of
+v0.21.0 and v0.22.0 do not agree on the log of a WebAssembly app. From
+v0.22.0 on a part of the code of an app names the code it is of and where
+it goes: nodes of v0.22.0 refuse the parts and commits of an older log as
+bad entries and run no app from them, so an app deployed with an older
+version is deployed again. The log of a private app is opened by nodes of
 v0.21.0 only: older ones do not know sealed entries, and one that may write
 writes in the open, for good. Every writer of a private app runs v0.21.0 or
 later, or is taken off as a writer before it runs an older version. A node
