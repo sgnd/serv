@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,6 +22,7 @@ import (
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/evm"
 	"github.com/sgnd/serv/internal/node"
+	"github.com/sgnd/serv/internal/rv/rvtest"
 	"github.com/sgnd/serv/internal/wasm"
 )
 
@@ -168,29 +168,8 @@ var refusedCode = []struct {
 	{"an ELF file the machine cannot load", "an executable for 64-bit RISC-V", []byte("\x7fELF and then not a program")},
 }
 
-// linuxCode is a Linux program for 64-bit RISC-V that exits with code 0:
-// one segment, the whole file, and three instructions after its header.
-var linuxCode = func() []byte {
-	le := binary.LittleEndian
-	b := make([]byte, 64+56)
-	copy(b, "\x7fELF\x02\x01\x01")
-	le.PutUint16(b[16:], 3)   // it can be anywhere
-	le.PutUint16(b[18:], 243) // RISC-V
-	le.PutUint32(b[20:], 1)
-	le.PutUint64(b[24:], 64+56) // it starts after its header and its one segment
-	le.PutUint64(b[32:], 64)
-	le.PutUint16(b[52:], 64)
-	le.PutUint16(b[54:], 56)
-	le.PutUint16(b[56:], 1)
-	b = le.AppendUint32(b, 0x05d00893) // li a7, 93 (exit)
-	b = le.AppendUint32(b, 0x00000513) // li a0, 0
-	b = le.AppendUint32(b, 0x00000073) // ecall
-	le.PutUint32(b[64:], 1)            // a segment to load: the whole file
-	le.PutUint32(b[68:], 5)            // read and run
-	le.PutUint64(b[64+32:], uint64(len(b)))
-	le.PutUint64(b[64+40:], uint64(len(b)))
-	return b
-}()
+// linuxCode is a Linux program for 64-bit RISC-V that the machine loads.
+var linuxCode = rvtest.Program(rvtest.RISCV, "")
 
 // serv up checks the code of every app before it sends anything to the chain:
 // code no node can run would be there for good, and fail at every call. App a

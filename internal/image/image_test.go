@@ -13,10 +13,12 @@ import (
 	"testing"
 
 	"github.com/sgnd/serv/internal/cgi"
+	"github.com/sgnd/serv/internal/rv/rvtest"
 )
 
-// elf is enough of a program for a package: nothing here starts it.
-var elf = []byte("\x7fELF and so on")
+// elf is a program the machine loads, as the check of a package asks;
+// nothing here starts it.
+var elf = rvtest.Program(rvtest.RISCV, "")
 
 type entry struct {
 	name, data string
