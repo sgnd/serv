@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"strings"
 	"testing"
 
@@ -273,12 +274,13 @@ type shape struct {
 
 // shapes are functions with large frames: nests of loops of many locals, ifs
 // and a br_table that merge many locals, many values on the stack across a
-// call, and many values carried into nested loops.
-func shapes(large bool) []struct {
+// call, and many values carried into nested loops. Each compiles in a few
+// seconds at most: larger nests are refused (TestALongCompileIsRefused).
+func shapes() []struct {
 	name string
 	shape
 } {
-	all := []struct {
+	return []struct {
 		name string
 		shape
 	}{
@@ -289,18 +291,8 @@ func shapes(large bool) []struct {
 		{"200 ifs of 200 locals", merges(200, 200)},
 		{"a br_table to 300 blocks of 100 locals", branches(300, 100)},
 		{"1000 locals and 200 values across a call", stacked(1000, 200)},
-		{"128 values into 300 loops", stackValues(300)},
+		{"128 values into 100 loops", stackValues(100)},
 	}
-	if large {
-		all = append(all, []struct {
-			name string
-			shape
-		}{
-			{"200 loops of 200 locals", loopNest(200, 200)},
-			{"300 loops of 300 locals", loopNest(300, 300)},
-		}...)
-	}
-	return all
 }
 
 // Functions whose frames hold many values call themselves until they may not:
@@ -309,13 +301,89 @@ func shapes(large bool) []struct {
 // arm of an if is a new value where the paths meet, so the frame grows with
 // the locals times the blocks.
 func TestWazeroNeverStopsFirst(t *testing.T) {
-	for _, tc := range shapes(true) {
+	for _, tc := range shapes() {
 		t.Run(tc.name, func(t *testing.T) {
 			code := recursive(tc.locals, tc.body)
 			r := newTestRuntime(t)
 			_, err := r.Run(sha256.Sum256(code), code, state.Request{}, memStore{})
 			if err == nil || err.Error() != "the app calls deeper than it may" {
 				t.Errorf("ended with %.200v", err)
+			}
+		})
+	}
+}
+
+// readsIn is k nested loops, each of which calls g and turns again while n
+// is -1; the innermost reads each of the locals and changes none.
+func readsIn(k, locals int) shape {
+	b := bytes.Repeat([]byte{0x03, 0x40, 0x10, 2}, k)
+	b = append(b, sumAll(locals)...)
+	for range k {
+		b = cat(b, localGet(0), []byte{0x42, 0x7f, 0x51, 0x0d, 0, 0x0b})
+	}
+	return shape{locals, b}
+}
+
+// turnsBack is one loop that reads each of the locals, and turns again by a
+// br_table of the given labels, all to the loop, or leaves by its default.
+func turnsBack(labels, locals int) shape {
+	b := cat([]byte{0x02, 0x40, 0x03, 0x40}, sumAll(locals))
+	b = cat(b, localGet(0), []byte{0xa7, 0x0e}, leb(uint64(labels)), bytes.Repeat([]byte{0}, labels), []byte{1, 0x0b, 0x0b})
+	return shape{locals, b}
+}
+
+// copies is recursive with n functions of the shape: f and n-1 more after g.
+func copies(n int, s shape) []byte {
+	f := code(vec(cat(leb(uint64(s.locals)), []byte{i64})), cat([]byte{0x20, 0, 0x42, 1, 0x7c, 0x10, 1}, s.body, []byte{0x0b})...)
+	funcs := [][]byte{leb(0), leb(1), leb(0)}
+	codes := [][]byte{code(noLocals(), 0x42, 0, 0x10, 1, 0x0b), f, code(noLocals(), 0x0b)}
+	for range n - 1 {
+		funcs, codes = append(funcs, leb(1)), append(codes, f)
+	}
+	return wasm(
+		sec(secType, functype("", ""), functype(tI64, ""), functype("", ""), stackType),
+		sec(secFunction, funcs...),
+		memory1,
+		sec(secExport, export("serv_call", 0, 0)),
+		sec(secCode, codes...),
+	)
+}
+
+// Code whose compile would take wazero's compiler seconds or minutes is
+// refused before it compiles, at the call and by the check, with the reason.
+// The count that refuses it is of the code alone: no clock decides, and every
+// node refuses the same code. Each case took 1.4 seconds to over 10 minutes
+// to compile on an M2 under load (the module of 30 KB did not end in 10
+// minutes); the shapes that run in TestWazeroNeverStopsFirst take 3 seconds
+// at most, and 128 values into 160 loops, which the limit lets in, 1.2.
+func TestALongCompileIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code []byte
+	}{
+		{"200 loops of 200 locals", recursive(200, loopNest(200, 200).body)},
+		{"300 loops of 300 locals", recursive(300, loopNest(300, 300).body)},
+		{"200 loops of 2000 locals, 30 KB", recursive(2000, loopNest(200, 2000).body)},
+		{"200 loops that read 200 locals", recursive(200, readsIn(200, 200).body)},
+		{"a loop that reads 20000 locals", recursive(20000, readsIn(1, 20000).body)},
+		{"a loop of 1000 locals that a br_table of 1000 labels turns", recursive(1000, turnsBack(1000, 1000).body)},
+		{"8 functions of 100 loops of 100 locals", copies(8, loopNest(100, 100))},
+		{"128 values into 170 loops, just over the limit", recursive(0, stackValues(170).body)},
+		{"128 values into 300 loops", recursive(0, stackValues(300).body)},
+		{"128 values into 1000 loops", recursive(0, stackValues(1000).body)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestRuntime(t)
+			r.rt = hookedRuntime{r.rt, func([]byte) (wazero.CompiledModule, error) {
+				t.Error("the code went to the compiler")
+				return nil, errors.New("not compiled here")
+			}}
+			err := run(r, tc.code)
+			if err == nil || !strings.Contains(err.Error(), "would take too long to compile") {
+				t.Errorf("the call: %.300v", err)
+			}
+			if checked := Check(tc.code); checked == nil || err == nil || checked.Error() != err.Error() {
+				t.Errorf("the check: %.300v", checked)
 			}
 		})
 	}
@@ -332,8 +400,8 @@ func TestTheFrameWeightBoundsTheFrame(t *testing.T) {
 	thin := struct {
 		name string
 		shape
-	}{"128 values into 1000 loops", stackValues(1000)} // where the old weight came closest
-	for _, tc := range append(shapes(false), thin) {
+	}{"128 values into 160 loops", stackValues(160)} // where the weight comes closest, and the most loops the compile limit lets in
+	for _, tc := range append(shapes(), thin) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			compiled, err := rt.CompileModule(ctx, mustMeter(t, bounded(tc.locals, tc.body)))

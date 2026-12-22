@@ -35,7 +35,8 @@ import (
 //
 // What it cannot count it refuses, with the reason: opcodes and sections it
 // does not know, SIMD, threads, exceptions, tail calls, more than one memory, a
-// start function, imports other than functions, and modules above its limits.
+// start function, imports other than functions, and modules above its limits,
+// among them code that would take wazero's compiler too long (compileLimit).
 // Every index in the code has to name something of the module as it was
 // written, so that an app cannot name the counter, which is one past them.
 //
@@ -56,13 +57,13 @@ func meter(code []byte) (metered, error) {
 	if !bytes.HasPrefix(code, header) {
 		return metered{}, malformed("it does not start with the header of version 1")
 	}
-	w := &rewriter{out: make([]byte, 0, len(code)+len(code)/2)}
+	w := &rewriter{out: make([]byte, 0, len(code)+len(code)/2), size: len(code), maxJoins: compileLimit(len(code))}
 	w.out = append(w.out, header...)
 	if err := w.sections(&reader{b: code, pos: len(header)}); err != nil {
 		return metered{}, err
 	}
 	start := rv.CallSteps + w.dataBytes/rv.BytesAStep + w.pages*pageSteps + w.entries*8/rv.BytesAStep
-	return metered{code: w.out, types: w.types + len(w.added), start: start}, nil
+	return metered{code: w.out, types: w.types + len(w.added), start: start, joins: w.joins}, nil
 }
 
 // Check says why no node runs code as an app: the reason the rewrite of every
@@ -81,6 +82,7 @@ type metered struct {
 	// a call, the bytes of its data, the pages of memory and the entries of
 	// its tables it starts with.
 	start uint64
+	joins uint64 // that wazero's compiler may do for it: see compileLimit
 }
 
 const (
@@ -148,7 +150,42 @@ const (
 	maxTypeValues = 128
 	// maxDepth bounds how deep the blocks of a function nest.
 	maxDepth = 4096
+	// A module may make wazero's compiler do at most compileWork joins, and
+	// compileWorkPerByte more for each byte of its code (compileLimit). The
+	// Go apps of examples make 107 and 117 for each byte: half the share.
+	compileWork        = 1 << 30
+	compileWorkPerByte = 256
 )
+
+// compileLimit is how many joins code of size bytes may make wazero's
+// compiler do. A join is one look of the compiler at one value of a block
+// where paths meet, on one way into that block.
+//
+// The compiler (wazevo, v1.12.0) turns a variable into a value of each block
+// where paths meet, and then takes away the values that are not needed, in
+// rounds, until a round takes none (passRedundantPhiEliminationOpt,
+// ssa/pass.go:114-222). In each round it looks, for each value of a block,
+// at each way into the block, and there at all the values that way brings
+// (resolveArgumentAlias, builder.go:706). So a round makes the values of each
+// block squared times its ways in joins, and a loop in a loop costs a round
+// more: a value is found to be not needed one loop out at a time. In the
+// slow compiles measured this pass took over 90 % of the time. Code of 6 KB
+// with 300 loops in each other, each of 300 locals, took 17 to 27 seconds to
+// compile on an M2, and code of 30 KB more than 10 minutes.
+//
+// The rewrite counts the joins from the code, as an upper bound: each loop,
+// and each block that more than one way leads into (the first block of a
+// loop, the block after a block or an if; a branch, an arm of an if and an
+// end are ways in), may have every variable of the function and the values
+// of its type, in as many rounds as its loops nest, and two more (join). The
+// variables are the parameters, the locals and the globals, memory, and those
+// of the rewrite (frontend/frontend.go:370-451). memory.fill and table.fill
+// are loops of wazero's own.
+//
+// A join took 0.8 to 3.7 ns on an M2 under load, so a compile of compileWork
+// joins takes a few seconds; the share of each byte keeps code as large as an
+// app may be to about twice the time a Go app as large takes.
+func compileLimit(size int) uint64 { return compileWork + compileWorkPerByte*uint64(size) }
 
 // The weights of instructions, in units. An instruction not named here is
 // plain, apart from blocks, loops and ends, which are free. Every region that
@@ -252,6 +289,13 @@ type rewriter struct {
 	// Reused from one function to the next.
 	body, region, open, tail []byte
 	opened                   []uint64
+	meets                    []meet
+
+	// For the work of the compile (compileLimit): the bytes of the code, the
+	// joins its compile may do, and those of the functions so far.
+	size     int
+	maxJoins uint64
+	joins    uint64
 
 	// For the frame weight (function.write): mutable is how many globals of
 	// the module are mutable, clock counts the blocks opened in the module,
@@ -761,10 +805,10 @@ func (w *rewriter) codeSection(p *reader) error {
 		if types.err != nil || int(t) >= len(w.params) {
 			return malformed("function %d has no type", w.funcImports+i)
 		}
-		f := function{w: w, in: reader{b: p.b[p.pos : p.pos+int(size)]}, body: w.body[:0], region: w.region[:0], open: w.open[:0]}
+		f := function{w: w, in: reader{b: p.b[p.pos : p.pos+int(size)]}, body: w.body[:0], region: w.region[:0], open: w.open[:0], meets: w.meets[:0]}
 		p.pos += int(size)
 		err := f.rewrite(w.params[t], w.results[t], w.blockTypes[t])
-		w.body, w.region, w.open, w.opened = f.body, f.region, f.open, f.opened
+		w.body, w.region, w.open, w.opened, w.meets = f.body, f.region, f.open, f.opened, f.meets
 		if err != nil {
 			return fmt.Errorf("function %d: %w", w.funcImports+i, err)
 		}
@@ -801,6 +845,21 @@ type function struct {
 	scratch      uint32   // an i32 local for an operand that is charged
 	seen32       uint32   // an f32 and an f64 local for a float that may be seen
 	seen64       uint32
+
+	// For the joins of the compile (join): a meet for every block that is
+	// open, in the order of open; the ways into the block of the body; the
+	// loops open now and the most that were; the joins of a round.
+	meets          []meet
+	ways           uint64
+	loops, deepest uint64
+	joins          uint64
+}
+
+// meet is the block where the paths of an open block, loop or if meet: the
+// first block of a loop, the block after the others. values are those of its
+// type, besides the variables.
+type meet struct {
+	values, ways uint64
 }
 
 // rewrite writes the function with its body in a block of the results of the
@@ -829,6 +888,9 @@ func (f *function) rewrite(params, results uint32, block []byte) error {
 		if done {
 			if f.in.pos != len(f.in.b) {
 				return malformed("a function has bytes after its end")
+			}
+			if err := f.joinRounds(uint64(results)); err != nil {
+				return err
 			}
 			f.frame(at, block)
 			return nil
@@ -923,6 +985,50 @@ func (f *function) write(v uint32, weight uint64) {
 	f.w.written[v] = f.w.clock
 }
 
+// join counts the joins of a block where paths meet, for one round
+// (compileLimit): every variable and the values of the block's type, squared,
+// for each way in. A block that one way leads into has no such values, but
+// the first block of a loop has them before its way back is known.
+func (f *function) join(m meet, loop bool) error {
+	if !loop && m.ways < 2 {
+		return nil
+	}
+	values := uint64(f.locals) + uint64(f.w.globals) + 8 + m.values
+	left := f.w.maxJoins - f.w.joins - f.joins
+	if values > left/values || m.ways > left/(values*values) {
+		return f.w.slowCompile()
+	}
+	f.joins += values * values * m.ways
+	return nil
+}
+
+// joinRounds counts the block of the body, which results values, and the
+// rounds: one for each loop in another, and two more.
+func (f *function) joinRounds(results uint64) error {
+	if err := f.join(meet{results, f.ways + 1}, false); err != nil {
+		return err
+	}
+	rounds := f.deepest + 2
+	if f.joins > (f.w.maxJoins-f.w.joins)/rounds {
+		return f.w.slowCompile()
+	}
+	f.w.joins += f.joins * rounds
+	return nil
+}
+
+// branch counts a way to label l: into the meet of the block it names.
+func (f *function) branch(l uint32) {
+	if i := len(f.meets) - 1 - int(l); i >= 0 {
+		f.meets[i].ways++
+	} else {
+		f.ways++ // the block of the body
+	}
+}
+
+func (w *rewriter) slowCompile() error {
+	return fmt.Errorf("with it, the code would take too long to compile: wazero's compiler would do more than %d joins where its paths meet, the most for code of %d bytes", w.maxJoins, w.size)
+}
+
 // addDepth adds weight to the depth.
 func (f *function) addDepth(b []byte, weight int64) []byte {
 	b = appendU32(append(b, opGlobalGet), f.w.globals+1)
@@ -1015,6 +1121,15 @@ func (f *function) instruction() (done bool, err error) {
 		}
 		f.open = append(f.open, op)
 		f.enter(arity)
+		m := meet{values: arity, ways: 1} // a block and a loop: the way from before
+		switch op {
+		case opIf:
+			m.ways = 2 // the end of its first arm, and the end of the else or no else
+		case opLoop:
+			f.loops++
+			f.deepest = max(f.deepest, f.loops)
+		}
+		f.meets = append(f.meets, m)
 		if op != opIf {
 			weight = 0
 		}
@@ -1030,7 +1145,16 @@ func (f *function) instruction() (done bool, err error) {
 		if len(f.open) == 0 {
 			done = true
 		} else {
-			f.open = f.open[:len(f.open)-1]
+			// A loop: its first block, which the ways in reach; the block
+			// after it has the way from its end alone.
+			top := len(f.open) - 1
+			if err := f.join(f.meets[top], f.open[top] == opLoop); err != nil {
+				return false, err
+			}
+			if f.open[top] == opLoop {
+				f.loops--
+			}
+			f.open, f.meets = f.open[:top], f.meets[:top]
 			f.opened = f.opened[:len(f.opened)-1]
 		}
 	case opBr, opBrIf:
@@ -1048,6 +1172,7 @@ func (f *function) instruction() (done bool, err error) {
 			}
 		}
 	case opReturn: // a branch to the end of the block of the body
+		f.ways++
 	case opCall:
 		weight, calls = weightCall, true
 		x := in.u32()
@@ -1142,6 +1267,16 @@ func (f *function) instruction() (done bool, err error) {
 	}
 	switch {
 	case per != 0:
+		// wazero makes memory.fill and table.fill a loop of its own, which
+		// two ways lead into, and a block after it that two ways lead into
+		// (frontend/lower.go:665-700, :740-760). Each instruction charged
+		// for its operand counts as one.
+		f.deepest = max(f.deepest, f.loops+1)
+		for _, loop := range []bool{true, false} {
+			if err := f.join(meet{ways: 2}, loop); err != nil {
+				return false, err
+			}
+		}
 		f.region = f.chargeOperand(f.region, per)
 		f.write(f.local(f.scratch), 1)
 		f.write(f.reloaded(), f.reloadWeight())
@@ -1285,6 +1420,7 @@ func (f *function) label() error {
 	if f.in.err == nil && l > depth {
 		return malformed("a branch to depth %d in %d blocks", l, depth)
 	}
+	f.branch(l)
 	return nil
 }
 

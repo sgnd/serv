@@ -885,8 +885,10 @@ func TestATableGrowsToTheLimitOnly(t *testing.T) {
 	}
 }
 
-// The Go apps of examples are rewritten, compile, and answer as they did.
-// The test logs their types, sizes, compile times and the steps of a request.
+// The Go apps of examples are rewritten, compile, and answer as they did, and
+// their compile counts at most half of what code of their size may
+// (compileLimit). The test logs their types, sizes, compile times, joins and
+// the steps of a request.
 func TestTheExamplesAreRewritten(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the examples")
@@ -915,8 +917,11 @@ func TestTheExamplesAreRewritten(t *testing.T) {
 				return time.Since(start)
 			}
 			plainTime, countedTime := compile(code), compile(m.code)
-			t.Logf("%d types; %d bytes, %d rewritten (%.2f times); compiled in %v, rewritten in %v",
-				m.types, len(code), len(m.code), float64(len(m.code))/float64(len(code)), plainTime, countedTime)
+			t.Logf("%d types; %d bytes, %d rewritten (%.2f times); compiled in %v, rewritten in %v; %d joins, %.0f for each byte",
+				m.types, len(code), len(m.code), float64(len(m.code))/float64(len(code)), plainTime, countedTime, m.joins, float64(m.joins)/float64(len(code)))
+			if limit := compileLimit(len(code)); 2*m.joins > limit {
+				t.Errorf("%d joins: more than half of the limit of %d", m.joins, limit)
+			}
 			out, used, err := r.run(sha256.Sum256(code), code, state.Request{Payload: []byte(tc.request)}, tc.store)
 			if err != nil || string(out) != tc.want {
 				t.Errorf("answered %q, %v; want %q", out, err, tc.want)
