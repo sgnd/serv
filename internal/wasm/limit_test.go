@@ -11,6 +11,8 @@ import (
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 
+	logchain "github.com/sgnd/serv/internal/chain" // chain is a helper of price_test.go
+	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/state"
 )
@@ -349,6 +351,17 @@ func copies(n int, s shape) []byte {
 	)
 }
 
+// noCompiles is a runtime whose compiler fails the test: code it is given
+// must be refused before it compiles.
+func noCompiles(t *testing.T) *Runtime {
+	r := newTestRuntime(t)
+	r.rt = hookedRuntime{r.rt, func([]byte) (wazero.CompiledModule, error) {
+		t.Error("the code went to the compiler")
+		return nil, errors.New("not compiled here")
+	}}
+	return r
+}
+
 // Code whose compile would take wazero's compiler seconds or minutes is
 // refused before it compiles, at the call and by the check, with the reason.
 // The count that refuses it is of the code alone: no clock decides, and every
@@ -373,12 +386,7 @@ func TestALongCompileIsRefused(t *testing.T) {
 		{"128 values into 1000 loops", recursive(0, stackValues(1000).body)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newTestRuntime(t)
-			r.rt = hookedRuntime{r.rt, func([]byte) (wazero.CompiledModule, error) {
-				t.Error("the code went to the compiler")
-				return nil, errors.New("not compiled here")
-			}}
-			err := run(r, tc.code)
+			err := run(noCompiles(t), tc.code)
 			if err == nil || !strings.Contains(err.Error(), "would take too long to compile") {
 				t.Errorf("the call: %.300v", err)
 			}
@@ -386,6 +394,32 @@ func TestALongCompileIsRefused(t *testing.T) {
 				t.Errorf("the check: %.300v", checked)
 			}
 		})
+	}
+}
+
+// Code above the limit that is on the log already (a node of another check
+// wrote it, or anybody who writes to the log contract by hand) fails every
+// call with the reason, before it compiles, and writes nothing: every node
+// comes to the same state.
+func TestALongCompileOnTheLogFailsTheCall(t *testing.T) {
+	ctx := t.Context()
+	c, app := &logchain.Mem{}, logchain.AppID{9}
+	writer := node.New(c, app, logchain.Address{1}, nil)
+	writer.SetCheck(func([]byte) error { return nil })
+	if _, err := writer.Deploy(ctx, recursive(300, loopNest(300, 300).body)); err != nil {
+		t.Fatal(err)
+	}
+	n := node.New(c, app, logchain.Address{2}, noCompiles(t))
+	_, err := n.Write(ctx, state.EncodeCall([]byte("GET /\n"), nil))
+	if !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), "would take too long to compile") {
+		t.Errorf("the call: %v", err)
+	}
+	again := node.New(c, app, logchain.Address{3}, noCompiles(t))
+	if err := again.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := n.Status(), again.Status(); a.Root != b.Root || a.Applied != b.Applied {
+		t.Errorf("the node that called: %+v; a node that replays the log: %+v", a, b)
 	}
 }
 
