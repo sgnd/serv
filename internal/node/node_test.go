@@ -443,4 +443,17 @@ func TestTheDeployOfTheServicesChecksTheCode(t *testing.T) {
 			t.Errorf("the deploy answered %d %q; want the hash of the code given", status, said)
 		}
 	})
+	t.Run("another deploy began after it", func(t *testing.T) {
+		c := &chain.Mem{}
+		later := New(c, app, chain.Address{0xb}, nil)
+		later.SetCheck(anyCode)
+		n := New(&cutIn{Mem: c, at: 2, then: func() error {
+			_, err := later.Deploy(t.Context(), codeOf('b'))
+			return err
+		}}, app, chain.Address{0xa}, nil)
+		n.SetCheck(anyCode)
+		if status, said := post(t, n, codeOf('a')); status != http.StatusConflict || said != state.ErrOtherDeploy.Error() {
+			t.Errorf("the deploy answered %d %q; want %d and the reason", status, said, http.StatusConflict)
+		}
+	})
 }
