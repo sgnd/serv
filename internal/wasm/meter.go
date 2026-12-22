@@ -174,9 +174,9 @@ const (
 // of the rewrite (frontend/frontend.go:370-451). memory.fill and table.fill
 // are loops of wazero's own.
 //
-// A join took 0.8 to 3.7 ns on an M2 under load, so a compile of compileWork
-// joins takes a few seconds; the share of each byte keeps code as large as an
-// app may be to about twice the time a Go app as large takes.
+// A join took 1.0 to 5.6 ns on an M2 under load, so a compile of compileWork
+// joins takes 1 to 6 seconds there. Code as large as an app may be may make
+// 9.7 billion: 10 to 54 seconds there, where a Go app as large took 13 to 21.
 func compileLimit(size int) uint64 { return compileWork + compileWorkPerByte*uint64(size) }
 
 // The weights of instructions, in units. An instruction not named here is
