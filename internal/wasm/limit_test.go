@@ -472,24 +472,34 @@ func TestTheCompileWorkIsTheSameOnEveryComputer(t *testing.T) {
 // call with the reason, before it compiles, and writes nothing: every node
 // comes to the same state.
 func TestALongCompileOnTheLogFailsTheCall(t *testing.T) {
-	ctx := t.Context()
-	c, app := &logchain.Mem{}, logchain.AppID{9}
-	writer := node.New(c, app, logchain.Address{1}, nil)
-	writer.SetCheck(func([]byte) error { return nil })
-	if _, err := writer.Deploy(ctx, recursive(300, loopNest(300, 300).body)); err != nil {
-		t.Fatal(err)
-	}
-	n := node.New(c, app, logchain.Address{2}, noCompiles(t))
-	_, err := n.Write(ctx, state.EncodeCall([]byte("GET /\n"), nil))
-	if !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), "would take too long to compile") {
-		t.Errorf("the call: %v", err)
-	}
-	again := node.New(c, app, logchain.Address{3}, noCompiles(t))
-	if err := again.Sync(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if a, b := n.Status(), again.Status(); a.Root != b.Root || a.Applied != b.Applied {
-		t.Errorf("the node that called: %+v; a node that replays the log: %+v", a, b)
+	for _, tc := range []struct {
+		name string
+		code []byte
+	}{
+		{"300 loops of 300 locals", recursive(300, loopNest(300, 300).body)},
+		{"20000 ifs one after another", runOf(anIf, 20000)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			c, app := &logchain.Mem{}, logchain.AppID{9}
+			writer := node.New(c, app, logchain.Address{1}, nil)
+			writer.SetCheck(func([]byte) error { return nil })
+			if _, err := writer.Deploy(ctx, tc.code); err != nil {
+				t.Fatal(err)
+			}
+			n := node.New(c, app, logchain.Address{2}, noCompiles(t))
+			_, err := n.Write(ctx, state.EncodeCall([]byte("GET /\n"), nil))
+			if !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), "would take too long to compile") {
+				t.Errorf("the call: %v", err)
+			}
+			again := node.New(c, app, logchain.Address{3}, noCompiles(t))
+			if err := again.Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if a, b := n.Status(), again.Status(); a.Root != b.Root || a.Applied != b.Applied {
+				t.Errorf("the node that called: %+v; a node that replays the log: %+v", a, b)
+			}
+		})
 	}
 }
 
