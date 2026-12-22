@@ -3,12 +3,10 @@ package image
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -60,13 +58,10 @@ func (a *app) deploy(containers []Container) {
 	if a.m == nil {
 		a.m = &state.Machine{Runner: &cgi.Runner{}, SQL: sqldb.Engine{}}
 	}
-	for part := range slices.Chunk(code, state.MaxValue) {
-		if _, err := a.apply(state.EncodeAppChunk(part)); err != nil {
+	for _, e := range state.EncodeApp(code) {
+		if _, err := a.apply(e); err != nil {
 			a.t.Fatal(err)
 		}
-	}
-	if _, err := a.apply(state.EncodeAppCommit(sha256.Sum256(code))); err != nil {
-		a.t.Fatal(err)
 	}
 }
 

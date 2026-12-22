@@ -48,6 +48,8 @@ apps:
 
 Run `serv up` again after a change: only files and code that changed are written.
 
+Two deploys of one app at the same time do not mix their code: the deploy that began last becomes the app, and the other stops at its next write and says that another deploy began after it. A deploy that broke off half way changes nothing for the next one.
+
 ### A compose file
 
 `serv up` also takes an ordinary `docker-compose.yml`, unchanged. All its services become one app: each is a container with its own files and ports, they reach each other by name. `postgres` is the official image, run as it is; `redis` is the one serv has itself.

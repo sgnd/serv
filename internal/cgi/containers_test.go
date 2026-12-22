@@ -3,8 +3,6 @@ package cgi
 import (
 	"archive/tar"
 	"bytes"
-	"crypto/sha256"
-	"slices"
 	"strings"
 	"testing"
 
@@ -61,13 +59,10 @@ func deployed(t *testing.T, code []byte) (*Runner, func(method string) (string, 
 		seq++
 		return m.Apply(chain.Entry{Seq: seq, Time: 1700000000, Data: data})
 	}
-	for part := range slices.Chunk(code, state.MaxValue) {
-		if _, err := apply(state.EncodeAppChunk(part)); err != nil {
+	for _, e := range state.EncodeApp(code) {
+		if _, err := apply(e); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if _, err := apply(state.EncodeAppCommit(sha256.Sum256(code))); err != nil {
-		t.Fatal(err)
 	}
 	return r, func(method string) (string, error) {
 		var out []byte

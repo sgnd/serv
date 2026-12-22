@@ -91,6 +91,10 @@ func TestBadEntryChangesNothing(t *testing.T) {
 		"key too long":      EncodeKVSet(string(long), nil),
 		"value too long":    EncodeKVSet("a", make([]byte, MaxValue+1)),
 		"huge length":       {OpKVSet, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01},
+		// The parts and commits of code before v0.22.0 had neither.
+		"part without its hash":   {OpAppChunk, 4, 'c', 'o', 'd', 'e'},
+		"part with a short hash":  append([]byte{OpAppChunk, 31}, make([]byte, 31+2)...),
+		"commit without its size": append([]byte{OpAppCommit, 32}, make([]byte, 32)...),
 	}
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -133,26 +137,144 @@ func FuzzApplyNeverPanics(f *testing.F) {
 func TestCodeInParts(t *testing.T) {
 	m := &Machine{}
 	code := bytes.Repeat([]byte("0123456789"), 1000)
-	for part := range slices.Chunk(code, 7) {
-		apply(t, m, 1, EncodeAppChunk(part))
+	sum := sha256.Sum256(code)
+	for i, part := range slices.Collect(slices.Chunk(code, 7)) {
+		apply(t, m, 1, EncodeAppChunk(sum, uint64(7*i), part))
 	}
-	if _, err := m.Apply(chain.Entry{Data: EncodeAppChunk(nil)}); err == nil {
+	if _, err := m.Apply(chain.Entry{Data: EncodeAppChunk(sum, uint64(len(code)), nil)}); err == nil {
 		t.Error("a part with nothing in it is taken")
 	}
-	sum := sha256.Sum256(code)
-	apply(t, m, 1, EncodeAppCommit(sum))
+	apply(t, m, 1, EncodeAppCommit(sum, uint64(len(code))))
 	if !bytes.Equal(m.data.at(pApp+"code"), code) {
 		t.Error("the code differs")
 	}
 	for k := range m.data.from(pApp + "part") {
 		t.Errorf("%q is left", k)
 	}
-	// Parts of code that was not meant are gone as well.
-	apply(t, m, 1, EncodeAppChunk([]byte("x")))
-	if _, err := m.Apply(chain.Entry{Data: EncodeAppCommit(sum)}); err == nil {
-		t.Error("other code is taken")
+	// Bytes that are not the code of the hash they name are not taken.
+	other := sha256.Sum256([]byte("y"))
+	apply(t, m, 1, EncodeAppChunk(other, 0, []byte("x")))
+	if _, err := m.Apply(chain.Entry{Data: EncodeAppCommit(other, 1)}); !errors.Is(err, ErrBadApp) {
+		t.Errorf("commit of bytes that are not the code: %v, want ErrBadApp", err)
 	}
-	if many, size := m.parts(); many != 0 || size != 0 {
-		t.Errorf("%d parts of %d bytes are left", many, size)
+	if got, _ := m.AppHash(); got != sum {
+		t.Error("the app changed")
+	}
+}
+
+// codeOf is code of three parts, all of them the byte b.
+func codeOf(b byte) []byte { return bytes.Repeat([]byte{b}, 2*MaxValue+1) }
+
+// A deploy that broke off leaves its parts behind. The next deploy starts
+// clean: it does not take them for the first parts of its own code, and
+// none of them stays, also when it has fewer parts.
+func TestADeployStartsClean(t *testing.T) {
+	for _, code := range [][]byte{codeOf('b'), []byte("b")} {
+		m := &Machine{}
+		broken := EncodeApp(codeOf('a'))
+		apply(t, m, 1, broken[0])
+		apply(t, m, 1, broken[1])
+		for _, e := range EncodeApp(code) {
+			apply(t, m, 1, e)
+		}
+		if got, _ := m.AppHash(); got != sha256.Sum256(code) {
+			t.Errorf("the app is code of hash %x, want the code deployed last", got)
+		}
+		for k := range m.data.from(pApp + "part") {
+			t.Errorf("after code of %d bytes, %q is left", len(code), k)
+		}
+	}
+}
+
+// Two deploys at once: their entries come in turns. The deploy that began
+// last is the app, whole; each entry of the other that comes after it is
+// refused and changes nothing. A fresh machine that replays the same entries
+// comes to the same state.
+func TestTwoDeploysAtOnce(t *testing.T) {
+	a, b := EncodeApp(codeOf('a')), EncodeApp(codeOf('b'))
+	orders := map[string][][]byte{
+		"a begins, b begins, a goes on":   {a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3]},
+		"a has all its parts, then b":     {a[0], a[1], a[2], b[0], a[3], b[1], b[2], b[3]},
+		"a commits as b is half way":      {b[0], a[0], b[1], a[1], a[2], a[3], b[2], b[3]},
+		"the same code twice":             {a[0], a[1], a[0], a[2], a[3], a[1], a[2], a[3]},
+		"b commits in a's first part gap": {a[0], b[0], b[1], b[2], b[3], a[1], a[2], a[3]},
+	}
+	for name, entries := range orders {
+		t.Run(name, func(t *testing.T) {
+			m, replay := &Machine{}, &Machine{}
+			var hashes [][32]byte
+			for _, e := range entries {
+				before := m.Root()
+				res, err := m.Apply(chain.Entry{Time: 1, Data: e})
+				if _, again := replay.Apply(chain.Entry{Time: 1, Data: e}); (err == nil) != (again == nil) {
+					t.Fatalf("a replay of the entry gives %v, the first run %v", again, err)
+				}
+				switch {
+				case errors.Is(err, ErrOtherDeploy):
+					if m.Root() != before {
+						t.Error("a refused entry changed the state")
+					}
+				case err != nil:
+					t.Fatalf("an entry failed with %v, want it taken or refused as of another deploy", err)
+				case e[0] == OpAppCommit:
+					hashes = append(hashes, [32]byte(res.Value))
+				}
+			}
+			got, ok := m.AppHash()
+			if !ok || len(hashes) == 0 || got != hashes[len(hashes)-1] {
+				t.Fatalf("the app is %x (%v), want the code committed last of %x", got, ok, hashes)
+			}
+			if got != sha256.Sum256(codeOf('a')) && got != sha256.Sum256(codeOf('b')) {
+				t.Errorf("the app is code of hash %x: neither deploy", got)
+			}
+			if !bytes.Equal(m.data.at(pApp+"code"), codeOf('a')) && !bytes.Equal(m.data.at(pApp+"code"), codeOf('b')) {
+				t.Error("the code is a mix of the two")
+			}
+			if m.Root() != replay.Root() {
+				t.Error("a replay of the log comes to another state")
+			}
+		})
+	}
+}
+
+// A part names the code it is of and where in it it goes. Only the first
+// part of a deploy begins one; another part must come right after the last.
+func TestAPartGoesWhereItSays(t *testing.T) {
+	code := codeOf('a')
+	sum, size := sha256.Sum256(code), uint64(len(code))
+	parts := EncodeApp(code)
+	for _, c := range []struct {
+		name  string
+		after int // parts of the deploy written before it
+		entry []byte
+	}{
+		{"a part with no deploy begun", 0, parts[1]},
+		{"a part that skips one", 1, parts[2]},
+		{"a part that comes again", 2, parts[1]},
+		{"a part of other code", 1, EncodeAppChunk(sha256.Sum256(nil), MaxValue, code[MaxValue:2*MaxValue])},
+		{"a commit with no deploy begun", 0, EncodeAppCommit(sum, size)},
+		{"a commit of other code", 3, EncodeAppCommit(sha256.Sum256(code[1:]), size-1)},
+		{"a commit before the last part", 2, EncodeAppCommit(sum, size)},
+		{"a commit of another size", 3, EncodeAppCommit(sum, size+1)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := &Machine{}
+			for _, e := range parts[:c.after] {
+				apply(t, m, 1, e)
+			}
+			before := m.Root()
+			if _, err := m.Apply(chain.Entry{Time: 1, Data: c.entry}); !errors.Is(err, ErrOtherDeploy) {
+				t.Errorf("it gives %v, want ErrOtherDeploy", err)
+			}
+			if m.Root() != before {
+				t.Error("it changed the state")
+			}
+			if c.after < 3 {
+				return
+			}
+			if _, err := m.Apply(chain.Entry{Time: 1, Data: parts[3]}); err != nil {
+				t.Errorf("the deploy that was begun does not go on: %v", err)
+			}
+		})
 	}
 }

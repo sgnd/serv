@@ -188,10 +188,11 @@ func TestAQuestionEndsAtTheStepLimit(t *testing.T) {
 func TestCodeThatDoesNotMatchItsHashIsRefused(t *testing.T) {
 	ctx := context.Background()
 	n := newNode(t, &chain.Mem{}, chain.Address{})
-	if _, err := n.Write(ctx, state.EncodeAppChunk([]byte("not the code"))); err != nil {
+	part := []byte("not the code")
+	if _, err := n.Write(ctx, state.EncodeAppChunk([32]byte{1}, 0, part)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := n.Write(ctx, state.EncodeAppCommit([32]byte{1})); !errors.Is(err, state.ErrBadApp) {
+	if _, err := n.Write(ctx, state.EncodeAppCommit([32]byte{1}, uint64(len(part)))); !errors.Is(err, state.ErrBadApp) {
 		t.Fatalf("commit error = %v, want ErrBadApp", err)
 	}
 	if _, err := n.Write(ctx, state.EncodeCall([]byte("GET /count\n"), nil)); !errors.Is(err, state.ErrNoApp) {
