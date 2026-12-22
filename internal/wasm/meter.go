@@ -163,7 +163,7 @@ const (
 // more: a value is found to be not needed one loop out at a time. In the
 // slow compiles measured this pass took over 90 % of the time. Code of 6 KB
 // with 300 loops in each other, each of 300 locals, took 17 to 27 seconds to
-// compile on an M2, and code of 30 KB more than 10 minutes.
+// compile on an M2, and 200 such loops of 2000 locals more than 10 minutes.
 //
 // The rewrite counts the joins from the code, as an upper bound: each loop,
 // and each block that more than one way leads into (the first block of a

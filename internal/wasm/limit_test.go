@@ -365,10 +365,11 @@ func noCompiles(t *testing.T) *Runtime {
 // Code whose compile would take wazero's compiler seconds or minutes is
 // refused before it compiles, at the call and by the check, with the reason.
 // The count that refuses it is of the code alone: no clock decides, and every
-// node refuses the same code. Each case took 1.4 seconds to over 10 minutes
-// to compile on an M2 under load (the module of 30 KB did not end in 10
-// minutes); the shapes that run in TestWazeroNeverStopsFirst take 3 seconds
-// at most, and 128 values into 160 loops, which the limit lets in, 1.2.
+// node refuses the same code. The cases that were timed took 1.4 seconds to
+// over 10 minutes to compile on an M2 under load (200 loops of 2000 locals did
+// not end in 10 minutes); the shapes that run in TestWazeroNeverStopsFirst
+// take 3 seconds at most, and 128 values into 160 loops, which the limit lets
+// in, 1.2.
 func TestALongCompileIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -376,7 +377,7 @@ func TestALongCompileIsRefused(t *testing.T) {
 	}{
 		{"200 loops of 200 locals", recursive(200, loopNest(200, 200).body)},
 		{"300 loops of 300 locals", recursive(300, loopNest(300, 300).body)},
-		{"200 loops of 2000 locals, 30 KB", recursive(2000, loopNest(200, 2000).body)},
+		{"200 loops of 2000 locals", recursive(2000, loopNest(200, 2000).body)},
 		{"200 loops that read 200 locals", recursive(200, readsIn(200, 200).body)},
 		{"a loop that reads 20000 locals", recursive(20000, readsIn(1, 20000).body)},
 		{"a loop of 1000 locals that a br_table of 1000 labels turns", recursive(1000, turnsBack(1000, 1000).body)},
