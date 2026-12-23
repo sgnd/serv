@@ -1,4 +1,7 @@
-//go:build unix
+// The race detector makes wazero's compiler 5 to 16 times slower, so a time
+// says nothing there.
+
+//go:build unix && !race
 
 package wasm
 
