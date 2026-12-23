@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/rv"
+	"github.com/sgnd/serv/internal/rv/rvtest"
 	"github.com/sgnd/serv/internal/state"
 )
 
@@ -141,6 +143,43 @@ func TestDamagedPackagesAreRefused(t *testing.T) {
 		if _, err := unpack(code); err == nil {
 			t.Errorf("%s was read", name)
 		}
+	}
+}
+
+// The check before a deploy loads the programs of a package as a node does
+// when it starts the app: one the machine cannot load is refused with the
+// reason, before anything is written.
+func TestTheCheckLoadsThePrograms(t *testing.T) {
+	program := rvtest.Program(rvtest.RISCV, "")
+	linked := rvtest.Program(rvtest.RISCV, "/lib/ld.so")
+	withLoader, err := Pack(linked, map[string][]byte{"lib/ld.so": program})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutLoader, err := Pack(linked, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lying := bytes.Clone(program)
+	segments := binary.LittleEndian.Uint64(lying[32:])
+	binary.LittleEndian.PutUint64(lying[segments+32:], 1<<20) // the bytes of the first in the file
+	for _, c := range []struct {
+		name, reason string
+		code         []byte
+	}{
+		{"the start of an ELF file", "an executable for 64-bit RISC-V", elf},
+		{"a program for another processor", "an executable for 64-bit RISC-V", rvtest.Program(62, "")},
+		{"a program that names more bytes than it has", "more bytes than it has", lying},
+		{"a package without the loader its program names", `needs its loader "/lib/ld.so"`, withoutLoader},
+		{"a program", "", program},
+		{"a program and its loader", "", withLoader},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := Check(c.code)
+			if c.reason == "" && err != nil || c.reason != "" && (err == nil || !strings.Contains(err.Error(), c.reason)) {
+				t.Errorf("the check: %v; want %q", err, c.reason)
+			}
+		})
 	}
 }
 
@@ -359,11 +398,12 @@ func TestMakingFilesAmongManyIsCharged(t *testing.T) {
 
 // Links that lead on and on, or to very long names, are refused soon.
 func TestLinksAreBounded(t *testing.T) {
+	program := rvtest.Program(rvtest.RISCV, "")
 	build := func(links [][2]string) []byte {
 		var buf bytes.Buffer
 		w := tar.NewWriter(&buf)
-		_ = w.WriteHeader(&tar.Header{Name: "app", Typeflag: tar.TypeReg, Size: int64(len(elf))})
-		_, _ = w.Write(elf)
+		_ = w.WriteHeader(&tar.Header{Name: "app", Typeflag: tar.TypeReg, Size: int64(len(program))})
+		_, _ = w.Write(program)
 		for _, l := range links {
 			_ = w.WriteHeader(&tar.Header{Name: l[0], Typeflag: tar.TypeSymlink, Linkname: l[1]})
 		}

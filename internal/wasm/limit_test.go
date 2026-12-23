@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 
+	logchain "github.com/sgnd/serv/internal/chain" // chain is a helper of price_test.go
+	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/state"
 )
@@ -273,12 +276,13 @@ type shape struct {
 
 // shapes are functions with large frames: nests of loops of many locals, ifs
 // and a br_table that merge many locals, many values on the stack across a
-// call, and many values carried into nested loops.
-func shapes(large bool) []struct {
+// call, and many values carried into nested loops. Each compiles in a few
+// seconds at most: larger nests are refused (TestALongCompileIsRefused).
+func shapes() []struct {
 	name string
 	shape
 } {
-	all := []struct {
+	return []struct {
 		name string
 		shape
 	}{
@@ -289,18 +293,8 @@ func shapes(large bool) []struct {
 		{"200 ifs of 200 locals", merges(200, 200)},
 		{"a br_table to 300 blocks of 100 locals", branches(300, 100)},
 		{"1000 locals and 200 values across a call", stacked(1000, 200)},
-		{"128 values into 300 loops", stackValues(300)},
+		{"128 values into 100 loops", stackValues(100)},
 	}
-	if large {
-		all = append(all, []struct {
-			name string
-			shape
-		}{
-			{"200 loops of 200 locals", loopNest(200, 200)},
-			{"300 loops of 300 locals", loopNest(300, 300)},
-		}...)
-	}
-	return all
 }
 
 // Functions whose frames hold many values call themselves until they may not:
@@ -309,13 +303,217 @@ func shapes(large bool) []struct {
 // arm of an if is a new value where the paths meet, so the frame grows with
 // the locals times the blocks.
 func TestWazeroNeverStopsFirst(t *testing.T) {
-	for _, tc := range shapes(true) {
+	for _, tc := range shapes() {
 		t.Run(tc.name, func(t *testing.T) {
 			code := recursive(tc.locals, tc.body)
 			r := newTestRuntime(t)
 			_, err := r.Run(sha256.Sum256(code), code, state.Request{}, memStore{})
 			if err == nil || err.Error() != "the app calls deeper than it may" {
 				t.Errorf("ended with %.200v", err)
+			}
+		})
+	}
+}
+
+// readsIn is k nested loops, each of which calls g and turns again while n
+// is -1; the innermost reads each of the locals and changes none.
+func readsIn(k, locals int) shape {
+	b := bytes.Repeat([]byte{0x03, 0x40, 0x10, 2}, k)
+	b = append(b, sumAll(locals)...)
+	for range k {
+		b = cat(b, localGet(0), []byte{0x42, 0x7f, 0x51, 0x0d, 0, 0x0b})
+	}
+	return shape{locals, b}
+}
+
+// turnsBack is one loop that reads each of the locals, and turns again by a
+// br_table of the given labels, all to the loop, or leaves by its default.
+func turnsBack(labels, locals int) shape {
+	b := cat([]byte{0x02, 0x40, 0x03, 0x40}, sumAll(locals))
+	b = cat(b, localGet(0), []byte{0xa7, 0x0e}, leb(uint64(labels)), bytes.Repeat([]byte{0}, labels), []byte{1, 0x0b, 0x0b})
+	return shape{locals, b}
+}
+
+// copies is recursive with n functions of the shape: f and n-1 more after g.
+func copies(n int, s shape) []byte {
+	f := code(vec(cat(leb(uint64(s.locals)), []byte{i64})), cat([]byte{0x20, 0, 0x42, 1, 0x7c, 0x10, 1}, s.body, []byte{0x0b})...)
+	funcs := [][]byte{leb(0), leb(1), leb(0)}
+	codes := [][]byte{code(noLocals(), 0x42, 0, 0x10, 1, 0x0b), f, code(noLocals(), 0x0b)}
+	for range n - 1 {
+		funcs, codes = append(funcs, leb(1)), append(codes, f)
+	}
+	return wasm(
+		sec(secType, functype("", ""), functype(tI64, ""), functype("", ""), stackType),
+		sec(secFunction, funcs...),
+		memory1,
+		sec(secExport, export("serv_call", 0, 0)),
+		sec(secCode, codes...),
+	)
+}
+
+// cond is local.get 0; i64.eqz: a condition of f that is not known before.
+var cond = []byte{0x20, 0, 0x50}
+
+// runOf is f of recursive with unit n times, one after another.
+func runOf(unit []byte, n int) []byte { return recursive(0, bytes.Repeat(unit, n)) }
+
+// The units of runOf: an if, a br_if to the end of f, a block left by a
+// br_if, and a read of local 0.
+var (
+	anIf   = cat(cond, []byte{0x04, 0x40, 0x0b})
+	aBrIf  = cat(cond, []byte{0x0d, 0})
+	aBlock = cat([]byte{0x02, 0x40}, cond, []byte{0x0d, 0, 0x0b})
+	aRead  = []byte{0x20, 0, 0x1a}
+)
+
+// quietRuns is f of recursive with runs runs, one after another, each a block
+// (or a loop) that no branch names, holding k empty blocks one after another:
+// one way leads into the block after each of them.
+func quietRuns(runs, k int, loop bool) []byte {
+	open := byte(0x02)
+	if loop {
+		open = 0x03
+	}
+	unit := cat([]byte{open, 0x40}, bytes.Repeat([]byte{0x02, 0x40, 0x0b}, k), []byte{0x0b})
+	return runOf(unit, runs)
+}
+
+// globalsNest is recursive, with globals mutable globals in the module and in
+// f loops loops in each other, the innermost of which reads every global.
+func globalsNest(globals, loops int) []byte {
+	b := bytes.Repeat([]byte{0x03, 0x40, 0x10, 2}, loops)
+	for i := range globals {
+		b = cat(b, []byte{0x23}, leb(uint64(i)), []byte{0x1a})
+	}
+	for range loops {
+		b = cat(b, localGet(0), []byte{0x42, 0x7f, 0x51, 0x0d, 0, 0x0b})
+	}
+	var gs [][]byte
+	for range globals {
+		gs = append(gs, []byte{i64, 1, 0x42, 0, 0x0b})
+	}
+	return wasm(
+		sec(secType, functype("", ""), functype(tI64, ""), functype("", "")),
+		sec(secFunction, leb(0), leb(1), leb(0)),
+		memory1,
+		sec(secGlobal, gs...),
+		sec(secExport, export("serv_call", 0, 0)),
+		sec(secCode,
+			code(noLocals(), 0x42, 0, 0x10, 1, 0x0b),
+			code(noLocals(), cat([]byte{0x20, 0, 0x42, 1, 0x7c, 0x10, 1}, b, []byte{0x0b})...),
+			code(noLocals(), 0x0b)),
+	)
+}
+
+// noCompiles is a runtime whose compiler fails the test: code it is given
+// must be refused before it compiles.
+func noCompiles(t *testing.T) *Runtime {
+	r := newTestRuntime(t)
+	r.rt = hookedRuntime{r.rt, func([]byte) (wazero.CompiledModule, error) {
+		t.Error("the code went to the compiler")
+		return nil, errors.New("not compiled here")
+	}}
+	return r
+}
+
+// Code whose compile would take wazero's compiler seconds or minutes is
+// refused before it compiles, at the call and by the check, with the reason.
+// The count that refuses it is of the code alone: no clock decides, and every
+// node refuses the same code. The cases that were timed took 1.4 seconds to
+// over 10 minutes to compile on an M2 under load (200 loops of 2000 locals did
+// not end in 10 minutes); the shapes that run in TestWazeroNeverStopsFirst
+// take 3 seconds at most, and 128 values into 167 loops, which the limit lets
+// in, 1.2.
+func TestALongCompileIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code []byte
+	}{
+		{"200 loops of 200 locals", recursive(200, loopNest(200, 200).body)},
+		{"300 loops of 300 locals", recursive(300, loopNest(300, 300).body)},
+		{"200 loops of 2000 locals", recursive(2000, loopNest(200, 2000).body)},
+		{"200 loops that read 200 locals", recursive(200, readsIn(200, 200).body)},
+		{"a loop that reads 20000 locals", recursive(20000, readsIn(1, 20000).body)},
+		{"a loop of 1000 locals that a br_table of 1000 labels turns", recursive(1000, turnsBack(1000, 1000).body)},
+		{"8 functions of 100 loops of 100 locals", copies(8, loopNest(100, 100))},
+		{"128 values into 168 loops, just over the limit", recursive(0, stackValues(168).body)},
+		{"128 values into 300 loops", recursive(0, stackValues(300).body)},
+		{"128 values into 1000 loops", recursive(0, stackValues(1000).body)},
+		{"20000 ifs one after another", runOf(anIf, 20000)},
+		{"20000 br_ifs one after another", runOf(aBrIf, 20000)},
+		{"20000 blocks one after another", runOf(aBlock, 20000)},
+		{"4000 br_ifs, then 20000 reads of a local", recursive(0, cat(bytes.Repeat(aBrIf, 4000), bytes.Repeat(aRead, 20000)))},
+		{"20 loops that read 1500 globals", globalsNest(1500, 20)},
+		{"300 blocks no branch names, each of 200 blocks", quietRuns(300, 200, false)},
+		{"750 blocks no branch names, each of 50 blocks", quietRuns(750, 50, false)},
+		{"400 blocks no branch names, each of 50 blocks", quietRuns(400, 50, false)},
+		{"750 loops no branch names, each of 50 blocks", quietRuns(750, 50, true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := run(noCompiles(t), tc.code)
+			if err == nil || !strings.Contains(err.Error(), "would take too long to compile") {
+				t.Fatalf("the call: %.300v", err) // the check would compile it for minutes
+			}
+			if checked := Check(tc.code); checked == nil || checked.Error() != err.Error() {
+				t.Errorf("the check: %.300v", checked)
+			}
+		})
+	}
+}
+
+// The work the rewrite counts is a function of the bytes alone, in integers:
+// these numbers are the same on every computer (CI runs on two kinds of
+// processors), and change only with the count, which then needs a new
+// version of serv, as a change of the rewrite does.
+func TestTheCompileWorkIsTheSameOnEveryComputer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code []byte
+		work uint64
+	}{
+		{"1000 ifs one after another", runOf(anIf, 1000), 100_522_087},
+		{"1000 blocks one after another", runOf(aBlock, 1000), 110_483_087},
+		{"100 loops of 100 locals", recursive(100, loopNest(100, 100).body), 252_977_987},
+		{"20 loops that read 300 globals", globalsNest(300, 20), 84_917_367},
+		{"128 values into 100 loops", recursive(0, stackValues(100).body), 388_520_126},
+	} {
+		if m, err := meter(tc.code); err != nil || m.work != tc.work {
+			t.Errorf("%s: %d units, %v; want %d", tc.name, m.work, err, tc.work)
+		}
+	}
+}
+
+// Code above the limit that is on the log already (a node of another check
+// wrote it, or anybody who writes to the log contract by hand) fails every
+// call with the reason, before it compiles, and writes nothing: every node
+// comes to the same state.
+func TestALongCompileOnTheLogFailsTheCall(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code []byte
+	}{
+		{"300 loops of 300 locals", recursive(300, loopNest(300, 300).body)},
+		{"20000 ifs one after another", runOf(anIf, 20000)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			c, app := &logchain.Mem{}, logchain.AppID{9}
+			writer := node.New(c, app, logchain.Address{1}, nil)
+			writer.SetCheck(func([]byte) error { return nil })
+			if _, err := writer.Deploy(ctx, tc.code); err != nil {
+				t.Fatal(err)
+			}
+			n := node.New(c, app, logchain.Address{2}, noCompiles(t))
+			_, err := n.Write(ctx, state.EncodeCall([]byte("GET /\n"), nil))
+			if !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), "would take too long to compile") {
+				t.Errorf("the call: %v", err)
+			}
+			again := node.New(c, app, logchain.Address{3}, noCompiles(t))
+			if err := again.Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if a, b := n.Status(), again.Status(); a.Root != b.Root || a.Applied != b.Applied {
+				t.Errorf("the node that called: %+v; a node that replays the log: %+v", a, b)
 			}
 		})
 	}
@@ -332,8 +530,8 @@ func TestTheFrameWeightBoundsTheFrame(t *testing.T) {
 	thin := struct {
 		name string
 		shape
-	}{"128 values into 1000 loops", stackValues(1000)} // where the old weight came closest
-	for _, tc := range append(shapes(false), thin) {
+	}{"128 values into 167 loops", stackValues(167)} // where the weight comes closest, and the most loops the compile limit lets in
+	for _, tc := range append(shapes(), thin) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			compiled, err := rt.CompileModule(ctx, mustMeter(t, bounded(tc.locals, tc.body)))

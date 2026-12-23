@@ -75,9 +75,9 @@ Usage:
         Bring up everything one file describes: for each app, build it, start
         a node, put its code and its static site on the chain, and serve.
         The services of a compose file become one app; docker builds them.
-        The code of every app is checked first, with the check every node
-        makes before it compiles it: what it refuses is refused with the
-        reason, and nothing is written. Run it again after a change: only
+        The code of every app is checked first, as every node checks it
+        before the first call: what fails is refused with the reason, and
+        nothing is written. Run it again after a change: only
         what changed is written. An app of another account is written into only when the
         file names it under "owner".
 
@@ -717,10 +717,11 @@ func newNode(c chain.Chain, app chain.AppID, sender chain.Address, rt state.Runn
 }
 
 // checkCode says why no node runs code, before it is written to the chain,
-// where it would stay. A Linux program or a package is checked as serv's
-// machine reads it; anything else as WebAssembly, by the rewrite every node
-// makes of a module before it compiles it. The chain gets the code as it is
-// given: each node makes the same rewrite of it.
+// where it would stay. A Linux program or a package is loaded as serv's
+// machine loads it when the app starts; anything else is taken as
+// WebAssembly, as every node takes a module before its first call:
+// rewritten, compiled and made an instance of. The chain gets the code as it
+// is given: each node makes the same rewrite of it.
 func checkCode(code []byte) error {
 	if cgi.IsProgram(code) {
 		return cgi.Check(code)

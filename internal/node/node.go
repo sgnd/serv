@@ -96,14 +96,15 @@ const perApp = 4
 // Rent tells the second up to which the rent of the node's app is paid.
 type Rent func(ctx context.Context) (uint64, error)
 
-// codeRefused is the error of code a check refused: nothing of it was written.
+// codeRefused is the error of code refused by its size or by the check:
+// nothing of it was written.
 type codeRefused struct{ error }
 
 func (r codeRefused) Unwrap() error { return r.error }
 
 // Check says why code is refused as an app before it is written, or nil when
-// it passes. It runs what a node checks before it compiles code, not the
-// compile itself.
+// it passes: what a node does with code before its first call, and fails at
+// every call.
 type Check func(code []byte) error
 
 // SetCheck gives the node the check that Deploy runs on code before it
@@ -195,7 +196,7 @@ func (n *Node) SetReaders(ctx context.Context, readers []seal.Public) (changed b
 // chain it would stay for good.
 func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 	if len(code) == 0 || len(code) > state.MaxApp {
-		return [32]byte{}, fmt.Errorf("app code must be 1 to %d bytes", state.MaxApp)
+		return [32]byte{}, codeRefused{fmt.Errorf("app code must be 1 to %d bytes", state.MaxApp)}
 	}
 	n.mu.Lock()
 	check := n.check

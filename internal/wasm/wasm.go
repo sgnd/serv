@@ -8,6 +8,7 @@ package wasm
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"runtime"
@@ -178,36 +179,84 @@ func (r *Runtime) run(codeHash [32]byte, code []byte, req state.Request, store s
 	defer r.leave(compiled)
 	c := &call{req: req, store: store}
 	ctx := context.WithValue(context.Background(), callKey{}, c)
-	// No name: instances of one module may run side by side.
-	mod, err := r.rt.InstantiateModule(ctx, compiled.CompiledModule, wazero.NewModuleConfig().WithName("").WithStartFunctions())
+	app, err := r.instance(ctx, compiled)
 	if err != nil {
-		return nil, 0, fmt.Errorf("starting the app: %w", err)
+		return nil, 0, err
 	}
-	defer func() { err = errors.Join(err, mod.Close(ctx)) }()
-	units, ok := mod.ExportedGlobal(counterName).(api.MutableGlobal)
-	depth := mod.ExportedGlobal(depthName)
-	if !ok || depth == nil {
-		return nil, 0, errors.New("the app code does not count its steps")
-	}
-	serve := mod.ExportedFunction("serv_call")
-	if serve == nil {
-		return nil, 0, errors.New("app does not export serv_call")
-	}
+	defer func() { err = errors.Join(err, app.Close(ctx)) }()
 	left := int64(limit) - int64(compiled.start)*unitsPerStep
 	if left < 0 {
 		return nil, 0, errOutOfSteps
 	}
-	units.Set(uint64(left))
-	c.units = units
-	for _, fn := range []api.Function{mod.ExportedFunction("_initialize"), serve} {
+	app.units.Set(uint64(left))
+	c.units = app.units
+	for _, fn := range []api.Function{app.ExportedFunction("_initialize"), app.serve} {
 		if fn == nil {
 			continue
 		}
 		if _, err := fn.Call(ctx); err != nil {
-			return nil, 0, stopped(units, depth, err)
+			return nil, 0, stopped(app.units, app.depth, err)
 		}
 	}
-	return c.response, limit - int64(units.Get()), nil
+	return c.response, limit - int64(app.units.Get()), nil
+}
+
+// instance is an instance of the code of an app, ready to be called.
+type instance struct {
+	api.Module
+	units api.MutableGlobal // the counter
+	depth api.Global
+	serve api.Function // serv_call
+}
+
+// instance makes an instance of m, without its start functions. Its code has
+// not run; the caller closes it.
+func (r *Runtime) instance(ctx context.Context, m *module) (instance, error) {
+	// No name: instances of one module may run side by side.
+	mod, err := r.rt.InstantiateModule(ctx, m.CompiledModule, wazero.NewModuleConfig().WithName("").WithStartFunctions())
+	if err != nil {
+		return instance{}, fmt.Errorf("starting the app: %w", err)
+	}
+	app := instance{Module: mod, depth: mod.ExportedGlobal(depthName), serve: mod.ExportedFunction("serv_call")}
+	var ok bool
+	app.units, ok = mod.ExportedGlobal(counterName).(api.MutableGlobal)
+	switch {
+	case !ok || app.depth == nil:
+		err = errors.New("the app code does not count its steps")
+	case app.serve == nil:
+		err = errors.New("app does not export serv_call")
+	}
+	if err != nil {
+		return instance{}, errors.Join(err, mod.Close(ctx))
+	}
+	return app, nil
+}
+
+// Check says why no node can run code as an app, before it is written to the
+// chain: what fails every call before any code of the app runs. Like a node,
+// with a runtime of its own, it rewrites the code, compiles it and makes an
+// instance of it. So it refuses what the rewrite refuses, among it code whose
+// compile would take too long (compileLimit), what wazero's compiler refuses,
+// and a module that cannot start as an app: an import no node has, no
+// serv_call, data past its memory. It runs where a node runs apps: on amd64
+// and arm64.
+func Check(code []byte) (err error) {
+	ctx := context.Background()
+	r, err := New(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, r.Close(ctx)) }()
+	m, err := r.compile(sha256.Sum256(code), code)
+	if err != nil {
+		return err
+	}
+	defer r.leave(m)
+	app, err := r.instance(ctx, m)
+	if err != nil {
+		return err
+	}
+	return app.Close(ctx)
 }
 
 // stopped is the error of a call that trapped. Only a counter below zero

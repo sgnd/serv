@@ -22,6 +22,7 @@ import (
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/evm"
 	"github.com/sgnd/serv/internal/node"
+	"github.com/sgnd/serv/internal/rv/rvtest"
 	"github.com/sgnd/serv/internal/wasm"
 )
 
@@ -123,8 +124,24 @@ func section(id byte, content ...byte) []byte {
 // app is a WebAssembly module with one function, exported as serv_call, whose
 // body is code.
 func app(code ...byte) []byte {
+	return appOf(append(append([]byte{0}, code...), 0x0b)) // no locals; end
+}
+
+// loopsThatRead is an app of loops loops in each other; the innermost reads
+// each of its locals i64 locals. wazero's compiler would make more joins for
+// it than the limit lets code of its size make.
+func loopsThatRead(loops, locals int) []byte {
+	body := append(append([]byte{1}, leb(locals)...), 0x7e)
+	body = append(body, bytes.Repeat([]byte{0x03, 0x40}, loops)...)
+	for i := range locals {
+		body = append(append(append(body, 0x20), leb(i)...), 0x1a) // local.get i; drop
+	}
+	return appOf(append(body, bytes.Repeat([]byte{0x0b}, loops+1)...))
+}
+
+// appOf is app with the body given whole: its locals, its code and its end.
+func appOf(body []byte) []byte {
 	export := append(append([]byte{1, 9}, "serv_call"...), 0, 0)
-	body := append(append([]byte{0}, code...), 0x0b) // no locals; end
 	m := []byte("\x00asm\x01\x00\x00\x00")
 	m = append(m, section(1, 1, 0x60, 0, 0)...) // one type: no parameters, no results
 	m = append(m, section(3, 1, 0)...)          // one function of it
@@ -146,10 +163,13 @@ var refusedCode = []struct {
 		return append([]byte("\x00asm\x01\x00\x00\x00"), section(1, types...)...)
 	}()},
 	{"not WebAssembly", "not a valid WebAssembly module", []byte("an app, honestly")},
+	{"types that are wrong", "not a valid WebAssembly module", app(0x6a)}, // i32.add of nothing
+	{"a compile that would take too long", "would take too long to compile", loopsThatRead(200, 200)},
+	{"an ELF file the machine cannot load", "an executable for 64-bit RISC-V", []byte("\x7fELF and then not a program")},
 }
 
-// linuxCode starts as a Linux program does. It is no WebAssembly.
-var linuxCode = []byte("\x7fELF and then not a module")
+// linuxCode is a Linux program for 64-bit RISC-V that the machine loads.
+var linuxCode = rvtest.Program(rvtest.RISCV, "")
 
 // serv up checks the code of every app before it sends anything to the chain:
 // code no node can run would be there for good, and fail at every call. App a

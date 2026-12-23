@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -239,11 +241,19 @@ func TestHTTP(t *testing.T) {
 }
 
 // module is a WebAssembly module with one function, of no parameters and no
-// results, whose body is code.
-func module(code ...byte) []byte {
-	body := append(append([]byte{0}, code...), 0x0b) // no locals; end
-	m := []byte("\x00asm\x01\x00\x00\x00\x01\x04\x01\x60\x00\x00\x03\x02\x01\x00")
-	return append(append(m, 0x0a, byte(len(body)+2), 1, byte(len(body))), body...)
+// results, exported as serv_call, whose body has the locals and the code
+// given.
+func module(code ...byte) []byte { return withLocals(nil, code...) }
+
+// withLocals is module with locals, given as the code section declares them.
+func withLocals(locals []byte, code ...byte) []byte {
+	if locals == nil {
+		locals = []byte{0}
+	}
+	body := append(append(slices.Clone(locals), code...), 0x0b)
+	section := append(binary.AppendUvarint([]byte{1}, uint64(len(body))), body...) // the unsigned LEB128 of WebAssembly
+	m := []byte("\x00asm\x01\x00\x00\x00\x01\x04\x01\x60\x00\x00\x03\x02\x01\x00\x07\x0d\x01\x09serv_call\x00\x00\x0a")
+	return append(binary.AppendUvarint(m, uint64(len(section))), section...)
 }
 
 // Code a node's check refuses, and what the refusal names.
@@ -253,6 +263,22 @@ var refusedCode = []struct {
 }{
 	{"SIMD", "SIMD", module(append(append([]byte{0xfd, 0x0c}, make([]byte, 16)...), 0x1a)...)}, // v128.const 0; drop
 	{"not WebAssembly", "not a valid WebAssembly module", []byte("an app, honestly")},
+	{"types that are wrong", "not a valid WebAssembly module", module(0x6a)}, // i32.add of nothing
+	{"a compile that would take too long", "would take too long to compile", loopsThatRead(200, 200)},
+	{"no code", "app code must be 1 to", nil},
+}
+
+// loopsThatRead is a module of loops loops in each other; the innermost reads
+// each of its locals i64 locals. wazero's compiler would make more joins for
+// it than the limit lets a module of its size make.
+func loopsThatRead(loops, locals int) []byte {
+	var code []byte
+	code = append(code, bytes.Repeat([]byte{0x03, 0x40}, loops)...)
+	for i := range locals {
+		code = append(binary.AppendUvarint(append(code, 0x20), uint64(i)), 0x1a) // local.get i; drop
+	}
+	code = append(code, bytes.Repeat([]byte{0x0b}, loops)...)
+	return withLocals(append(binary.AppendUvarint([]byte{1}, uint64(locals)), 0x7e), code...)
 }
 
 // anyCode is the check of a node whose code no runtime of serv runs: a

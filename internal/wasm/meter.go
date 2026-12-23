@@ -35,7 +35,8 @@ import (
 //
 // What it cannot count it refuses, with the reason: opcodes and sections it
 // does not know, SIMD, threads, exceptions, tail calls, more than one memory, a
-// start function, imports other than functions, and modules above its limits.
+// start function, imports other than functions, and modules above its limits,
+// among them code that would take wazero's compiler too long (compileLimit).
 // Every index in the code has to name something of the module as it was
 // written, so that an app cannot name the counter, which is one past them.
 //
@@ -56,21 +57,13 @@ func meter(code []byte) (metered, error) {
 	if !bytes.HasPrefix(code, header) {
 		return metered{}, malformed("it does not start with the header of version 1")
 	}
-	w := &rewriter{out: make([]byte, 0, len(code)+len(code)/2)}
+	w := &rewriter{out: make([]byte, 0, len(code)+len(code)/2), size: len(code), maxWork: compileLimit(len(code))}
 	w.out = append(w.out, header...)
 	if err := w.sections(&reader{b: code, pos: len(header)}); err != nil {
 		return metered{}, err
 	}
 	start := rv.CallSteps + w.dataBytes/rv.BytesAStep + w.pages*pageSteps + w.entries*8/rv.BytesAStep
-	return metered{code: w.out, types: w.types + len(w.added), start: start}, nil
-}
-
-// Check says why no node runs code as an app: the reason the rewrite of every
-// node refuses it with, before its first call. Code it passes is not proven to
-// compile: a module the rewrite reads may still be one wazero refuses.
-func Check(code []byte) error {
-	_, err := meter(code)
-	return err
+	return metered{code: w.out, types: w.types + len(w.added), start: start, work: w.work}, nil
 }
 
 // metered is a module rewritten by meter.
@@ -81,6 +74,7 @@ type metered struct {
 	// a call, the bytes of its data, the pages of memory and the entries of
 	// its tables it starts with.
 	start uint64
+	work  uint64 // of wazero's compile of it, as compileLimit counts it
 }
 
 const (
@@ -148,7 +142,60 @@ const (
 	maxTypeValues = 128
 	// maxDepth bounds how deep the blocks of a function nest.
 	maxDepth = 4096
+	// A module may make wazero's compiler do compileWork units of work, and
+	// compileWorkPerByte more for each byte of its code (compileLimit). The Go
+	// apps of examples make 153 and 165 for each byte: about half the share.
+	compileWork        = 1 << 30
+	compileWorkPerByte = 256
+	// walkWeight is a step up the tree of dominators in units: it takes 13 to
+	// 19 times the CPU time of a join.
+	walkWeight = 20
 )
+
+// compileLimit is the units of work that the compile of code of size bytes
+// may take: a bound of the work of wazero's compiler (wazevo, v1.12.0) that
+// grows faster than the code.
+//
+// Each pass of the compile of a function was read. Its work grows with the
+// code, or with one of these four, which the rewrite counts from the code as
+// upper bounds:
+//
+//   - Joins, a unit each. The compiler turns a variable into a value of each
+//     block where paths meet, and takes away the values not needed in rounds
+//     until a round takes none (passRedundantPhiEliminationOpt,
+//     ssa/pass.go:114-222). Each round looks, for each value of a block and
+//     each way into it, at all the values that way brings
+//     (resolveArgumentAlias, builder.go:706), and a loop in a loop costs a
+//     round more (join).
+//   - Steps up the tree of dominators, walkWeight units each. The
+//     dominators (calculateDominators, ssa/pass_cfg.go:16-154), the loops
+//     (subPassLoopDetection and isDominatedBy, pass_cfg.go:155-169 and
+//     builder.go:748) and the forest of loops (pass_cfg.go:171-188) walk up
+//     from each block and each way in; a variable is looked for up the
+//     blocks one way leads into (findValue, builder.go:489-516); and a value
+//     is live along the blocks between its definition and its use (the
+//     register allocator's livenessAnalysis). The immediate dominator of a
+//     block is an ancestor of every block that leads into it, so its depth is
+//     at most the least depth of those and one: after a br_if, a charge of
+//     the rewrite and the end of a block, loop or if (after). Each block, way
+//     in and instruction counts its depth.
+//   - The ways into a block, squared, a unit each: the layout of blocks
+//     looks, for each way in, through all the ways in
+//     (ssa/pass_blk_layouts.go:81, :219, :226).
+//   - The variables times the blocks, a unit each: a variable looked for
+//     where ways meet, and the values live through a loop.
+//
+// The variables are the parameters, the locals and the globals, memory, and
+// those of the rewrite (frontend/frontend.go:370-451); memory.fill and
+// table.fill are loops of wazero's own (frontend/lower.go:665-760).
+//
+// On an Apple M2 a join took 1.6 to 1.8 ns of CPU, a step up 21 to 31 ns and
+// a way in squared 0.53 ns. So compileWork takes about 2 seconds of CPU at
+// most, and the share of a byte 0.46 microseconds: with the rest of a
+// compile, 3 seconds and one more for each MB of code (T, in
+// TestWhatTheLimitLetsInCompilesInTime). A reading can miss a pass: that
+// test of random and hostile modules is the check of the bound.
+func compileLimit(size int) uint64 { return compileWork + compileWorkPerByte*uint64(size) }
 
 // The weights of instructions, in units. An instruction not named here is
 // plain, apart from blocks, loops and ends, which are free. Every region that
@@ -252,6 +299,13 @@ type rewriter struct {
 	// Reused from one function to the next.
 	body, region, open, tail []byte
 	opened                   []uint64
+	meets                    []meet
+
+	// For the work of the compile (compileLimit): the bytes of the code, the
+	// units its compile may take, and those of the functions so far.
+	size    int
+	maxWork uint64
+	work    uint64
 
 	// For the frame weight (function.write): mutable is how many globals of
 	// the module are mutable, clock counts the blocks opened in the module,
@@ -761,10 +815,10 @@ func (w *rewriter) codeSection(p *reader) error {
 		if types.err != nil || int(t) >= len(w.params) {
 			return malformed("function %d has no type", w.funcImports+i)
 		}
-		f := function{w: w, in: reader{b: p.b[p.pos : p.pos+int(size)]}, body: w.body[:0], region: w.region[:0], open: w.open[:0]}
+		f := function{w: w, in: reader{b: p.b[p.pos : p.pos+int(size)]}, body: w.body[:0], region: w.region[:0], open: w.open[:0], meets: w.meets[:0]}
 		p.pos += int(size)
 		err := f.rewrite(w.params[t], w.results[t], w.blockTypes[t])
-		w.body, w.region, w.open, w.opened = f.body, f.region, f.open, f.opened
+		w.body, w.region, w.open, w.opened, w.meets = f.body, f.region, f.open, f.opened, f.meets
 		if err != nil {
 			return fmt.Errorf("function %d: %w", w.funcImports+i, err)
 		}
@@ -801,6 +855,45 @@ type function struct {
 	scratch      uint32   // an i32 local for an operand that is charged
 	seen32       uint32   // an f32 and an f64 local for a float that may be seen
 	seen64       uint32
+
+	// For the work of the compile (compileLimit): a meet for every block that
+	// is open, in the order of open; the ways into the block of the body; the
+	// loops open now and the most that were; the joins of a round; the depth
+	// in the tree of dominators of the block the code is in now (at most);
+	// the steps up that tree, the ways in squared and the blocks.
+	meets          []meet
+	ways           uint64
+	loops, deepest uint64
+	joins          uint64
+	depth, walks   uint64
+	dead           bool // the code now does not run: after unreachable, br, br_table or return
+	fan, blocks    uint64
+}
+
+// meet is the block where the paths of an open block, loop or if meet: the
+// first block of a loop, the block after the others. values are those of its
+// type, besides the variables.
+type meet struct {
+	values, ways uint64
+	start        uint64 // the depth of the block where it began
+	// least is the least depth of a block that leads into the block after it,
+	// of those in code that runs (noWay while there is none), and dead tells
+	// that it began in code that does not run.
+	least uint64
+	dead  bool
+	// Of an if: a way into the block after comes from its first arm, and from
+	// its else or the else it does not have.
+	fromThen, fromElse bool
+}
+
+// noWay is the least depth of no way at all.
+const noWay = ^uint64(0)
+
+// block counts a block that wazero's compiler makes, at depth in the tree of
+// dominators.
+func (f *function) block(depth uint64) {
+	f.blocks++
+	f.walks += depth
 }
 
 // rewrite writes the function with its body in a block of the results of the
@@ -829,6 +922,9 @@ func (f *function) rewrite(params, results uint32, block []byte) error {
 		if done {
 			if f.in.pos != len(f.in.b) {
 				return malformed("a function has bytes after its end")
+			}
+			if err := f.work(uint64(results)); err != nil {
+				return err
 			}
 			f.frame(at, block)
 			return nil
@@ -923,6 +1019,64 @@ func (f *function) write(v uint32, weight uint64) {
 	f.w.written[v] = f.w.clock
 }
 
+// join counts the joins of a block where paths meet, for one round
+// (compileLimit): every variable and the values of the block's type, squared,
+// for each way in. A block that one way leads into has no such values, but
+// the first block of a loop has them before its way back is known.
+func (f *function) join(m meet, loop bool) error {
+	if !loop && m.ways < 2 {
+		return nil
+	}
+	values := uint64(f.locals) + uint64(f.w.globals) + 8 + m.values
+	left := f.w.maxWork - f.w.work - f.joins
+	if values > left/values || m.ways > left/(values*values) {
+		return f.w.slowCompile()
+	}
+	f.joins += values * values * m.ways
+	return nil
+}
+
+// work counts the work of the compile of the function, when its end is read:
+// the joins of the block of the body, which results values, in rounds, one
+// for each loop in another and two more; the steps up the tree of
+// dominators; the ways in squared; and the variables times the blocks. In
+// code of at most maxCode bytes each term is below 2^60, so the sum does not
+// wrap.
+func (f *function) work(results uint64) error {
+	if err := f.join(meet{values: results, ways: f.ways + 1}, false); err != nil {
+		return err
+	}
+	f.fan += (f.ways + 1) * (f.ways + 1)
+	variables := uint64(f.locals) + uint64(f.w.globals) + 8
+	work := f.joins*(f.deepest+2) + walkWeight*f.walks + f.fan + variables*f.blocks
+	if work > f.w.maxWork-f.w.work {
+		return f.w.slowCompile()
+	}
+	f.w.work += work
+	return nil
+}
+
+// branch counts a way to label l from a block at depth from: into the meet
+// of the block it names. A branch to a loop leads into its first block, not
+// the block after it.
+func (f *function) branch(l uint32, from uint64) {
+	f.walks += f.depth
+	if i := len(f.meets) - 1 - int(l); i >= 0 {
+		f.meets[i].ways++
+		if !f.dead && f.open[i] != opLoop {
+			f.meets[i].least = min(f.meets[i].least, from)
+			f.meets[i].fromThen = f.meets[i].fromThen || f.open[i] == opIf
+			f.meets[i].fromElse = f.meets[i].fromElse || f.open[i] == opElse
+		}
+	} else {
+		f.ways++ // the block of the body
+	}
+}
+
+func (w *rewriter) slowCompile() error {
+	return fmt.Errorf("with it, the code would take too long to compile: more than %d units of work of wazero's compiler, the most for code of %d bytes", w.maxWork, w.size)
+}
+
 // addDepth adds weight to the depth.
 func (f *function) addDepth(b []byte, weight int64) []byte {
 	b = appendU32(append(b, opGlobalGet), f.w.globals+1)
@@ -997,6 +1151,7 @@ func (f *function) instruction() (done bool, err error) {
 	start := in.pos
 	op := in.byte()
 	f.instructions++
+	f.walks += f.depth // a variable it reads is looked for up the tree
 	weight := uint64(weightPlain)
 	var (
 		closes bool   // a region starts after it
@@ -1015,6 +1170,20 @@ func (f *function) instruction() (done bool, err error) {
 		}
 		f.open = append(f.open, op)
 		f.enter(arity)
+		m := meet{values: arity, ways: 1, start: f.depth, least: noWay, dead: f.dead} // a block and a loop: the way from before
+		switch op {
+		case opIf:
+			m.ways = 2           // the end of its first arm, and the end of the else or no else
+			f.block(f.depth + 1) // the blocks of its arms
+			f.block(f.depth + 1)
+			f.depth++
+		case opLoop:
+			f.loops++
+			f.deepest = max(f.deepest, f.loops)
+			f.depth++ // its first block
+			f.block(f.depth)
+		}
+		f.meets = append(f.meets, m)
 		if op != opIf {
 			weight = 0
 		}
@@ -1024,18 +1193,38 @@ func (f *function) instruction() (done bool, err error) {
 			return false, malformed("else without if")
 		}
 		f.open[len(f.open)-1] = opElse
+		m := &f.meets[len(f.meets)-1]
+		if !f.dead { // the end of the first arm leads into the block after
+			m.least, m.fromThen = min(m.least, f.depth), true
+		}
+		f.depth, f.dead = m.start+1, m.dead
 		closes = true
 	case opEnd: // the last one ends the block of the body
 		weight, closes = 0, true
 		if len(f.open) == 0 {
 			done = true
 		} else {
-			f.open = f.open[:len(f.open)-1]
+			// A loop: its first block, which the ways in reach; the block
+			// after it has the way from its end alone.
+			top := len(f.open) - 1
+			if err := f.join(f.meets[top], f.open[top] == opLoop); err != nil {
+				return false, err
+			}
+			if f.open[top] == opLoop {
+				f.loops--
+			}
+			f.fan += f.meets[top].ways * f.meets[top].ways
+			f.after(top)
+			f.open, f.meets = f.open[:top], f.meets[:top]
 			f.opened = f.opened[:len(f.opened)-1]
 		}
 	case opBr, opBrIf:
-		err = f.label()
+		err = f.label(f.depth)
 		closes = op == opBrIf
+		if op == opBrIf { // the code after it is in a block of its own
+			f.depth++
+			f.block(f.depth)
+		}
 	case opBrTable:
 		weight = weightBrTable
 		n := in.u32()
@@ -1043,11 +1232,14 @@ func (f *function) instruction() (done bool, err error) {
 			return false, malformed("br_table with %d labels", n)
 		}
 		for i := uint32(0); i <= n && in.err == nil; i++ {
-			if err := f.label(); err != nil {
+			if err := f.label(f.depth + 1); err != nil { // from a block of its own for each label
 				return false, err
 			}
+			f.block(f.depth + 1)
 		}
 	case opReturn: // a branch to the end of the block of the body
+		f.ways++
+		f.walks += f.depth
 	case opCall:
 		weight, calls = weightCall, true
 		x := in.u32()
@@ -1142,6 +1334,21 @@ func (f *function) instruction() (done bool, err error) {
 	}
 	switch {
 	case per != 0:
+		// wazero makes memory.fill and table.fill a loop of its own, which
+		// two ways lead into, and a block after it that two ways lead into
+		// (frontend/lower.go:665-700, :740-760). Each instruction charged
+		// for its operand counts as one.
+		f.deepest = max(f.deepest, f.loops+1)
+		f.block(f.depth + 1) // before the loop, its block, and after it
+		f.block(f.depth + 2)
+		f.block(f.depth + 1)
+		f.depth++
+		f.charged()
+		for _, loop := range []bool{true, false} {
+			if err := f.join(meet{ways: 2}, loop); err != nil {
+				return false, err
+			}
+		}
 		f.region = f.chargeOperand(f.region, per)
 		f.write(f.local(f.scratch), 1)
 		f.write(f.reloaded(), f.reloadWeight())
@@ -1153,6 +1360,10 @@ func (f *function) instruction() (done bool, err error) {
 		f.region = f.store(f.region)
 		f.write(f.reloaded(), f.reloadWeight())
 		f.values++ // the counter, loaded after the call
+	}
+	switch op {
+	case opUnreachable, opBr, opBrTable, opReturn: // the code after it does not run
+		f.dead = true
 	}
 	if op == opReturn {
 		f.region = appendU32(append(f.region, opBr), uint32(len(f.open)))
@@ -1277,14 +1488,61 @@ func instructionValues(op byte) uint64 {
 	return 1
 }
 
-// label reads the depth of a branch. A branch to the function's own label
-// lands at the end of the block of the body, which takes its place.
-func (f *function) label() error {
+// after sets the depth at the end of the block, loop or if open[top] to that
+// of the block after it, and counts that block. Its immediate dominator is
+// an ancestor of every block that leads into it (ssa/pass_cfg.go:16-154), so
+// its depth is at most the least depth of those and one. Into the block after
+// a loop leads the end of its body alone; into the block after a block or an
+// if, its end, its branches, and an if without else (frontend/lower.go:
+// 1438-1477). Only ways from code that runs count: wazero takes the blocks of
+// code that does not run away before it finds dominators, and then nothing
+// may lead into the block after, and the code after it does not run either.
+// When ways come from both arms of an if, the immediate dominator is the
+// block where the if began: the blocks of its arms are its children, and
+// each arm lies below the block of its arm.
+func (f *function) after(top int) {
+	m := &f.meets[top]
+	switch f.open[top] {
+	case opLoop:
+		f.depth++ // below the end of its body, if that runs
+		f.block(f.depth)
+		return
+	case opIf: // no else: its block leads into the block after
+		if !f.dead {
+			m.least, m.fromThen = min(m.least, f.depth), true
+		}
+		if !m.dead {
+			m.least, m.fromElse = min(m.least, m.start+1), true
+		}
+	case opElse:
+		if !f.dead {
+			m.least, m.fromElse = min(m.least, f.depth), true
+		}
+	default:
+		if !f.dead {
+			m.least = min(m.least, f.depth)
+		}
+	}
+	f.dead = m.least == noWay
+	switch {
+	case m.fromThen && m.fromElse, f.dead: // dead: its code is counted, but wazero walks none of it
+		f.depth = m.start + 1
+	default:
+		f.depth = m.least + 1
+	}
+	f.block(f.depth)
+}
+
+// label reads the depth of a branch from a block at depth from. A branch to
+// the function's own label lands at the end of the block of the body, which
+// takes its place.
+func (f *function) label(from uint64) error {
 	l := f.in.u32()
 	depth := uint32(len(f.open))
 	if f.in.err == nil && l > depth {
 		return malformed("a branch to depth %d in %d blocks", l, depth)
 	}
+	f.branch(l, from)
 	return nil
 }
 
@@ -1324,10 +1582,20 @@ func (f *function) index(x, n uint32, kind string) error {
 
 // close ends a region: its charge, then its instructions. A region of no
 // weight holds only blocks, loops and ends, and is not charged.
+// charged counts the blocks of a charge of the rewrite: the if of
+// stopBelowZero, its arms and the block after it.
+func (f *function) charged() {
+	f.block(f.depth + 1)
+	f.block(f.depth + 1)
+	f.block(f.depth + 1)
+	f.depth++
+}
+
 func (f *function) close() {
 	if f.weight > 0 {
 		f.values += 4 // the values of the charge
 		f.body = f.charge(f.body, f.weight+weightCharge)
+		f.charged()
 	}
 	f.body = append(f.body, f.region...)
 	f.region, f.weight = f.region[:0], 0

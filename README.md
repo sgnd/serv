@@ -44,7 +44,7 @@ apps:
 | `site` | Folder of the static site |
 | `chain` | `rpc` and `contract` of an EVM chain. Absent: a chain held in memory, lost on exit |
 
-`serv up` checks the code of every app before it writes anything, with the check every node makes of a module before it compiles it. A module the check refuses (one with SIMD, say, or one above a limit) is refused with the reason, and nothing goes to the chain. The check does not compile the module: a module that passes it can still fail when a node compiles it, at its first call. `serv deploy` checks the same way.
+`serv up` checks the code of every app before it writes anything, as every node does before the first call: it rewrites a module so that it counts its steps, compiles it and makes an instance of it, without running any of its code. A module that fails there (one with SIMD, say, one whose types are wrong, one that imports what no node has, or one above a limit, such as code that would take too long to compile) is refused with the reason, and nothing goes to the chain. A Linux program or a package is loaded as serv's machine loads it when the app starts, and none of it runs: a program for another processor, or one whose loader is not among its files, is refused with the reason too. `serv deploy` checks the same way.
 
 Run `serv up` again after a change: only files and code that changed are written.
 
