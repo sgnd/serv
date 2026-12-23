@@ -144,7 +144,7 @@ const (
 	maxDepth = 4096
 	// A module may make wazero's compiler do compileWork units of work, and
 	// compileWorkPerByte more for each byte of its code (compileLimit). The Go
-	// apps of examples make 144 and 156 for each byte: about half the share.
+	// apps of examples make 153 and 165 for each byte: about half the share.
 	compileWork        = 1 << 30
 	compileWorkPerByte = 256
 	// walkWeight is a step up the tree of dominators in units: it takes 13 to
@@ -174,12 +174,11 @@ const (
 //     from each block and each way in; a variable is looked for up the
 //     blocks one way leads into (findValue, builder.go:489-516); and a value
 //     is live along the blocks between its definition and its use (the
-//     register allocator's livenessAnalysis). The block where a block, a
-//     loop or an if begins dominates all of it and the block after it, so
-//     the depth of a block in the tree is at most that of where its block
-//     began and one, or that of the block before it and one after a br_if
-//     or a charge of the rewrite (block). Each block, way in and instruction
-//     counts its depth.
+//     register allocator's livenessAnalysis). The immediate dominator of a
+//     block is an ancestor of every block that leads into it, so its depth is
+//     at most the least depth of those and one: after a br_if, a charge of
+//     the rewrite and the end of a block, loop or if (after). Each block, way
+//     in and instruction counts its depth.
 //   - The ways into a block, squared, a unit each: the layout of blocks
 //     looks, for each way in, through all the ways in
 //     (ssa/pass_blk_layouts.go:81, :219, :226).
@@ -867,6 +866,7 @@ type function struct {
 	loops, deepest uint64
 	joins          uint64
 	depth, walks   uint64
+	dead           bool // the code now does not run: after unreachable, br, br_table or return
 	fan, blocks    uint64
 }
 
@@ -876,7 +876,18 @@ type function struct {
 type meet struct {
 	values, ways uint64
 	start        uint64 // the depth of the block where it began
+	// least is the least depth of a block that leads into the block after it,
+	// of those in code that runs (noWay while there is none), and dead tells
+	// that it began in code that does not run.
+	least uint64
+	dead  bool
+	// Of an if: a way into the block after comes from its first arm, and from
+	// its else or the else it does not have.
+	fromThen, fromElse bool
 }
+
+// noWay is the least depth of no way at all.
+const noWay = ^uint64(0)
 
 // block counts a block that wazero's compiler makes, at depth in the tree of
 // dominators.
@@ -1045,11 +1056,18 @@ func (f *function) work(results uint64) error {
 	return nil
 }
 
-// branch counts a way to label l: into the meet of the block it names.
-func (f *function) branch(l uint32) {
+// branch counts a way to label l from a block at depth from: into the meet
+// of the block it names. A branch to a loop leads into its first block, not
+// the block after it.
+func (f *function) branch(l uint32, from uint64) {
 	f.walks += f.depth
 	if i := len(f.meets) - 1 - int(l); i >= 0 {
 		f.meets[i].ways++
+		if !f.dead && f.open[i] != opLoop {
+			f.meets[i].least = min(f.meets[i].least, from)
+			f.meets[i].fromThen = f.meets[i].fromThen || f.open[i] == opIf
+			f.meets[i].fromElse = f.meets[i].fromElse || f.open[i] == opElse
+		}
 	} else {
 		f.ways++ // the block of the body
 	}
@@ -1152,7 +1170,7 @@ func (f *function) instruction() (done bool, err error) {
 		}
 		f.open = append(f.open, op)
 		f.enter(arity)
-		m := meet{values: arity, ways: 1, start: f.depth} // a block and a loop: the way from before
+		m := meet{values: arity, ways: 1, start: f.depth, least: noWay, dead: f.dead} // a block and a loop: the way from before
 		switch op {
 		case opIf:
 			m.ways = 2           // the end of its first arm, and the end of the else or no else
@@ -1175,7 +1193,11 @@ func (f *function) instruction() (done bool, err error) {
 			return false, malformed("else without if")
 		}
 		f.open[len(f.open)-1] = opElse
-		f.depth = f.meets[len(f.meets)-1].start + 1
+		m := &f.meets[len(f.meets)-1]
+		if !f.dead { // the end of the first arm leads into the block after
+			m.least, m.fromThen = min(m.least, f.depth), true
+		}
+		f.depth, f.dead = m.start+1, m.dead
 		closes = true
 	case opEnd: // the last one ends the block of the body
 		weight, closes = 0, true
@@ -1192,16 +1214,12 @@ func (f *function) instruction() (done bool, err error) {
 				f.loops--
 			}
 			f.fan += f.meets[top].ways * f.meets[top].ways
-			f.depth = f.meets[top].start + 1 // the block after it
-			if f.open[top] == opLoop {
-				f.depth++ // below the first block of the loop
-			}
-			f.block(f.depth)
+			f.after(top)
 			f.open, f.meets = f.open[:top], f.meets[:top]
 			f.opened = f.opened[:len(f.opened)-1]
 		}
 	case opBr, opBrIf:
-		err = f.label()
+		err = f.label(f.depth)
 		closes = op == opBrIf
 		if op == opBrIf { // the code after it is in a block of its own
 			f.depth++
@@ -1214,10 +1232,10 @@ func (f *function) instruction() (done bool, err error) {
 			return false, malformed("br_table with %d labels", n)
 		}
 		for i := uint32(0); i <= n && in.err == nil; i++ {
-			if err := f.label(); err != nil {
+			if err := f.label(f.depth + 1); err != nil { // from a block of its own for each label
 				return false, err
 			}
-			f.block(f.depth + 1) // a block of its own for each label
+			f.block(f.depth + 1)
 		}
 	case opReturn: // a branch to the end of the block of the body
 		f.ways++
@@ -1343,6 +1361,10 @@ func (f *function) instruction() (done bool, err error) {
 		f.write(f.reloaded(), f.reloadWeight())
 		f.values++ // the counter, loaded after the call
 	}
+	switch op {
+	case opUnreachable, opBr, opBrTable, opReturn: // the code after it does not run
+		f.dead = true
+	}
 	if op == opReturn {
 		f.region = appendU32(append(f.region, opBr), uint32(len(f.open)))
 	} else {
@@ -1466,15 +1488,61 @@ func instructionValues(op byte) uint64 {
 	return 1
 }
 
-// label reads the depth of a branch. A branch to the function's own label
-// lands at the end of the block of the body, which takes its place.
-func (f *function) label() error {
+// after sets the depth at the end of the block, loop or if open[top] to that
+// of the block after it, and counts that block. Its immediate dominator is
+// an ancestor of every block that leads into it (ssa/pass_cfg.go:16-154), so
+// its depth is at most the least depth of those and one. Into the block after
+// a loop leads the end of its body alone; into the block after a block or an
+// if, its end, its branches, and an if without else (frontend/lower.go:
+// 1438-1477). Only ways from code that runs count: wazero takes the blocks of
+// code that does not run away before it finds dominators, and then nothing
+// may lead into the block after, and the code after it does not run either.
+// When ways come from both arms of an if, the immediate dominator is the
+// block where the if began: the blocks of its arms are its children, and
+// each arm lies below the block of its arm.
+func (f *function) after(top int) {
+	m := &f.meets[top]
+	switch f.open[top] {
+	case opLoop:
+		f.depth++ // below the end of its body, if that runs
+		f.block(f.depth)
+		return
+	case opIf: // no else: its block leads into the block after
+		if !f.dead {
+			m.least, m.fromThen = min(m.least, f.depth), true
+		}
+		if !m.dead {
+			m.least, m.fromElse = min(m.least, m.start+1), true
+		}
+	case opElse:
+		if !f.dead {
+			m.least, m.fromElse = min(m.least, f.depth), true
+		}
+	default:
+		if !f.dead {
+			m.least = min(m.least, f.depth)
+		}
+	}
+	f.dead = m.least == noWay
+	switch {
+	case m.fromThen && m.fromElse, f.dead: // dead: its code is counted, but wazero walks none of it
+		f.depth = m.start + 1
+	default:
+		f.depth = m.least + 1
+	}
+	f.block(f.depth)
+}
+
+// label reads the depth of a branch from a block at depth from. A branch to
+// the function's own label lands at the end of the block of the body, which
+// takes its place.
+func (f *function) label(from uint64) error {
 	l := f.in.u32()
 	depth := uint32(len(f.open))
 	if f.in.err == nil && l > depth {
 		return malformed("a branch to depth %d in %d blocks", l, depth)
 	}
-	f.branch(l)
+	f.branch(l, from)
 	return nil
 }
 

@@ -366,6 +366,18 @@ var (
 	aRead  = []byte{0x20, 0, 0x1a}
 )
 
+// quietRuns is f of recursive with runs runs, one after another, each a block
+// (or a loop) that no branch names, holding k empty blocks one after another:
+// one way leads into the block after each of them.
+func quietRuns(runs, k int, loop bool) []byte {
+	open := byte(0x02)
+	if loop {
+		open = 0x03
+	}
+	unit := cat([]byte{open, 0x40}, bytes.Repeat([]byte{0x02, 0x40, 0x0b}, k), []byte{0x0b})
+	return runOf(unit, runs)
+}
+
 // globalsNest is recursive, with globals mutable globals in the module and in
 // f loops loops in each other, the innermost of which reads every global.
 func globalsNest(globals, loops int) []byte {
@@ -432,6 +444,10 @@ func TestALongCompileIsRefused(t *testing.T) {
 		{"20000 blocks one after another", runOf(aBlock, 20000)},
 		{"4000 br_ifs, then 20000 reads of a local", recursive(0, cat(bytes.Repeat(aBrIf, 4000), bytes.Repeat(aRead, 20000)))},
 		{"20 loops that read 1500 globals", globalsNest(1500, 20)},
+		{"300 blocks no branch names, each of 200 blocks", quietRuns(300, 200, false)},
+		{"750 blocks no branch names, each of 50 blocks", quietRuns(750, 50, false)},
+		{"400 blocks no branch names, each of 50 blocks", quietRuns(400, 50, false)},
+		{"750 loops no branch names, each of 50 blocks", quietRuns(750, 50, true)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := run(noCompiles(t), tc.code)
@@ -457,9 +473,9 @@ func TestTheCompileWorkIsTheSameOnEveryComputer(t *testing.T) {
 	}{
 		{"1000 ifs one after another", runOf(anIf, 1000), 100_522_087},
 		{"1000 blocks one after another", runOf(aBlock, 1000), 110_483_087},
-		{"100 loops of 100 locals", recursive(100, loopNest(100, 100).body), 247_556_627},
-		{"20 loops that read 300 globals", globalsNest(300, 20), 84_712_807},
-		{"128 values into 100 loops", recursive(0, stackValues(100).body), 388_107_966},
+		{"100 loops of 100 locals", recursive(100, loopNest(100, 100).body), 252_977_987},
+		{"20 loops that read 300 globals", globalsNest(300, 20), 84_917_367},
+		{"128 values into 100 loops", recursive(0, stackValues(100).body), 388_520_126},
 	} {
 		if m, err := meter(tc.code); err != nil || m.work != tc.work {
 			t.Errorf("%s: %d units, %v; want %d", tc.name, m.work, err, tc.work)

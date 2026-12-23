@@ -34,35 +34,41 @@ func cpuTime(t *testing.T) time.Duration {
 
 // statement is a random piece of f that leaves the stack as it was: an if,
 // a br_if, a read, or a block, a loop or an if with an else around more
-// pieces. depth bounds the nesting, and *left the pieces.
-func statement(rng *rand.Rand, depth int, left *int) []byte {
+// pieces. A block or a loop is named by a branch of its own, or by none:
+// then one way leads into the block after it. noBranch leaves out a br_if
+// to the construct around the piece. depth bounds the nesting, and *left the
+// pieces; a run is 1 to 64 pieces long.
+func statement(rng *rand.Rand, depth int, left *int, noBranch bool) []byte {
 	*left--
 	k := rng.IntN(7)
 	if depth == 0 || *left <= 0 {
 		k %= 3
 	}
-	switch k {
-	case 0:
+	switch {
+	case k == 0 || k == 1 && noBranch:
 		return anIf
-	case 1:
+	case k == 1:
 		return aBrIf
-	case 2:
+	case k == 2:
 		return aRead
 	}
-	body := func() []byte {
+	quiet := rng.IntN(2) == 0
+	body := func(noBranch bool) []byte {
 		var b []byte
-		for n := 1 + rng.IntN(8); n > 0 && *left > 0; n-- {
-			b = append(b, statement(rng, depth-1, left)...)
+		for n := (1 + rng.IntN(8)) << rng.IntN(4); n > 0 && *left > 0; n-- {
+			b = append(b, statement(rng, depth-1, left, noBranch)...)
 		}
 		return b
 	}
-	switch k {
-	case 3:
-		return cat([]byte{0x02, 0x40}, body(), []byte{0x0b})
-	case 4:
-		return cat([]byte{0x03, 0x40}, body(), localGet(0), []byte{0x42, 0x7f, 0x51, 0x0d, 0, 0x0b})
+	switch {
+	case k == 3:
+		return cat([]byte{0x02, 0x40}, body(quiet), []byte{0x0b})
+	case k == 4 && quiet:
+		return cat([]byte{0x03, 0x40}, body(true), []byte{0x0b})
+	case k == 4:
+		return cat([]byte{0x03, 0x40}, body(false), localGet(0), []byte{0x42, 0x7f, 0x51, 0x0d, 0, 0x0b})
 	}
-	return cat(cond, []byte{0x04, 0x40}, body(), []byte{0x05}, body(), []byte{0x0b})
+	return cat(cond, []byte{0x04, 0x40}, body(false), []byte{0x05}, body(false), []byte{0x0b})
 }
 
 // randomModule is a module of one or more functions of random pieces.
@@ -72,7 +78,7 @@ func randomModule(rng *rand.Rand) (string, []byte) {
 	functions := 1 + rng.IntN(4)*rng.IntN(8)
 	var body []byte
 	for left := pieces / functions; left > 0; {
-		body = append(body, statement(rng, depth, &left)...)
+		body = append(body, statement(rng, depth, &left, false)...)
 	}
 	return fmt.Sprintf("random: %d functions of %d pieces, nested %d deep", functions, pieces/functions, depth),
 		copies(functions, shape{0, body})
@@ -123,6 +129,9 @@ func hostile(t *testing.T) []struct {
 		{"ifs in 100 loops in each other", nestRun},
 		{"ifs in a loop that reads 100 locals", liveLoop},
 		{"functions of 1000 ifs", func(n int) []byte { return copies(n, shape{0, bytes.Repeat(anIf, 1000)}) }},
+		{"blocks no branch names, each of 50 blocks", func(n int) []byte { return quietRuns(n, 50, false) }},
+		{"blocks no branch names, each of 200 blocks", func(n int) []byte { return quietRuns(n, 200, false) }},
+		{"loops no branch names, each of 50 blocks", func(n int) []byte { return quietRuns(n, 50, true) }},
 	}
 	var out []struct {
 		name string
@@ -165,7 +174,15 @@ func TestWhatTheLimitLetsInCompilesInTime(t *testing.T) {
 	if strict {
 		randoms, slack = 120, 1
 	}
-	cases := hostile(t)
+	cases := append(hostile(t), []struct {
+		name string
+		code []byte
+	}{ // runs a reader found slow under an earlier count: refused now, or within T
+		{"300 blocks no branch names, each of 200 blocks", quietRuns(300, 200, false)},
+		{"750 blocks no branch names, each of 50 blocks", quietRuns(750, 50, false)},
+		{"400 blocks no branch names, each of 50 blocks", quietRuns(400, 50, false)},
+		{"200 blocks no branch names, each of 50 blocks", quietRuns(200, 50, false)},
+	}...)
 	rng := rand.New(rand.NewPCG(7, 11))
 	for range randoms {
 		name, code := randomModule(rng)
