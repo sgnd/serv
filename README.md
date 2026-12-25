@@ -4,13 +4,21 @@ Run apps and what they need (database, cache, queue, object storage) with a bloc
 
 serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
-**State: v0.22.0, early.** Checked on a local EVM chain only. Do not put anything of value on it.
+**Checked on a local EVM chain only.** Do not put anything of value on it yet.
 
 What runs on serv today, and what does not yet: [docs/compatibility.md](docs/compatibility.md).
 
 ## Try it
 
-Needs Go 1.27.5 or newer.
+Needs Go 1.27.5 or newer. serv has no release yet; build it from the newest code on main:
+
+```sh
+git clone https://github.com/sgnd/serv
+cd serv
+go install ./cmd/serv
+```
+
+CI builds and tests it on Linux (amd64 and arm64). The examples below run from this checkout.
 
 ### One file, one command
 
@@ -133,7 +141,7 @@ apps:
     owner: "0x..."   # the account the app belongs to
 ```
 
-Each node that writes to a private app runs serv v0.21.0 or later: an older one writes in the open. A private app costs more gas per write: see "Private apps" in [`docs/design.md`](docs/design.md).
+Each node that writes to a private app runs a build of serv that knows private apps: an older one writes in the open. A private app costs more gas per write: see "Private apps" in [`docs/design.md`](docs/design.md).
 
 ### The services by hand
 
@@ -204,7 +212,8 @@ of your version under the same license.
 Want to build serv into a closed-source product, or does your company
 not allow AGPL software? A [commercial license](COMMERCIAL_LICENSE.md) is
 available. Contributors sign a short
-[Contributor License Agreement](CLA.md) once.
+[Contributor License Agreement](CLA.md) in each pull request; see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 © Sugeng Agung Suganda
 
@@ -366,7 +375,7 @@ SERV_KEY=<key> serv court defend -rpc <url> -court <address> -id <claim> program
 
 The court has no owner, and its rules cannot change after it is deployed.
 
-Early: the court judges bare machine code only (RV64IM). A Linux program
+Today the court judges bare machine code only (RV64IM). A Linux program
 runs in the machine, but the contract that takes one step does not know
 Linux mode yet, so its result cannot be disputed on the chain. All of this
 is checked on a local chain only.
