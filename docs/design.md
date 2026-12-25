@@ -4,7 +4,7 @@
 
 No conventional server. Everything people run on servers today (containers and clusters of them, a compose file, dynamic sites, static sites, databases, caches, queues, object storage) runs with a blockchain as its home. EVM chains first.
 
-"No server" means: nobody rents, patches or guards a machine that holds the app. It cannot mean "no computer": an EVM chain only runs EVM bytecode, and it is far too small and costly for a database or a web app (24 KB of code per contract, gas for every step and every stored byte, no network access). Something else must do the computing. In serv that something is a **node**: any computer that runs the `serv` program. A node is disposable, because it keeps nothing the chain cannot give back.
+"No server" means: nobody rents, patches or guards a machine that holds the app. It cannot mean "no computer": an EVM chain only runs EVM bytecode, and it is far too small and costly for a database or a web app (24 KB of code per contract, gas for every step and every stored byte, no network access). Something else must do the computing. In Serv that something is a **node**: any computer that runs the `serv` program. A node is disposable, because it keeps nothing the chain cannot give back.
 
 ## The idea: the chain is the log
 
@@ -35,7 +35,7 @@ What this gives:
 
 ## What works today
 
-The one list of what runs on serv, and what does not yet, is
+The one list of what runs on Serv, and what does not yet, is
 [compatibility.md](compatibility.md). Everything in it is checked on a
 local EVM chain only: no public test network, no more than two nodes, no
 load.
@@ -43,14 +43,14 @@ load.
 ## One layer on top of an EVM chain
 
 The goal is an app with no machine that someone owns and an attacker can
-take. Every app, small or large, runs on serv; serv is a second layer on an
+take. Every app, small or large, runs on Serv; Serv is a second layer on an
 EVM chain. Nothing of an app runs inside the EVM itself: its nodes only run
 small contracts within tight limits, which is too little for a database, a
 container or a long computation, and one way to deploy is simpler than two.
 
 | Who | Does what |
 |---|---|
-| serv nodes | Anyone may be one, with a stake. They run the app in a deterministic machine, serve its pages, and post the hash of its state to the chain |
+| Serv nodes | Anyone may be one, with a stake. They run the app in a deterministic machine, serve its pages, and post the hash of its state to the chain |
 | The EVM chain | Keeps the log, holds the rent and the stakes, and judges: a node that posts a wrong hash is proven wrong on the chain, one machine step at a time, and loses its stake |
 
 A node is not a server beside the chain. It holds no authority: the chain
@@ -64,9 +64,9 @@ give the same result on every node. A probe on 2026-12-17 showed it can:
 ordinary Ubuntu RISC-V programs, run twice in a deterministic RISC-V
 machine, ended in the same hash of the whole machine, with the clock and
 the random source fixed by the machine. That probe used an existing
-emulator; it is not part of serv.
+emulator; it is not part of Serv.
 
-serv's own machine has started in `internal/rv`: a RISC-V computer (RV64IM)
+Serv's own machine has started in `internal/rv`: a RISC-V computer (RV64IM)
 written from scratch. It has no clock, no random source and no devices. Its
 input is placed in memory before it starts and its output is the memory it
 names when it exits. Its whole state (registers and a Merkle tree over 4 GiB
@@ -138,7 +138,7 @@ mode covers the float registers, every thread, every process with what it has op
 `internal/cgi` makes such a program an app of a node: one run for every
 request, in the form of CGI (RFC 3875), with the app's stored values as the
 program's files. An ordinary `net/http` handler in Go is an app without a
-line about serv in it. The run of a write is part of applying the log, so
+line about Serv in it. The run of a write is part of applying the log, so
 every node that replays the log runs it again and reaches the same data.
 
 A program that listens on a TCP port is a server (`internal/rv/net.go`,
@@ -153,7 +153,7 @@ differ in their state root. A server holds 128 MiB at most, and every page
 it holds is charged to the request as steps. A request works on a copy of the
 machine: memory is shared until one of the two writes to it, and the hash of
 a page that did not change is not made again. The answer is read by
-rules of serv's own, not by a library: whether an answer is accepted
+rules of Serv's own, not by a library: whether an answer is accepted
 decides whether a request counts, so every node must decide the same. For a question, and for a request
 that fails or takes too long, the copy is thrown away. The wall clock of
 the program is the time of the request; between requests no time passes.
@@ -161,7 +161,7 @@ There is no network behind the sockets: nothing is random, and nothing
 depends on when a node runs the request.
 
 The services of an app stand behind ports of the program's own computer:
-Redis at 6379, Postgres at 5432, serv's HTTP API at 7378. `internal/wire`
+Redis at 6379, Postgres at 5432, Serv's HTTP API at 7378. `internal/wire`
 speaks the first two, for a program inside and for a client of a node
 alike. Nothing listens there but the machine itself: it answers while the
 program sends, from the data as the request sees it, so every node gives
@@ -231,7 +231,7 @@ payment.
 Since v0.22.0 an app of WebAssembly counts its own work. Every node
 rewrites the code when it compiles it (`internal/wasm/meter.go`). The log
 keeps the bytes the owner sent, and the rewrite follows from those bytes and
-the version of serv alone, so the count is the same on every processor and
+the version of Serv alone, so the count is the same on every processor and
 with any version of wazero.
 
 | What | How |
@@ -242,7 +242,7 @@ with any version of wazero.
 | Host calls and SQL | 50 steps a call and a step for every 16 bytes it moves; a look at a stored value 300 more; a write 1200 more and a step for every 4 bytes; a statement of SQL what it costs a Linux program. The numbers are in `internal/state/price.go` |
 | Depth | Each function has a frame weight, an upper bound of the stack a call of it takes in wazero's compiler: 8 bytes for each value it may spill, and 16 more for each of its first 64 values. A value takes a slot only when it is loaded again after it lost its register, so the values counted are the result of each instruction, what a call loads again, and where paths meet each variable written inside a block, once a block, with the parameters and results of its type. The calls that run may weigh 32 MiB, below the 50,000,000 bytes to which wazero grows a stack; one more fails with "the app calls deeper than it may". A Go app decodes JSON nested more than 300 levels deep and recurses more than 20,000 deep |
 | NaN | Where the bits of a float can be seen (a store, a reinterpret, the sign of copysign), a NaN is 0x7ff8000000000000, or 0x7fc00000 as f32 |
-| WASI | serv's own: no arguments, environment or files. The wall clock is the time of the request; the clock of the call counts a nanosecond a step and moves to the alarm of a sleep; random bytes come from the request. Output is dropped. Anything else answers "not open" or "not there". Each function costs a call, random bytes a step for every 16 more |
+| WASI | Serv's own: no arguments, environment or files. The wall clock is the time of the request; the clock of the call counts a nanosecond a step and moves to the alarm of a sleep; random bytes come from the request. Output is dropped. Anything else answers "not open" or "not there". Each function costs a call, random bytes a step for every 16 more |
 | The compile | Some parts of wazero's compile grow faster than the code: it joins values where paths meet, walks up its tree of dominators from each block, way in and lookup of a variable, looks through the ways into a block, and follows values live through loops. Every pass of the compile of a function was read (wazero v1.12.0). The rewrite counts these parts from the code, as upper bounds, each weighted by its CPU time, and refuses code of more than 2^30 units and 256 for each of its bytes, before it compiles, on every node alike. Go apps make about 160 units a byte. What the limit lets in compiles in at most 3 seconds and 1 more for each MB of code, of CPU time on an M2: a test compiles the largest module of each kind the limit lets in, and random ones |
 | Refused, with the reason | SIMD, threads, tail calls, exceptions, a start function, more than one memory, imports other than functions, code above 32 MiB, code that would take too long to compile |
 | The check before a deploy | `serv up`, `serv deploy` and a node's deploy do what a node does before the first call: the rewrite, the compile and an instance whose code does not run (`wasm.Check`). What fails there is refused before anything is written: the reason is the one a call would give |
@@ -294,13 +294,13 @@ and read what that node then writes. Use a node of the chain that is yours
 or that you trust. A node that runs already sees the lie: every new data key
 must hold the one before it.
 
-The reading key is made by serv, apart from the key of the account: that one
+The reading key is made by Serv, apart from the key of the account: that one
 is secp256k1, which a quantum computer gets from a signature. Neither key is
-in the environment of a program serv starts (a build command, docker), or in
+in the environment of a program Serv starts (a build command, docker), or in
 an app it deploys. The file of the reading key is not hidden from programs
 of the same user of the computer: they can read it, as any file of that user.
 
-Every writer of a private app runs serv v0.21.0 or later. An older node knows
+Every writer of a private app runs Serv v0.21.0 or later. An older node knows
 nothing of sealing: it writes what its visitors send in the open, to the
 chain for good, and the other nodes leave those entries out. Before an
 account runs an older version, its owner takes it off as a writer in the
@@ -324,13 +324,13 @@ names another owner than before starts the app anew.
 
 ## From here to the goal
 
-| Wanted | How it maps to serv | State |
+| Wanted | How it maps to Serv | State |
 |---|---|---|
 | Static site | The files go into the log as blobs; a node serves them over HTTP | done |
 | Dynamic site | An app answers HTTP requests | done, with a short list of request headers and the app's own answer headers |
 | Deploy like a compose file | One file names the app, its code and its site; `serv up` writes it to the chain | done: `serv.yaml` with several apps, and a `docker-compose.yml` whose services become one app |
 | Database (SQL) | SQLite inside the state machine | done, also for Postgres drivers |
-| Any container, any Linux software | serv's own RISC-V machine answers Linux system calls itself, so an unchanged program runs the same on every node. Slower than a normal server | works, in part: programs, servers and container images, with several processes; what exactly is in `docs/compatibility.md`. Not yet: a network, disputes on the chain |
+| Any container, any Linux software | Serv's own RISC-V machine answers Linux system calls itself, so an unchanged program runs the same on every node. Slower than a normal server | works, in part: programs, servers and container images, with several processes; what exactly is in `docs/compatibility.md`. Not yet: a network, disputes on the chain |
 | A cluster nobody owns | Node operators register and are paid on the chain; a client finds nodes through the chain and checks their answers against state roots | planned, large |
 
 ## Limits, said plainly

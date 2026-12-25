@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for helping. serv takes pull requests on GitHub.
+Thank you for helping. Serv takes pull requests on GitHub.
 
 ## Before you start
 

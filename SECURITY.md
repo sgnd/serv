@@ -1,6 +1,6 @@
 # Security
 
-serv runs other people's code on every node and keeps the state of apps on a chain. A security bug can let one app or one account stop a node, read what it should not, or change the state of an app it does not own.
+Serv runs other people's code on every node and keeps the state of apps on a chain. A security bug can let one app or one account stop a node, read what it should not, or change the state of an app it does not own.
 
 ## Report a problem
 
@@ -18,4 +18,4 @@ Say what you found, how to reproduce it, and what an attacker could do. You get 
 - Reading a private app's data from the log or from a node that should not show it.
 - A claim the court accepts that the machine did not compute.
 
-serv is checked on a local chain only. Do not put anything of value on it yet.
+Serv is checked on a local chain only. Do not put anything of value on it yet.
