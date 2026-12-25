@@ -1,16 +1,16 @@
-# serv
+# Serv
 
 Run apps and what they need (database, cache, queue, object storage) with a blockchain as their home instead of a server you keep alive. EVM chains first.
 
-serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
+Serv keeps one ordered log of writes per app on the chain, the app's code included. A node, any computer running `serv`, replays the log into the state of the app and its services. A node keeps nothing the chain cannot give back, so any node replaces any other. [The design, the goal and the limits](docs/design.md).
 
 **Checked on a local EVM chain only.** Do not put anything of value on it yet.
 
-What runs on serv today, and what does not yet: [docs/compatibility.md](docs/compatibility.md).
+What runs on Serv today, and what does not yet: [docs/compatibility.md](docs/compatibility.md).
 
 ## Try it
 
-Needs Go 1.27.5 or newer. serv has no release yet; build it from the newest code on main:
+Needs Go 1.27.5 or newer. Serv has no release yet; build it from the newest code on main:
 
 ```sh
 git clone https://github.com/sgnd/serv
@@ -52,7 +52,7 @@ apps:
 | `site` | Folder of the static site |
 | `chain` | `rpc` and `contract` of an EVM chain. Absent: a chain held in memory, lost on exit |
 
-`serv up` checks the code of every app before it writes anything, as every node does before the first call: it rewrites a module so that it counts its steps, compiles it and makes an instance of it, without running any of its code. A module that fails there (one with SIMD, say, one whose types are wrong, one that imports what no node has, or one above a limit, such as code that would take too long to compile) is refused with the reason, and nothing goes to the chain. A Linux program or a package is loaded as serv's machine loads it when the app starts, and none of it runs: a program for another processor, or one whose loader is not among its files, is refused with the reason too. `serv deploy` checks the same way.
+`serv up` checks the code of every app before it writes anything, as every node does before the first call: it rewrites a module so that it counts its steps, compiles it and makes an instance of it, without running any of its code. A module that fails there (one with SIMD, say, one whose types are wrong, one that imports what no node has, or one above a limit, such as code that would take too long to compile) is refused with the reason, and nothing goes to the chain. A Linux program or a package is loaded as Serv's machine loads it when the app starts, and none of it runs: a program for another processor, or one whose loader is not among its files, is refused with the reason too. `serv deploy` checks the same way.
 
 Run `serv up` again after a change: only files and code that changed are written.
 
@@ -60,7 +60,7 @@ Two deploys of one app at the same time do not mix their code: the deploy that b
 
 ### A compose file
 
-`serv up` also takes an ordinary `docker-compose.yml`, unchanged. All its services become one app: each is a container with its own files and ports, they reach each other by name. `postgres` is the official image, run as it is; `redis` is the one serv has itself.
+`serv up` also takes an ordinary `docker-compose.yml`, unchanged. All its services become one app: each is a container with its own files and ports, they reach each other by name. `postgres` is the official image, run as it is; `redis` is the one Serv has itself.
 
 ```sh
 cd examples/compose
@@ -129,7 +129,7 @@ apps:
     readers: [node-of-a-friend.pub]   # files with what serv key printed, or the text itself
 ```
 
-Take a reader out, run `serv up` again, and serv prints who is taken off: it reads nothing that is written once your other nodes know, a few seconds later. What it read before, it has read. And a node that runs an app sees what the app sees: name only those you trust with the data.
+Take a reader out, run `serv up` again, and Serv prints who is taken off: it reads nothing that is written once your other nodes know, a few seconds later. What it read before, it has read. And a node that runs an app sees what the app sees: name only those you trust with the data.
 
 An app that everybody may read and check says `public: true` (`serv node -public`). An app is private from its first entry on or never.
 
@@ -141,7 +141,7 @@ apps:
     owner: "0x..."   # the account the app belongs to
 ```
 
-Each node that writes to a private app runs a build of serv that knows private apps: an older one writes in the open. A private app costs more gas per write: see "Private apps" in [`docs/design.md`](docs/design.md).
+Each node that writes to a private app runs a build of Serv that knows private apps: an older one writes in the open. A private app costs more gas per write: see "Private apps" in [`docs/design.md`](docs/design.md).
 
 ### The services by hand
 
@@ -199,17 +199,17 @@ SERV_TEST_RPC=http://127.0.0.1:8545 go test ./internal/evm
 
 After a change to `contracts/ServLog.sol`, run `forge build` and copy the new bytecode into `internal/evm/servlog.hex`; `TestBytecodeMatchesTheBuild` fails until you do. The same holds for `contracts/ServRent.sol` and `internal/evm/servrent.hex`.
 
-CI runs the tests for every change on two kinds of processors, and on one of them the contracts, the tests on a chain, the race detector for the packages where it matters most, and the fuzz tests. The full run with the race detector belongs to a release. [AGENTS.md](AGENTS.md) has the rules of the code; [skills/serv/SKILL.md](skills/serv/SKILL.md) teaches an AI agent to use serv (copy the folder to where your agent keeps its skills).
+CI runs the tests for every change on two kinds of processors, and on one of them the contracts, the tests on a chain, the race detector for the packages where it matters most, and the fuzz tests. The full run with the race detector belongs to a release. [AGENTS.md](AGENTS.md) has the rules of the code; [skills/serv/SKILL.md](skills/serv/SKILL.md) teaches an AI agent to use Serv (copy the folder to where your agent keeps its skills).
 
 ## License
 
-serv is free and open source under the
+Serv is free and open source under the
 [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You can use it
-for any purpose, at home or at work. If you change serv and give it to
+for any purpose, at home or at work. If you change Serv and give it to
 others, or let them use it over a network, you must share the source code
 of your version under the same license.
 
-Want to build serv into a closed-source product, or does your company
+Want to build Serv into a closed-source product, or does your company
 not allow AGPL software? A [commercial license](COMMERCIAL_LICENSE.md) is
 available. Contributors sign a short
 [Contributor License Agreement](CLA.md) in each pull request; see
@@ -238,7 +238,7 @@ or over HTTP from a Linux program (below).
 
 ## The machine and the court
 
-serv has its own computer: a RISC-V machine written from scratch in
+Serv has its own computer: a RISC-V machine written from scratch in
 `internal/rv`. It has no clock, no random source and no devices, so the
 same program with the same input takes the same steps on every computer,
 and the whole machine has one hash.
@@ -280,7 +280,7 @@ block time and the sender of a request are in `SERV_TIME` and `SERV_SENDER`.
 A request may take 500 million steps (about ten to twenty
 seconds; what system calls do counts too). A program that fails or runs longer changes nothing.
 
-A program that listens on a port instead is a server: serv starts it once, when it is deployed
+A program that listens on a port instead is a server: Serv starts it once, when it is deployed
 (the files and SQL it writes then are kept once it listens), and it stays running, with what it keeps in memory
 (`examples/counter-server`, plain `http.ListenAndServe`). Every request is
 one connection to it.
