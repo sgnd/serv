@@ -1,6 +1,6 @@
 # AGENTS.md
 
-For AI agents and people who change this repository. How Serv works: [docs/design.md](docs/design.md). What runs on it: [docs/compatibility.md](docs/compatibility.md), the one list; do not repeat it elsewhere. How to use serv: [skills/serv/SKILL.md](skills/serv/SKILL.md).
+For AI agents and people who change this repository. How Serv works: [docs/design.md](docs/design.md). What runs on it: [docs/compatibility.md](docs/compatibility.md), the one list; do not repeat it elsewhere. How to use Serv: [skills/serv/SKILL.md](skills/serv/SKILL.md).
 
 ## Rules of the code
 
