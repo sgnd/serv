@@ -64,7 +64,7 @@ give the same result on every node. A probe on 2026-12-17 showed it can:
 ordinary Ubuntu RISC-V programs, run twice in a deterministic RISC-V
 machine, ended in the same hash of the whole machine, with the clock and
 the random source fixed by the machine. That probe used an existing
-emulator; it is not part of serv.
+emulator; it is not part of Serv.
 
 Serv's own machine has started in `internal/rv`: a RISC-V computer (RV64IM)
 written from scratch. It has no clock, no random source and no devices. Its

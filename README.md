@@ -262,7 +262,7 @@ point compared.
 
 ### An ordinary web program as an app
 
-An app can be an ordinary Linux program that knows nothing about serv. The
+An app can be an ordinary Linux program that knows nothing about Serv. The
 node starts it once for every request, the way a web server starts a CGI
 program: the request is in the environment and on standard input, the
 answer goes to standard output. The files the program reads and writes are
