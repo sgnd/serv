@@ -81,4 +81,4 @@ a comment from every other commit author, and adds a
 `CLA-Signed-By: <login> (#<number>, <date>)` line to the merge commit for
 each signer, so the record stays in git.
 
-Signing for a company? Email **sugandaletters@gmail.com** first.
+Signing for a company? Email **hi@efolusi.com** first.
