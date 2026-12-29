@@ -157,65 +157,17 @@ curl -X POST http://127.0.0.1:7377/_serv/queue/jobs/pop
 
 curl -X POST -d 'file content' http://127.0.0.1:7377/_serv/blob    # prints the address
 curl http://127.0.0.1:7377/_serv/status                            # entries applied, log head, state root
+
+curl -X PUT -d 'meow' http://127.0.0.1:7377/_serv/s3/photos/cat.txt   # object cat.txt in bucket photos
 ```
+
+The S3 API is at `/_serv/s3` of the same address, in path style: `/_serv/s3/<bucket>/<key>`. Signatures are not checked. What of it works, and what the `aws` command was tried with, is in [`docs/compatibility.md`](docs/compatibility.md).
 
 ### Writing an app
 
 An app is a WebAssembly module. In Go it uses [the SDK](sdk/go/serv/serv.go): a `GET` is a question the node answers from its state; every other method is written to the chain first, then run by every node. See [the guestbook](examples/guestbook/main.go).
 
-A request may take 500 million steps, the same limit as for a Linux program. A step of WebAssembly is 64 plain instructions, about 10 ns, so a request has about five seconds; a host call, SQL and random bytes cost steps too. An app that runs longer, or calls deeper than it may, fails on every node at the same point and changes nothing. The time an app reads is that of its request, its random bytes come from the request, and a NaN it stores is always the same one, so every node gets the same result. How it is counted: "WebAssembly apps" in [`docs/design.md`](docs/design.md).
-
-## Layout
-
-| Path | What |
-|---|---|
-| `cmd/serv` | The command line |
-| `internal/chain` | The seam to a chain, and the in-memory chain |
-| `internal/evm` | The EVM chain: JSON-RPC, transactions, the contract's bytecode |
-| `internal/state` | The deterministic state machine behind every service |
-| `internal/wasm` | The runtime for apps |
-| `internal/node` | A node: follows the log, serves reads, sends writes |
-| `internal/wire` | The protocols of Redis and Postgres |
-| `internal/image`, `internal/compose` | Container images and compose files, made into one package |
-| `sdk/go/serv` | What an app written in Go imports |
-| `examples/guestbook` | A small app: static page, dynamic site, `serv.yaml` |
-| `examples/compose` | Three containers in a `docker-compose.yml` |
-| `contracts/` | The contracts (the log, the court, the rent) and their tests |
-| `docs/design.md` | The design |
-
-## Checks
-
-```sh
-go vet ./... && go test -race ./...
-```
-
-The contract, and the Go tests against a real chain, need Foundry (`forge`, `anvil`):
-
-```sh
-forge test
-anvil &
-SERV_TEST_RPC=http://127.0.0.1:8545 go test ./internal/evm
-```
-
-After a change to `contracts/ServLog.sol`, run `forge build` and copy the new bytecode into `internal/evm/servlog.hex`; `TestBytecodeMatchesTheBuild` fails until you do. The same holds for `contracts/ServRent.sol` and `internal/evm/servrent.hex`.
-
-CI runs the tests for every change on two kinds of processors, and on one of them the contracts, the tests on a chain, the race detector for the packages where it matters most, and the fuzz tests. The full run with the race detector belongs to a release. [AGENTS.md](AGENTS.md) has the rules of the code; [skills/serv/SKILL.md](skills/serv/SKILL.md) teaches an AI agent to use Serv (copy the folder to where your agent keeps its skills).
-
-## License
-
-Serv is free and open source under the
-[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You can use it
-for any purpose, at home or at work. If you change Serv and give it to
-others, or let them use it over a network, you must share the source code
-of your version under the same license.
-
-Want to build Serv into a closed-source product, or does your company
-not allow AGPL software? A [commercial license](COMMERCIAL_LICENSE.md) is
-available. Contributors sign a short
-[Contributor License Agreement](CLA.md) in each pull request; see
-[CONTRIBUTING.md](CONTRIBUTING.md).
-
-© Sugeng Agung Suganda
+A request may take 500 million steps, the same count as for a Linux program, though a step is not the same work in both. A step of WebAssembly is 64 plain instructions, about 10 ns, so a request has about five seconds; a host call, SQL and random bytes cost steps too. An app that runs longer, or calls deeper than it may, fails on every node at the same point and changes nothing. The time an app reads is that of its request, its random bytes come from the request, and a NaN it stores is always the same one, so every node gets the same result. How it is counted: "WebAssembly apps" in [`docs/design.md`](docs/design.md).
 
 ## SQL
 
@@ -231,7 +183,7 @@ curl -d '{"sql":"SELECT * FROM note"}'                                      loca
 SQL whose result would differ between nodes is refused: `random()`, `uuid()`, the date
 and time functions (use `now()`, the time of the block), `PRAGMA`, `ATTACH`.
 The work of a statement is counted, also what a function does with a long
-text, and has a limit (about 800,000 rows written by one request); one that
+text, and has a limit (about 400,000 rows written by one statement); one that
 needs more fails, the same on every node. An app's own code uses the
 database too: `serv.Exec` and `serv.Query` of the SDK (`examples/notes`),
 or over HTTP from a Linux program (below).
@@ -277,8 +229,11 @@ curl http://127.0.0.1:7379/list
 
 In Go, `cgi.Serve(handler)` from the standard library is all it takes. The
 block time and the sender of a request are in `SERV_TIME` and `SERV_SENDER`.
-A request may take 500 million steps (about ten to twenty
-seconds; what system calls do counts too). A program that fails or runs longer changes nothing.
+A request may take 500 million steps. A step of the machine is one
+instruction, and the bytes a system call moves count as steps too; 500
+million of them take about ten to twenty seconds. A program that fails or
+runs longer changes nothing. A request and its answer hold at most 1 MiB
+each.
 
 A program that listens on a port instead is a server: Serv starts it once, when it is deployed
 (the files and SQL it writes then are kept once it listens), and it stays running, with what it keeps in memory
@@ -351,12 +306,13 @@ as 500, is an answer: what was written before it is kept. A server can write whi
 then. An answer of the database to a
 program holds at most half a MiB.
 
-Not there yet for Linux programs: connections to anywhere else, files above 1 MiB,
+Not there yet for Linux programs: connections to anywhere else,
 programs that are not statically linked, vector instructions, and a float
 rounding mode other than the default. Random bytes a program asks for are
 the same in every run (every node must be able to repeat it): a program
 must not make secrets from them. A system call the machine does not know answers "not
-there". About 10 million steps a second: far slower than a real processor.
+there". The machine is far slower than a real processor: see the time a
+request may take, above.
 
 A node answers for its results on the chain. It posts the hash of the
 result with a stake; any other node that ran the same program and got
@@ -382,11 +338,11 @@ is checked on a local chain only.
 
 ## Rent
 
-An app is rented by the hour and paid for in advance, as a server is. The owner of the app pays (anyone may), in a token of the chain (a stablecoin); the people who use the app pay nothing and need no wallet. Amounts are in the smallest unit of the token.
+An app is rented by the hour and paid for in advance, as a server is. The owner of the app pays (anyone may), in a token of the chain (a stablecoin); the people who use the app pay nothing and need no wallet. Amounts are in the smallest unit of the token. `-rate` and `-floor` are prices of one hour, and a payment buys whole hours: it costs the rate times the hours. `-months n` is a short way to write `-hours` with n × 720 hours (a month is 30 days).
 
 ```sh
 serv rent deploy -rpc <url> -token 0x... -floor 1000 -rate 2500   # once: a rent contract
-serv rent pay    -rpc <url> -rent 0x... -contract 0x... -app shop -months 1   # a month is 30 days
+serv rent pay    -rpc <url> -rent 0x... -contract 0x... -app shop -hours 720   # 30 days; -months 1 is the same
 serv rent status -rpc <url> -rent 0x... -contract 0x... -app shop
 serv node -rpc <url> -contract 0x... -rent 0x... -app shop         # serves while the rent is paid
 ```
@@ -405,3 +361,54 @@ psql "host=127.0.0.1 port=5432 sslmode=disable" -c "CREATE TABLE notes (id INTEG
 
 The Postgres protocol is in front of the SQL service, so the SQL is SQLite's, and for a client of a node there are no transactions over more than one statement (a program inside an app has them). What each one can and cannot do is in [the list of what works](docs/compatibility.md).
 
+## Layout
+
+| Path | What |
+|---|---|
+| `cmd/serv` | The command line |
+| `internal/chain` | The seam to a chain, and the in-memory chain |
+| `internal/evm` | The EVM chain: JSON-RPC, transactions, the contract's bytecode |
+| `internal/state` | The deterministic state machine behind every service |
+| `internal/wasm` | The runtime for apps |
+| `internal/node` | A node: follows the log, serves reads, sends writes |
+| `internal/wire` | The protocols of Redis and Postgres |
+| `internal/image`, `internal/compose` | Container images and compose files, made into one package |
+| `sdk/go/serv` | What an app written in Go imports |
+| `examples/guestbook` | A small app: static page, dynamic site, `serv.yaml` |
+| `examples/compose` | Three containers in a `docker-compose.yml` |
+| `contracts/` | The contracts (the log, the court, the rent) and their tests |
+| `docs/design.md` | The design |
+
+## Checks
+
+```sh
+go vet ./... && go test -race ./...
+```
+
+The contract, and the Go tests against a real chain, need Foundry (`forge`, `anvil`):
+
+```sh
+forge test
+anvil &
+SERV_TEST_RPC=http://127.0.0.1:8545 go test ./internal/evm
+```
+
+After a change to `contracts/ServLog.sol`, run `forge build` and copy the new bytecode into `internal/evm/servlog.hex`; `TestBytecodeMatchesTheBuild` fails until you do. The same holds for `contracts/ServRent.sol` and `internal/evm/servrent.hex`.
+
+CI runs the tests for every change on two kinds of processors, and on one of them the contracts, the tests on a chain, the race detector for the packages where it matters most, and the fuzz tests. The full run with the race detector belongs to a release. [AGENTS.md](AGENTS.md) has the rules of the code; [skills/serv/SKILL.md](skills/serv/SKILL.md) teaches an AI agent to use Serv (copy the folder to where your agent keeps its skills).
+
+## License
+
+Serv is free and open source under the
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You can use it
+for any purpose, at home or at work. If you change Serv and give it to
+others, or let them use it over a network, you must share the source code
+of your version under the same license.
+
+Want to build Serv into a closed-source product, or does your company
+not allow AGPL software? A [commercial license](COMMERCIAL_LICENSE.md) is
+available. Contributors sign a short
+[Contributor License Agreement](CLA.md) in each pull request; see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+© Sugeng Agung Suganda

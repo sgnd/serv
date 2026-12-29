@@ -20,8 +20,8 @@ bad entries and run no app from them, so an app deployed with an older
 version is deployed again. What such an app stored through its calls before
 that is not rebuilt, and deploying again does not bring it back; what was
 written to the services straight stays. The log of a private app is opened by nodes of
-v0.21.0 only: older ones do not know sealed entries, and one that may write
-writes in the open, for good. Every writer of a private app runs v0.21.0 or
+v0.21.0 or later only: older ones do not know sealed entries, and one that may write
+writes in the open, for good. So every writer of a private app runs v0.21.0 or
 later, or is taken off as a writer before it runs an older version. A node
 logs a warning, once for each account, when one writes to a private app in
 the open.
