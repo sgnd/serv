@@ -55,11 +55,11 @@ container or a long computation, and one way to deploy is simpler than two.
 
 A node is not a server beside the chain. It holds no authority: the chain
 settles every dispute, and any node can be replaced by another that replays
-the log. Today you run every node of your apps yourself, on any computer,
-and the chain too, since Serv is checked on a local chain only. A network of
+the log. Today you run the nodes of your apps, or name the ones that may run
+them, on any computer, and the chain too, since Serv is checked on a local chain only. A network of
 operators who run nodes for others, with stakes, is planned (see "From here to
 the goal"): until it exists an app is only as available as the
-nodes you run.
+nodes you run or name.
 
 The hardest part is that unchanged Linux software must
 give the same result on every node. A probe on 2026-12-17 showed it can:
