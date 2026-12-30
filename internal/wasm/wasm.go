@@ -39,8 +39,15 @@ const limit = state.MaxRequestSteps * unitsPerStep
 
 // Runtime is a state.Runner. It is safe for concurrent use. It compiles code
 // and runs it, an entry and a question alike.
+//
+// The code of each app has a wazero runtime of its own, which goes when the
+// code is forgotten. wazero keeps every function type a runtime was given
+// until that runtime closes, and a runtime holds at most 2^27 of them. So a
+// runtime holds the types of one module alone (maxTypes), on every node alike,
+// and lets them go with it.
 type Runtime struct {
-	rt wazero.Runtime
+	// engine makes the runtime of the code of one app (newEngine).
+	engine func(context.Context) (wazero.Runtime, error)
 
 	// mu guards the fields below and the running and used of every module in
 	// compiled. It is held to look up, to store and to forget, and never while
@@ -49,6 +56,7 @@ type Runtime struct {
 	compiled map[[32]byte]*module
 	bytes    int // the WebAssembly of everything in compiled
 	uses     uint64
+	closed   bool // Close ran: a compile that ends after it keeps nothing
 }
 
 // The code of at most maxCompiled apps, and at most maxCompiledBytes of
@@ -63,9 +71,11 @@ const (
 // compile begins, so a call that needs the same code finds it and waits for
 // the compile instead of making a second one.
 type module struct {
-	// The compiled code, start and err are written once, under the lock,
-	// before done is closed, and read by anyone only after done is closed. A
-	// module that failed to compile is not in Runtime.compiled any more.
+	// The runtime, the compiled code, start and err are written once, under
+	// the lock, before done is closed, and read by anyone only after done is
+	// closed. A module that failed to compile is not in Runtime.compiled any
+	// more, and its runtime is closed.
+	rt wazero.Runtime // of this code alone; closing it forgets the code
 	wazero.CompiledModule
 	start uint64 // steps an instance costs before its code runs
 	err   error
@@ -93,38 +103,39 @@ type call struct {
 
 type callKey struct{}
 
-// firstRuntime lets the first runtime of the process be made alone. wazero
-// keeps its version in a variable that its first runtime sets and every runtime
-// reads, without a lock. Each writer stores the same text and serv has no file
-// cache that the text is used for, so no result can change; the race detector
-// reports it when two apps of a host start together.
+// firstRuntime lets the first wazero runtime of the process be made alone.
+// wazero keeps its version in a variable that its first runtime sets and every
+// runtime reads, without a lock. Each writer stores the same text and serv has
+// no file cache that the text is used for, so no result can change; the race
+// detector reports it when two apps of a host start together.
 var firstRuntime sync.Once
 
 // New makes a runtime. It is safe to call at the same time from many goroutines.
-func New(ctx context.Context) (r *Runtime, err error) {
-	first := false
-	firstRuntime.Do(func() {
-		first = true
-		r, err = newRuntime(ctx)
-	})
-	if !first {
-		r, err = newRuntime(ctx)
-	}
-	return r, err
-}
-
-// newRuntime makes a runtime of wazero's compiler. Its interpreter, which
-// wazero takes where it has no compiler, stops calls at a depth of its own:
-// a node there would come to another state.
-func newRuntime(ctx context.Context) (*Runtime, error) {
+func New(ctx context.Context) (*Runtime, error) {
 	if err := processorError(runtime.GOARCH, cpu.X86.HasSSE41); err != nil {
 		return nil, err
 	}
+	var err error
+	firstRuntime.Do(func() {
+		var rt wazero.Runtime
+		if rt, err = newEngine(ctx); err == nil {
+			err = rt.Close(ctx)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Runtime{engine: newEngine, compiled: make(map[[32]byte]*module)}, nil
+}
+
+// newEngine makes a runtime of wazero's compiler, with serv's imports. Its
+// interpreter, which wazero takes where it has no compiler, stops calls at a
+// depth of its own: a node there would come to another state.
+func newEngine(ctx context.Context) (wazero.Runtime, error) {
 	config := wazero.NewRuntimeConfigCompiler().
 		WithCoreFeatures(api.CoreFeaturesV2 &^ api.CoreFeatureSIMD).
 		WithMemoryLimitPages(memoryPages)
 	rt := wazero.NewRuntimeWithConfig(ctx, config)
-	r := &Runtime{rt: rt, compiled: make(map[[32]byte]*module)}
 	if err := instantiateWASI(ctx, rt); err != nil {
 		return nil, errors.Join(fmt.Errorf("setting up WASI: %w", err), rt.Close(ctx))
 	}
@@ -142,7 +153,7 @@ func newRuntime(ctx context.Context) (*Runtime, error) {
 	if _, err := b.Instantiate(ctx); err != nil {
 		return nil, errors.Join(fmt.Errorf("setting up the serv imports: %w", err), rt.Close(ctx))
 	}
-	return r, nil
+	return rt, nil
 }
 
 // processorError tells why WebAssembly apps cannot run on a processor of
@@ -159,7 +170,19 @@ func processorError(arch string, sse41 bool) error {
 	return nil
 }
 
-func (r *Runtime) Close(ctx context.Context) error { return r.rt.Close(ctx) }
+// Close forgets all code, and ends the calls that run.
+func (r *Runtime) Close(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+	var errs []error
+	for _, m := range r.compiled {
+		if m.rt != nil { // nil while it compiles: end closes it
+			errs = append(errs, m.rt.Close(ctx))
+		}
+	}
+	return errors.Join(errs...)
+}
 
 // Run implements state.Runner.
 func (r *Runtime) Run(codeHash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {
@@ -213,7 +236,7 @@ type instance struct {
 // not run; the caller closes it.
 func (r *Runtime) instance(ctx context.Context, m *module) (instance, error) {
 	// No name: instances of one module may run side by side.
-	mod, err := r.rt.InstantiateModule(ctx, m.CompiledModule, wazero.NewModuleConfig().WithName("").WithStartFunctions())
+	mod, err := m.rt.InstantiateModule(ctx, m.CompiledModule, wazero.NewModuleConfig().WithName("").WithStartFunctions())
 	if err != nil {
 		return instance{}, fmt.Errorf("starting the app: %w", err)
 	}
@@ -322,8 +345,9 @@ func (r *Runtime) enter(hash [32]byte, size int) (*module, bool, error) {
 		}
 		delete(r.compiled, old)
 		r.bytes -= least.size
-		// Quick: it only lets go of wazero's hold on the code, and no call has it.
-		if err := least.Close(context.Background()); err != nil {
+		// Quick: it only lets go of wazero's hold on the code and its types,
+		// and no call has it.
+		if err := least.rt.Close(context.Background()); err != nil {
 			return nil, false, fmt.Errorf("forgetting the code of an app: %w", err)
 		}
 	}
@@ -338,6 +362,7 @@ func (r *Runtime) enter(hash [32]byte, size int) (*module, bool, error) {
 // refuses fails as code that does not compile, with the reason.
 func (r *Runtime) build(hash [32]byte, m *module, code []byte) {
 	ended := false
+	var rt wazero.Runtime
 	defer func() {
 		if ended {
 			return
@@ -346,7 +371,7 @@ func (r *Runtime) build(hash [32]byte, m *module, code []byte) {
 		// wait get the same panic as this one: a panic of this kind stops the
 		// node, and none of them may answer as if only the app had failed.
 		m.broke = recover()
-		r.end(hash, m, nil, 0, errors.New("the compile of the app code did not end"))
+		r.end(hash, m, rt, nil, 0, errors.New("the compile of the app code did not end"))
 		if m.broke != nil {
 			panic(m.broke)
 		}
@@ -354,24 +379,39 @@ func (r *Runtime) build(hash [32]byte, m *module, code []byte) {
 	counted, err := meter(code)
 	if err != nil {
 		ended = true
-		r.end(hash, m, nil, 0, err)
+		r.end(hash, m, nil, nil, 0, err)
 		return
 	}
-	cm, err := r.rt.CompileModule(context.Background(), counted.code)
+	rt, err = r.engine(context.Background())
+	if err != nil {
+		ended = true
+		r.end(hash, m, nil, nil, 0, err)
+		return
+	}
+	cm, err := rt.CompileModule(context.Background(), counted.code)
 	ended = true
 	if err != nil {
 		err = fmt.Errorf("app code is not a valid WebAssembly module: %w", err)
 	}
-	r.end(hash, m, cm, counted.start, err)
+	r.end(hash, m, rt, cm, counted.start, err)
 }
 
 // end gives the result of a compile to m and wakes up the calls that wait for
-// it. A compile that failed is forgotten: those calls get its error, and a call
-// that comes later makes a new entry.
-func (r *Runtime) end(hash [32]byte, m *module, cm wazero.CompiledModule, start uint64, err error) {
+// it. A compile that failed is forgotten, with its runtime: those calls get its
+// error, and a call that comes later makes a new entry.
+func (r *Runtime) end(hash [32]byte, m *module, rt wazero.Runtime, cm wazero.CompiledModule, start uint64, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	m.CompiledModule, m.start, m.err = cm, start, err
+	if err == nil && r.closed {
+		err = errors.New("the runtime of apps is closed")
+	}
+	if err != nil && rt != nil {
+		if closeErr := rt.Close(context.Background()); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+		rt, cm = nil, nil
+	}
+	m.rt, m.CompiledModule, m.start, m.err = rt, cm, start, err
 	if err != nil {
 		delete(r.compiled, hash)
 		r.bytes -= m.size

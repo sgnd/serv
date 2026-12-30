@@ -60,11 +60,23 @@ func (h hookedRuntime) CompileModule(_ context.Context, code []byte) (wazero.Com
 // begins, with the code as meter rewrote it, may wait, and is followed by the
 // real compile. Call it before any call runs.
 func hook(r *Runtime, before func(code []byte)) {
-	inner := r.rt
-	r.rt = hookedRuntime{inner, func(code []byte) (wazero.CompiledModule, error) {
+	hookCompile(r, func(inner wazero.Runtime, code []byte) (wazero.CompiledModule, error) {
 		before(code)
 		return inner.CompileModule(context.Background(), code)
-	}}
+	})
+}
+
+// hookCompile lets compile stand in for the compile of every module, in the
+// wazero runtime that the module gets.
+func hookCompile(r *Runtime, compile func(inner wazero.Runtime, code []byte) (wazero.CompiledModule, error)) {
+	engine := r.engine
+	r.engine = func(ctx context.Context) (wazero.Runtime, error) {
+		inner, err := engine(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return hookedRuntime{inner, func(code []byte) (wazero.CompiledModule, error) { return compile(inner, code) }}, nil
+	}
 }
 
 // waitFor returns when cond holds. It spins on the condition, not on the clock.
@@ -390,7 +402,7 @@ func TestOldCodeIsForgotten(t *testing.T) {
 			}
 			if mine {
 				stand[i] = &standIn{}
-				r.end([32]byte{i}, m, stand[i], 0, nil)
+				r.end([32]byte{i}, m, stand[i], nil, 0, nil)
 			}
 			return m
 		}
@@ -438,10 +450,58 @@ func TestOldCodeIsForgotten(t *testing.T) {
 	})
 }
 
-// standIn is a compiled module that does nothing but note that it was closed.
+// What wazero keeps of the code of an app, its function types too, goes when
+// the code is forgotten. Each module here declares as many types as it may,
+// each of as many values, and none that another declares. Once as many modules
+// as are kept have been forgotten, the heap does not grow with more.
+func TestForgottenCodeLeavesNoTypes(t *testing.T) {
+	r := newTestRuntime(t)
+	kinds := []byte{0x7f, 0x7e, 0x7d, 0x7c} // i32, i64, f32, f64
+	module := func(k int) []byte {
+		types := make([][]byte, maxTypes)
+		for j := range types { // the parameters spell k*maxTypes+j in base 4
+			params := bytes.Repeat(kinds[:1], maxTypeValues)
+			for i, n := 0, k*maxTypes+j; n > 0; i, n = i+1, n/4 {
+				params[i] = kinds[n%4]
+			}
+			types[j] = functype(string(params), "")
+		}
+		return wasm(sec(secType, types...))
+	}
+	compile := func(from, to int) {
+		t.Helper()
+		for k := from; k < to; k++ {
+			code := module(k)
+			m, err := r.compile(sha256.Sum256(code), code)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.leave(m)
+		}
+	}
+	heap := func() uint64 {
+		runtime.GC()
+		var s runtime.MemStats
+		runtime.ReadMemStats(&s)
+		return s.HeapAlloc
+	}
+	compile(0, 2*maxCompiled)
+	before := heap()
+	compile(2*maxCompiled, 5*maxCompiled)
+	after := heap()
+	// The text of the types of one module is about 400 KiB: of the modules
+	// compiled between, all kept would be more than 70 MiB.
+	const allowed = 16 << 20
+	if after > before+allowed {
+		t.Errorf("the heap grew by %d MiB over %d modules that were forgotten", (after-before)>>20, 3*maxCompiled)
+	}
+}
+
+// standIn is the runtime of a module that does nothing but note that it was
+// closed.
 type standIn struct {
-	wazero.CompiledModule // nil: nothing else is called
-	closed                bool
+	wazero.Runtime // nil: nothing else is called
+	closed         bool
 }
 
 func (s *standIn) Close(context.Context) error { s.closed = true; return nil }
