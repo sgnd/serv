@@ -1,0 +1,8 @@
+# The code that decides who may read or write what: the targets of the
+# mutation run (.github/workflows/mutation.yml), one job a line.
+# NAME|SOURCE FILE|GO PACKAGE|TEST FILES
+# A mutant is tested by the Test functions of the named test files only, so a
+# kill that lives in another test file shows up as a survivor: name that file
+# here, or move the test.
+seal|internal/seal/seal.go|./internal/seal|internal/seal/seal_test.go internal/seal/live_test.go
+private|cmd/serv/private.go|./cmd/serv|cmd/serv/private_test.go cmd/serv/host_test.go cmd/serv/main_test.go
