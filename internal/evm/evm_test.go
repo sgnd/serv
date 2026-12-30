@@ -263,12 +263,16 @@ func TestOnAChain(t *testing.T) {
 		state.EncodeQueuePush("jobs", []byte("one")),
 		state.EncodeQueuePush("jobs", []byte("two")),
 		state.EncodeBlobPut(large),
-		{250, 1, 2}, // a bad entry is still part of the log
 	}
 	for i, w := range writes {
-		if _, err := a.Write(ctx, w); err != nil && i != len(writes)-1 {
+		if _, err := a.Write(ctx, w); err != nil {
 			t.Fatalf("write %d: %v", i, err)
 		}
+	}
+	// A bad entry is still part of the log. A node does not send one; who
+	// sends it to the contract itself can.
+	if _, err := writer.Append(ctx, app, writer.Address(), []byte{250, 1, 2}); err != nil {
+		t.Fatal(err)
 	}
 	res, err := a.Write(ctx, state.EncodeQueuePop("jobs"))
 	if err != nil || string(res.Value) != "one" {

@@ -190,7 +190,7 @@ func (n *Node) SetReaders(ctx context.Context, readers []seal.Public) (changed b
 	if err != nil || keys == nil {
 		return false, err
 	}
-	_, err = n.Write(ctx, keys)
+	_, err = n.send(ctx, keys)
 	return err == nil, err
 }
 
@@ -503,8 +503,40 @@ func (n *Node) readRent(ctx context.Context) error {
 }
 
 // Write appends data to the app's log, applies the log up to that entry and
-// returns what the entry gave back.
+// returns what the entry gave back. Every entry is paid for: one that does
+// nothing on any node, whatever is in the log, is refused before it is sent.
+// That is one of a form no node takes (see state.Check), and a call to the
+// app while no code is the app.
 func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
+	if err := state.Check(data); err != nil {
+		return state.Result{}, err
+	}
+	if data[0] == state.OpCall {
+		if err := n.hasApp(ctx); err != nil {
+			return state.Result{}, err
+		}
+	}
+	return n.send(ctx, data)
+}
+
+// hasApp says state.ErrNoApp when no code is the app, also after the node
+// read what is new on the chain: another node may have deployed it.
+func (n *Node) hasApp(ctx context.Context) error {
+	if _, ok := n.AppHash(); ok {
+		return nil
+	}
+	if err := n.syncLog(ctx, nil); err != nil {
+		return err
+	}
+	if _, ok := n.AppHash(); !ok {
+		return state.ErrNoApp
+	}
+	return nil
+}
+
+// send is Write without the checks of state: for an entry that is not one
+// of state, such as the keys of a private app.
+func (n *Node) send(ctx context.Context, data []byte) (state.Result, error) {
 	res, err := n.append(ctx, data)
 	if errors.Is(err, seal.ErrOld) { // the app got a new key at that moment: the entry did nothing
 		res, err = n.append(ctx, data)

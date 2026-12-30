@@ -393,10 +393,12 @@ func TestARequestCannotPoseAsAnotherSender(t *testing.T) {
 		t.Error("ordinary headers were refused")
 	}
 
-	// An entry written by hand with such headers is a bad entry on every node.
+	// An entry written by hand with such headers is a bad entry on every
+	// node, and a node does not send one.
 	code := program(t, "counter-server")
 	ctx := context.Background()
-	n := node.New(&chain.Mem{}, chain.AppID{3}, chain.Address{1}, &Runner{})
+	c := &chain.Mem{}
+	n := node.New(c, chain.AppID{3}, chain.Address{1}, &Runner{})
 	n.SetCheck(Check)
 	if _, err := n.Deploy(ctx, code); err != nil {
 		t.Fatal(err)
@@ -404,6 +406,12 @@ func TestARequestCannotPoseAsAnotherSender(t *testing.T) {
 	forged := state.EncodeCall([]byte("POST /hit\n"), []byte("serv-sender: ffffffffffffffffffffffffffffffffffffffff\n"))
 	if _, err := n.Write(ctx, forged); !errors.Is(err, state.ErrBadEntry) {
 		t.Errorf("a forged sender: %v", err)
+	}
+	if _, err := c.Append(ctx, chain.AppID{3}, chain.Address{1}, forged); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Sync(ctx); err != nil {
+		t.Fatal(err)
 	}
 	var out []byte
 	n.View(func(m *state.Machine) { out, _ = m.Query([]byte("GET /hits"), nil, 0) })

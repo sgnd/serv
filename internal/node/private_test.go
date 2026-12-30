@@ -56,8 +56,8 @@ func TestAPrivateApp(t *testing.T) {
 	if _, err := a.DeploySite(ctx, map[string]File{"index.html": {ContentType: "text/html", Data: []byte("<h1>inside only</h1>")}}); err != nil {
 		t.Fatal(err)
 	}
-	// One that means nothing is as bad as it is in a public app.
-	if _, err := a.Write(ctx, []byte{255}); !errors.Is(err, state.ErrBadEntry) {
+	// One that does nothing is as bad as it is in a public app.
+	if _, err := a.Write(ctx, state.EncodeSitePut("f", "text/plain", [][32]byte{{1}})); !errors.Is(err, state.ErrBadEntry) {
 		t.Errorf("a bad entry: %v", err)
 	}
 	if _, err := a.Write(ctx, state.EncodeSQL("SELECT nonsense", nil)); !errors.Is(err, state.ErrSQL) {

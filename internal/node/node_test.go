@@ -50,8 +50,11 @@ func TestNodesOnOneLogAgree(t *testing.T) {
 			data = state.EncodeQueuePop("q")
 		case 5:
 			data = state.EncodeBlobPut([]byte{byte(i % 5)})
-		case 6:
-			data = []byte{200, byte(i)} // garbage is part of a real log
+		case 6: // garbage is part of a real log; a node does not send it, others may
+			if _, err := c.Append(ctx, app, n.sender, []byte{200, byte(i)}); err != nil {
+				t.Fatalf("Append %d: %v", i, err)
+			}
+			continue
 		}
 		if _, err := n.Write(ctx, data); err != nil && !errors.Is(err, state.ErrBadEntry) {
 			t.Fatalf("Write %d: %v", i, err)
@@ -140,6 +143,40 @@ func TestANodeThatDivergedServesNothing(t *testing.T) {
 	}
 	if after, _, _ := c.Head(ctx, app); after != before {
 		t.Error("it wrote to the chain")
+	}
+}
+
+// sending counts the entries sent to the chain.
+type sending struct {
+	chain.Chain
+	sent int
+}
+
+func (c *sending) Append(ctx context.Context, id chain.AppID, sender chain.Address, data []byte) (chain.Entry, error) {
+	c.sent++
+	return c.Chain.Append(ctx, id, sender, data)
+}
+
+// An entry that does nothing on any node is not sent: it would be paid for.
+func TestNothingIsSentThatDoesNothing(t *testing.T) {
+	ctx := t.Context()
+	c := &sending{Chain: &chain.Mem{}}
+	n := New(c, app, chain.Address{1}, nil)
+	for name, data := range map[string][]byte{
+		"a key too long":        state.EncodeKVSet(strings.Repeat("k", state.MaxKey+1), []byte("v")),
+		"an unknown operation":  {250, 1, 2},
+		"cut short":             state.EncodeKVSet("a", []byte("value"))[:5],
+		"a call without an app": state.EncodeCall([]byte("POST /\n"), nil),
+	} {
+		if _, err := n.Write(ctx, data); !errors.Is(err, state.ErrBadEntry) && !errors.Is(err, state.ErrNoApp) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if c.sent != 0 {
+		t.Errorf("%d entries were sent that do nothing", c.sent)
+	}
+	if _, err := n.Write(ctx, state.EncodeKVSet("a", []byte("v"))); err != nil || c.sent != 1 {
+		t.Errorf("a good entry: %v, %d sent", err, c.sent)
 	}
 }
 
