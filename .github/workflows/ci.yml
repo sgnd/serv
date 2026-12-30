@@ -121,23 +121,22 @@ jobs:
           done
 
   # Kind 8, budgets: the size of the release build and the start time of
-  # `serv version` (scripts/budgets.sh). No earlier run kept a build, so no
-  # measurement stood behind a fixed number when these limits were set
-  # (2026-12-30). They hold two ways:
+  # `serv version` (scripts/budgets.sh). They hold two ways:
   # - growth: the build of this change against the build of its base, made
   #   in this same job, may grow at most 10 % in one change;
-  # - backstops: 60 MiB and 50 ms, far above what a Go program of this kind
-  #   takes (a Go program starts in a few milliseconds; the build holds
-  #   wazero and SQLite compiled to WebAssembly, about 5 MB of it).
-  # The summary of each run shows the numbers. Lower the backstops to the
-  # measured value plus 25 % in a change of their own, with the run named.
+  # - backstops: 23 MiB (the measured size plus 25 %, rounded up) and 20 ms (about 5 times the measured start: wall-clock time on a shared runner varies with the host and its load).
+  #   Measured on 2026-12-30 in the CI run 52766781572 on main (ubuntu-24.04,
+  #   Go 1.27.5): the build is 18829472 bytes (17.96 MiB), and the start,
+  #   the median of 21, is 4.109 ms.
+  # The summary of each run shows the numbers. Raise a backstop only in a
+  # change of its own, with the measurement and the reason.
   budgets:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      SIZE_MAX_BYTES: "62914560"
+      SIZE_MAX_BYTES: "24117248"
       SIZE_GROWTH_MAX_PERCENT: "10"
-      START_MAX_MS: "50"
+      START_MAX_MS: "20"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
