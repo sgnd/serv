@@ -68,6 +68,8 @@ type sent struct {
 	raw, data string
 	receipt   func() any // the receipt it answers with instead; nil: one in a block at once
 	newest    func() any // the number of its newest block; nil: it does not tell
+	call      any        // what it answers every call of a contract with; nil: an error
+	silent    bool       // it ends the connection when it is sent a transaction
 }
 
 // node is a node of chain 1 that takes a transaction at nonce and answers
@@ -98,7 +100,12 @@ func (s *sent) node(t *testing.T, nonce, base string, logs []any) string {
 			return "0x4a817c800" // 20 gwei
 		case "eth_maxPriorityFeePerGas":
 			return "0x1"
+		case "eth_call":
+			return s.call
 		case "eth_sendRawTransaction":
+			if s.silent {
+				panic(http.ErrAbortHandler)
+			}
 			if err := json.Unmarshal(params[0], &s.raw); err != nil {
 				return nil
 			}
@@ -183,7 +190,7 @@ func TestTheWaitForAReceiptEnds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	err = c.Send(ctx, to35, nil)
-	if !errors.Is(err, ErrNoReceipt) || !strings.Contains(err.Error(), "0x"+strings.Repeat("ab", 32)) {
+	if !errors.Is(err, ErrNoReceipt) || !errors.Is(err, chain.ErrSent) || !strings.Contains(err.Error(), "0x"+strings.Repeat("ab", 32)) {
 		t.Errorf("no block takes the transaction: %v; want ErrNoReceipt and the hash of the transaction", err)
 	}
 	receiptWait = time.Minute
@@ -198,6 +205,47 @@ func TestTheWaitForAReceiptEnds(t *testing.T) {
 	defer leave()
 	if err := c.Send(gone, to35, nil); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNoReceipt) {
 		t.Errorf("who asked went away: %v, want its own deadline", err)
+	}
+}
+
+// A transaction that the node of the chain refused was not sent; one it gave
+// no answer about may have been.
+func TestWhatMayHaveBeenSent(t *testing.T) {
+	refused := fakeNode(t, func(method string, _ []json.RawMessage) any {
+		switch method {
+		case "eth_chainId", "eth_gasPrice", "eth_getTransactionCount", "eth_estimateGas":
+			return "0x1"
+		case "eth_getBlockByNumber":
+			return map[string]any{}
+		}
+		return nil // also to the transaction
+	})
+	silent := sent{silent: true}
+	for url, want := range map[string]bool{refused: false, silent.node(t, "0x0", "0x1", nil): true} {
+		c, err := Dial(t.Context(), url, keyOf46, chain.Address{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Send(t.Context(), to35, nil); err == nil || errors.Is(err, chain.ErrSent) != want {
+			t.Errorf("%v: may have been sent: %v, want %v", err, !want, want)
+		}
+	}
+}
+
+// A payment of rent that may still arrive is not to be made again: the error
+// says where to look instead.
+func TestARentThatMayStillArrive(t *testing.T) {
+	defer func(was time.Duration) { receiptWait = was }(receiptWait)
+	receiptWait = 500 * time.Millisecond
+	// Every number is 5: the rate, what the account holds, what it allowed.
+	s := sent{call: "0x" + hexWord("5"), receipt: func() any { return json.RawMessage("null") }}
+	c, err := Dial(t.Context(), s.node(t, "0x0", "0x1", nil), keyOf46, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = c.PayRent(t.Context(), chain.Address{1}, chain.Address{2}, chain.AppID{3}, 1, nil)
+	if !errors.Is(err, chain.ErrSent) || !strings.Contains(err.Error(), "serv rent status") || strings.Contains(err.Error(), "try again") {
+		t.Errorf("%v; want an error that says to look at serv rent status, not to try again", err)
 	}
 }
 

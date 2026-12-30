@@ -26,7 +26,12 @@ type pgClient struct {
 // pgServer starts a node that answers Postgres clients.
 func pgServer(t *testing.T) (*Node, string) {
 	t.Helper()
-	n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{}, nil)
+	return pgServerOn(t, &chain.Mem{})
+}
+
+func pgServerOn(t *testing.T, ledger chain.Chain) (*Node, string) {
+	t.Helper()
+	n := New(ledger, chain.AppID{1}, chain.Address{}, nil)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

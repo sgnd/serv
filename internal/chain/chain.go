@@ -20,6 +20,10 @@ const MaxEntrySize = 64 << 10
 var (
 	ErrEntryTooLarge = errors.New("entry too large")
 	ErrEmptyEntry    = errors.New("entry is empty")
+	// ErrSent means that something was sent to the chain and that nobody knows
+	// yet what became of it: it may still count. Who sends the same again may
+	// have both, and pays for both.
+	ErrSent = errors.New("it was sent to the chain and may still count: look for it before you send the same again")
 )
 
 type (

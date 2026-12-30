@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -77,6 +80,42 @@ func (c cheat) At(n uint64) *rv.Machine {
 		}
 	}
 	return m
+}
+
+// When it is not known whether the chain took a claim, the error says so, and
+// how to defend the claim: one that nobody defends can lose its stake.
+func TestAClaimThatMayBePosted(t *testing.T) {
+	const number = "0x0000000000000000000000000000000000000000000000000000000000000007"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var call struct{ Method string }
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var result any = "0x1"
+		switch call.Method {
+		case "eth_call": // the stake, and how many claims there are
+			result = number
+		case "eth_getBlockByNumber":
+			result = map[string]any{}
+		case "eth_sendRawTransaction": // taken or not: it does not say
+			panic(http.ErrAbortHandler)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": result})
+	}))
+	t.Cleanup(srv.Close)
+	client, err := evm.Dial(t.Context(), srv.URL, nodeKey, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct, err := New(t.Context(), client, chain.Address{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ct.PostHashes(t.Context(), [32]byte{1}, [32]byte{2}, 3)
+	if !errors.Is(err, chain.ErrSent) || !strings.Contains(err.Error(), "number 7") || !strings.Contains(err.Error(), "serv court defend -id") {
+		t.Errorf("%v; want an error that names claim 7 and serv court defend", err)
+	}
 }
 
 // TestNodesSettleByThemselves needs a development chain and the built contracts:

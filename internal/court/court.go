@@ -232,21 +232,31 @@ func Steps(end *rv.Machine) uint64 {
 	return end.Cycles
 }
 
-// PostHashes posts a claim from its hashes and returns its id.
+// PostHashes posts a claim from its hashes and returns its id. When it cannot
+// tell whether the chain took the claim, or which one it is, the error says
+// how to defend it: a claim that nobody defends can lose its stake.
 func (ct *Court) PostHashes(ctx context.Context, start, end [32]byte, steps uint64) (uint64, error) {
 	id, err := ct.Count(ctx)
 	if err != nil {
 		return 0, err
 	}
 	call := evm.CallData("claim(bytes32,bytes32,uint64)", evm.Bytes32(start), evm.Bytes32(end), number(steps))
-	if err := ct.c.SendValue(ctx, ct.addr, call, ct.stake); err != nil {
+	first := id
+	defend := func(err error) error {
+		return fmt.Errorf("%w; the claim would have number %d or one soon after it: once it is there, defend it with serv court defend -id and that number, or its stake can be lost", err, first)
+	}
+	err = ct.c.SendValue(ctx, ct.addr, call, ct.stake)
+	switch {
+	case errors.Is(err, chain.ErrSent):
+		return 0, defend(fmt.Errorf("the claim is not known to be posted: %w", err))
+	case err != nil:
 		return 0, fmt.Errorf("posting the claim: %w", err)
 	}
 	// Someone else may have posted at the same moment: find ours.
 	for ; ; id++ {
 		c, err := ct.Claim(ctx, id)
 		if err != nil {
-			return 0, fmt.Errorf("the claim was posted but not found again: %w", err)
+			return 0, defend(fmt.Errorf("the claim was posted but not found again: %w", err))
 		}
 		if c.Claimer == ct.c.Address() && c.Start == start && c.End == end && c.Steps == steps {
 			return id, nil

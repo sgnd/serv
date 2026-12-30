@@ -142,11 +142,17 @@ func (c *Client) PayRent(ctx context.Context, rent, log chain.Address, app chain
 			return cost, 0, fmt.Errorf("allowing the rent contract to take %s of the token: %w", cost, err)
 		}
 	}
-	if err := c.Send(ctx, rent, CallData("pay(address,bytes32,uint64,uint256)", Word(log[:]), Bytes32(app), Word(word(hours)), arg)); err != nil {
+	err = c.Send(ctx, rent, CallData("pay(address,bytes32,uint64,uint256)", Word(log[:]), Bytes32(app), Word(word(hours)), arg))
+	switch {
+	case errors.Is(err, chain.ErrSent):
+		return cost, 0, fmt.Errorf("the payment of the rent is not known to have arrived; serv rent status says up to when the rent is paid: %w", err)
+	case err != nil:
 		return cost, 0, fmt.Errorf("paying the rent (the rate may have changed; try again): %w", err)
 	}
-	until, err = c.PaidUntil(ctx, rent, log, app)
-	return cost, until, err
+	if until, err = c.PaidUntil(ctx, rent, log, app); err != nil {
+		return cost, 0, fmt.Errorf("the rent was paid; up to when is not known: %w", err)
+	}
+	return cost, until, nil
 }
 
 // tokenNumber reads one number from the token.

@@ -74,8 +74,8 @@ var ErrTooCostly = errors.New("transaction not sent: it could cost too much")
 var receiptWait = 5 * time.Minute
 
 // ErrNoReceipt means that a transaction was sent, and that no block took it
-// within the time a client waits.
-var ErrNoReceipt = errors.New("no block has it yet; it was sent and may still get into one, so look for it before you write the same again")
+// within the time a client waits. It comes with chain.ErrSent.
+var ErrNoReceipt = errors.New("no block has it yet")
 
 // confirmPoll is how often the chain is asked whether a transaction has the
 // confirmations it needs.
@@ -83,8 +83,8 @@ var confirmPoll = time.Second
 
 // ErrNotConfirmed means that a transaction was sent, and did not get the
 // confirmations asked for (see Reading): for the time of receiptWait no block
-// had it, or the chain did not grow.
-var ErrNotConfirmed = errors.New("it does not have the confirmations asked for yet; it was sent and may still get them, so look for it before you write the same again")
+// had it, or the chain did not grow. It comes with chain.ErrSent.
+var ErrNotConfirmed = errors.New("it does not have the confirmations asked for yet")
 
 // LimitCost makes the client refuse to send a transaction that could take
 // more than max wei from the account.
@@ -707,13 +707,17 @@ type rpcLog struct {
 
 // transact signs a transaction with data to the address to (nil creates a
 // contract), sends it and waits for its receipt, and for the confirmations
-// asked for. Others are sent while it waits for those.
+// asked for. Others are sent while it waits for those. An error after it was
+// sent is a chain.ErrSent, unless the chain says that the transaction failed.
 func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte, value *big.Int) (*receipt, error) {
 	txHash, r, err := c.sendOne(ctx, to, data, value)
 	if err == nil && c.reading.Confirmations > 0 {
 		r, err = c.confirmed(ctx, txHash)
 	}
-	if err != nil {
+	switch {
+	case err != nil && txHash != "":
+		return nil, fmt.Errorf("transaction %s: %w: %w", txHash, chain.ErrSent, err)
+	case err != nil:
 		return nil, err
 	}
 	if r.Status != "0x1" {
@@ -723,7 +727,8 @@ func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte, v
 }
 
 // sendOne sends a transaction and waits until a block has it. One is sent
-// after the other, so that nonces do not collide.
+// after the other, so that nonces do not collide. The hash is empty when the
+// transaction was not sent.
 func (c *Client) sendOne(ctx context.Context, to *chain.Address, data []byte, value *big.Int) (txHash string, r *receipt, err error) {
 	if c.key == nil {
 		return "", nil, ErrNoKey
@@ -765,6 +770,10 @@ func (c *Client) sendOne(ctx context.Context, to *chain.Address, data []byte, va
 		return "", nil, fmt.Errorf("%w: up to %s wei, the limit is %s wei", ErrTooCostly, cost, c.maxCost)
 	}
 	if err := c.rpc(ctx, &txHash, "eth_sendRawTransaction", "0x"+hex.EncodeToString(raw)); err != nil {
+		var refused *rpcError
+		if !errors.As(err, &refused) { // no answer: the node of the chain may have taken it
+			err = fmt.Errorf("%w: %w", chain.ErrSent, err)
+		}
 		return "", nil, fmt.Errorf("sending the transaction: %w", err)
 	}
 	r, err = c.receiptOf(ctx, txHash)
@@ -793,7 +802,7 @@ func (c *Client) confirmed(ctx context.Context, txHash string) (*receipt, error)
 		if err == nil && r != nil {
 			at, bad := parseQuantity(r.BlockNumber)
 			if bad != nil || !at.IsUint64() {
-				return nil, fmt.Errorf("the receipt of transaction %s names no block", txHash)
+				return nil, errors.New("the receipt names no block")
 			}
 			if newest >= c.reading.Confirmations && at.Uint64() <= newest-c.reading.Confirmations {
 				return r, nil
@@ -804,13 +813,13 @@ func (c *Client) confirmed(ctx context.Context, txHash string) (*receipt, error)
 		}
 		if time.Since(grew) > receiptWait {
 			if err != nil {
-				return nil, fmt.Errorf("waiting for transaction %s: %w: %w", txHash, ErrNotConfirmed, err)
+				return nil, fmt.Errorf("%w: %w", ErrNotConfirmed, err)
 			}
-			return nil, fmt.Errorf("waiting for transaction %s: %w", txHash, ErrNotConfirmed)
+			return nil, ErrNotConfirmed
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("waiting for transaction %s: %w", txHash, ctx.Err())
+			return nil, ctx.Err()
 		case <-tick.C:
 		}
 	}
@@ -834,7 +843,7 @@ func (c *Client) receiptOf(ctx context.Context, txHash string) (*receipt, error)
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("waiting for transaction %s: %w", txHash, context.Cause(ctx))
+			return nil, context.Cause(ctx)
 		case <-tick.C:
 		}
 	}

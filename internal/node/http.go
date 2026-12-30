@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/state"
 )
 
@@ -426,6 +427,10 @@ func appAnswer(w http.ResponseWriter, out []byte) {
 	_, _ = w.Write(out)
 }
 
+// unknownOutcome is what a client is told of a write whose outcome is not known. The
+// error itself may hold the address of the chain's node: it goes to the log.
+const unknownOutcome = "the write was sent to the chain and may still count: look for what it does before you send it again"
+
 func plain(w http.ResponseWriter, v []byte) { _, _ = w.Write(v) }
 
 func appError(w http.ResponseWriter, err error) {
@@ -471,6 +476,9 @@ func (n *Node) commit(w http.ResponseWriter, r *http.Request, entry []byte, answ
 	switch {
 	case errors.Is(err, state.ErrBadEntry), errors.Is(err, state.ErrNoApp), errors.Is(err, state.ErrAppFailed), errors.Is(err, state.ErrSQL):
 		appError(w, err)
+	case errors.Is(err, chain.ErrSent):
+		slog.Error("the outcome of a write is not known", "err", err)
+		http.Error(w, unknownOutcome, http.StatusGatewayTimeout)
 	case err != nil:
 		slog.Error("write failed", "err", err)
 		http.Error(w, "write failed", http.StatusBadGateway)

@@ -283,6 +283,50 @@ func TestNothingIsSentOnceTheLogDidNotMatch(t *testing.T) {
 	}
 }
 
+// unsure is a chain that takes entries and does not say so.
+type unsure struct{ chain.Chain }
+
+func (u unsure) Append(ctx context.Context, id chain.AppID, sender chain.Address, data []byte) (chain.Entry, error) {
+	if _, err := u.Chain.Append(ctx, id, sender, data); err != nil {
+		return chain.Entry{}, err
+	}
+	return chain.Entry{}, fmt.Errorf("https://secret.example: %w", chain.ErrSent)
+}
+
+// A write whose outcome is not known is not called a failure to any client:
+// who sends it again may have it twice.
+func TestAnOutcomeThatIsNotKnown(t *testing.T) {
+	logged(t)
+	c := unsure{&chain.Mem{}}
+	n := New(c, app, chain.Address{1}, nil)
+	srv := httptest.NewServer(n.Services())
+	t.Cleanup(srv.Close)
+	for _, path := range []string{"/_serv/kv/a", "/_serv/s3/bucket/a"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+path, strings.NewReader("v"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		said, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusGatewayTimeout || !strings.Contains(string(said), "may still count") || strings.Contains(string(said), "secret") {
+			t.Errorf("PUT %s: %d %q, %v; want %d that says it may still count, without the address", path, resp.StatusCode, said, err, http.StatusGatewayTimeout)
+		}
+	}
+	_, _, do := redisServerOn(t, c)
+	if said := do("SET", "a", "v"); !strings.Contains(said, "may still count") || strings.Contains(said, "failed") {
+		t.Errorf("SET: %q; want that it may still count", said)
+	}
+	_, addr := pgServerOn(t, c)
+	p := pgDial(t, addr)
+	if said := p.query("CREATE TABLE t (a)"); !strings.Contains(said, "08007") || strings.Contains(said, "failed") {
+		t.Errorf("CREATE TABLE: %q; want the code 08007", said)
+	}
+}
+
 // sending counts the entries sent to the chain.
 type sending struct {
 	chain.Chain

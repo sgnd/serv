@@ -622,7 +622,8 @@ func (n *Node) readRent(ctx context.Context) error {
 // returns what the entry gave back. Every entry is paid for: one that does
 // nothing on any node, whatever is in the log, is refused before it is sent.
 // That is one of a form no node takes (see state.Check), and a call to the
-// app while no code is the app.
+// app while no code is the app. An error that is chain.ErrSent says that the
+// entry may count all the same.
 func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
 	if err := state.Check(data); err != nil {
 		return state.Result{}, err
@@ -714,10 +715,10 @@ func (n *Node) append(ctx context.Context, data []byte) (state.Result, error) {
 	case ok && !errors.Is(syncErr, ErrDiverged): // also when the chain went away after it: the entry counts
 		return a.res, a.err
 	case syncErr != nil:
-		return state.Result{}, syncErr
+		return state.Result{}, fmt.Errorf("entry %d: %w: %w", e.Seq, chain.ErrSent, syncErr)
 	default:
 		// The chain took the entry, but the node we read from does not show it yet.
-		return state.Result{}, fmt.Errorf("entry %d is on the chain but cannot be read back yet", e.Seq)
+		return state.Result{}, fmt.Errorf("entry %d: %w: it cannot be read back yet", e.Seq, chain.ErrSent)
 	}
 }
 

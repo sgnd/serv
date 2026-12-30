@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/state"
 	"github.com/sgnd/serv/internal/wire"
 )
@@ -49,6 +50,9 @@ func (n served) Redis(ctx context.Context, commands [][][]byte) (reply []byte, _
 		return reply, 0, err
 	}
 	res, err := n.Write(ctx, state.EncodeRedis(commands))
+	if errors.Is(err, chain.ErrSent) {
+		return nil, 0, fmt.Errorf("the outcome of the write is not known: %w", err)
+	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("the write failed: %w", err)
 	}
