@@ -62,12 +62,21 @@ var errNoProgram = errors.New("there is no program")
 // readProgram reads the file of a program. One that is larger than the room
 // for it is none: a file of zeros can be large and cost little.
 func readProgram(files Files, name string, room int) ([]byte, bool) {
-	if b, can := files.(Blocks); can && room > 0 {
-		if size, _, large := b.ReadBlocks(name); large && size > uint64(room)*PageSize {
-			return nil, false
-		}
+	if aboveRoom(files, name, room) {
+		return nil, false
 	}
 	return files.Read(name)
+}
+
+// aboveRoom reports whether a file that Files keeps in blocks is larger than
+// room pages. Room 0 is no limit.
+func aboveRoom(files Files, name string, room int) bool {
+	b, can := files.(Blocks)
+	if !can || room <= 0 {
+		return false
+	}
+	size, _, large := b.ReadBlocks(name)
+	return large && size > uint64(room)*PageSize
 }
 
 // exec is execve: the program of a process is replaced by another one. The

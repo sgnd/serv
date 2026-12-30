@@ -84,7 +84,11 @@ func (m *Machine) begin(program []byte, args, env []string) error {
 		var code []byte
 		found := false
 		if files != nil {
-			code, found = readProgram(files, m.rooted(strings.TrimPrefix(path.Clean("/"+main.loader), "/")), m.Room)
+			name := m.rooted(strings.TrimPrefix(path.Clean("/"+main.loader), "/"))
+			if aboveRoom(files, name, m.Room) {
+				return fmt.Errorf("the loader %q is larger than the memory of the app", main.loader)
+			}
+			code, found = files.Read(name)
 			m.charge(uint64(len(code)))
 		}
 		if !found {

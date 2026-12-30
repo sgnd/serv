@@ -482,11 +482,12 @@ func TestALoaderLargerThanTheRoomIsNotRead(t *testing.T) {
 	c.shelf["lib/ld.so"] = elfImage(0x50, "") // what a read of it gives: a loader that starts
 	const room = 1000                         // pages: far less than the loader
 	program := elfImage(0x40, "/lib/ld.so")
-	if _, err := LoadELF(program, nil, nil, nil, c, room); err == nil {
-		t.Error("a program starts with a loader larger than the room")
+	const why = `the loader "/lib/ld.so" is larger than the memory of the app`
+	if _, err := LoadELF(program, nil, nil, nil, c, room); err == nil || err.Error() != why {
+		t.Errorf("a program with a loader larger than the room: %v", err)
 	}
-	if _, err := Start([]Program{{Code: elfImage(0x40, "")}, {Code: program}}, c, room); err == nil {
-		t.Error("a container starts with a loader larger than the room")
+	if _, err := Start([]Program{{Code: elfImage(0x40, "")}, {Code: program}}, c, room); err == nil || err.Error() != why {
+		t.Errorf("a container with a loader larger than the room: %v", err)
 	}
 	if n := c.reads["lib/ld.so"]; n != 0 {
 		t.Errorf("the loader was read whole %d times", n)
