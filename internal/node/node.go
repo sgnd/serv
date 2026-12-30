@@ -40,7 +40,10 @@ type Node struct {
 	sender chain.Address
 	seals  *seal.Log   // opens what was read and seals what is written
 	shut   atomic.Bool // the log got a key that this node has not: it cannot go on, and what it writes does nothing
-	begun  atomic.Bool // it has read the first entry of the log, which says whether the app is private, or saw that there is none
+	// What it applied hashed to the head of the chain once. Until then it
+	// knows nothing of the log it may go by, also not whether the app is
+	// private: it writes nothing.
+	checked atomic.Bool
 	// What it applied does not hash to the head of the chain: the state it
 	// built is not that of the log. It serves the app no more and writes
 	// nothing; started anew, it replays the log.
@@ -313,6 +316,12 @@ func (n *Node) Sync(ctx context.Context) error {
 // syncLog applies the entries of the chain up to its end, or until enough:
 // while others go on writing the end may never come. Several callers may
 // read the same entries at the same time; each is applied once.
+//
+// Each round asks the chain for its head first, and reads no entry that
+// head does not count: once the node has them all, what it applied must
+// hash to that head. Entries that are not those of the chain are found so,
+// also when more come than the head counts. A node that was never checked
+// (see Node.checked) goes on until it is, also while others write.
 func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 	defer func() {
 		if errors.Is(err, ErrDiverged) {
@@ -320,24 +329,30 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 		}
 	}()
 	for began, tries := time.Now(), 0; ; tries++ {
-		from := n.now.Load().next
-		if err := n.readLog(ctx, enough); err != nil {
-			return err
-		}
 		count, head, err := n.chain.Head(ctx, n.app)
 		if err != nil {
 			return fmt.Errorf("reading the chain head: %w", err)
 		}
+		from := n.now.Load().next
+		if err := n.readLog(ctx, enough, count); err != nil {
+			return err
+		}
 		now := n.now.Load()
+		if now.next > from {
+			began = time.Now() // patience is for a node of the chain that shows nothing new
+		}
+		checked := n.checked.Load()
 		switch {
 		case count == now.next && head != now.head:
 			return ErrDiverged
-		case count <= now.next:
-			n.begun.Store(true)
+		case count == now.next:
+			n.checked.Store(true)
+			return nil
+		case count < now.next && checked: // others applied more meanwhile, or this node of the chain is behind the one before
 			return nil
 		case enough != nil && enough():
 			return nil
-		case tries > 0 && now.next > from && enough == nil:
+		case tries > 0 && now.next > from && enough == nil && checked:
 			return nil // others go on writing
 		case tries > 0 && time.Since(began) > patience:
 			return fmt.Errorf("%w: %d of %d", ErrBehind, now.next, count)
@@ -355,19 +370,25 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 // counts.
 var patience = 3 * time.Second
 
-// readLog applies what the chain gives, until that is nothing or enough.
-func (n *Node) readLog(ctx context.Context, enough func() bool) error {
+// readLog applies what the chain gives before entry upto, until that is
+// nothing or enough.
+func (n *Node) readLog(ctx context.Context, enough func() bool, upto uint64) error {
 	for enough == nil || !enough() {
-		entries, err := n.chain.Read(ctx, n.app, n.now.Load().next, readBatch)
+		next := n.now.Load().next
+		if next >= upto {
+			return nil
+		}
+		entries, err := n.chain.Read(ctx, n.app, next, int(min(upto-next, readBatch)))
 		if err != nil {
 			return fmt.Errorf("reading the log: %w", err)
 		}
+		entries = before(entries, upto)
 		if len(entries) == 0 {
 			return nil
 		}
 		err = n.apply(entries)
 		if errors.Is(err, seal.ErrNoKey) { // it may have been named as a reader later
-			if err := n.findKeys(ctx); err != nil {
+			if err := n.findKeys(ctx, upto); err != nil {
 				return err
 			}
 			err = n.apply(entries)
@@ -379,15 +400,19 @@ func (n *Node) readLog(ctx context.Context, enough func() bool) error {
 	return nil
 }
 
-// findKeys reads on to the end of the log, for what it says about keys.
-func (n *Node) findKeys(ctx context.Context) error {
+// findKeys reads on, up to entry upto, for what the log says about keys.
+func (n *Node) findKeys(ctx context.Context, upto uint64) error {
 	for {
 		next := n.now.Load().next
 		from := n.seals.Seen(next)
-		entries, err := n.chain.Read(ctx, n.app, from, readBatch)
+		if from >= upto {
+			return nil
+		}
+		entries, err := n.chain.Read(ctx, n.app, from, int(min(upto-from, readBatch)))
 		if err != nil {
 			return fmt.Errorf("reading the log: %w", err)
 		}
+		entries = before(entries, upto)
 		if len(entries) == 0 {
 			return nil
 		}
@@ -396,6 +421,18 @@ func (n *Node) findKeys(ctx context.Context) error {
 			return fmt.Errorf("%w: asked for entry %d, got others", ErrDiverged, from)
 		}
 	}
+}
+
+// before is entries without those from entry upto on: a node of the chain
+// may give more than it is asked for, and no head that is checked counts
+// them.
+func before(entries []chain.Entry, upto uint64) []chain.Entry {
+	for i, e := range entries {
+		if e.Seq >= upto {
+			return entries[:i]
+		}
+	}
+	return entries
 }
 
 // apply applies entries that follow each other, without those another
@@ -442,7 +479,6 @@ func (n *Node) apply(entries []chain.Entry) error {
 		}
 		n.now.Store(now)
 		n.mu.Unlock()
-		n.begun.Store(true)
 		n.shut.Store(false)
 	}
 	return nil
@@ -548,8 +584,8 @@ func (n *Node) append(ctx context.Context, data []byte) (state.Result, error) {
 	if n.diverged.Load() { // what it would be told back is of a state that is not the log's
 		return state.Result{}, ErrDiverged
 	}
-	if !n.begun.Load() { // it does not know yet whether the app is private: nothing may go out in the open
-		if err := n.syncLog(ctx, n.begun.Load); err != nil && !n.begun.Load() {
+	if !n.checked.Load() { // it does not know yet whether the app is private: nothing may go out in the open
+		if err := n.syncLog(ctx, n.checked.Load); err != nil && !n.checked.Load() {
 			return state.Result{}, err
 		}
 	}
