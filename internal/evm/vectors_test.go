@@ -30,7 +30,8 @@ var keyOf46 = strings.Repeat("46", 32)
 const addressOf46 = "9d8a62f656a8d1615c1294fd71e9cfb3e4855a4f"
 
 // fakeNode is a node of a chain that answers each call with what answer
-// gives for its method and parameters; nil answers with an error.
+// gives for its method and parameters; nil answers with an error, and a
+// refusal with that one.
 func fakeNode(t *testing.T, answer func(method string, params []json.RawMessage) any) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +44,10 @@ func fakeNode(t *testing.T, answer func(method string, params []json.RawMessage)
 			return
 		}
 		reply := map[string]any{"jsonrpc": "2.0", "id": 1}
-		if result := answer(call.Method, call.Params); result != nil {
+		result := answer(call.Method, call.Params)
+		if r, ok := result.(refusal); ok {
+			reply["error"] = map[string]any{"code": r.code, "message": r.message}
+		} else if result != nil {
 			reply["result"] = result
 		} else {
 			reply["error"] = map[string]any{"code": -32601, "message": "not answered by this test"}
@@ -63,6 +67,7 @@ type sent struct {
 	mu        sync.Mutex
 	raw, data string
 	receipt   func() any // the receipt it answers with instead; nil: one in a block at once
+	newest    func() any // the number of its newest block; nil: it does not tell
 }
 
 // node is a node of chain 1 that takes a transaction at nonce and answers
@@ -98,6 +103,10 @@ func (s *sent) node(t *testing.T, nonce, base string, logs []any) string {
 				return nil
 			}
 			return "0x" + strings.Repeat("ab", 32)
+		case "eth_blockNumber":
+			if s.newest != nil {
+				return s.newest()
+			}
 		case "eth_getTransactionReceipt":
 			if s.receipt != nil {
 				return s.receipt()
