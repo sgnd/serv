@@ -76,6 +76,12 @@ func hostQueuePush(nptr unsafe.Pointer, nlen uint32, vptr unsafe.Pointer, vlen u
 //go:wasmimport serv queue_pop
 func hostQueuePop(nptr unsafe.Pointer, nlen uint32, ptr unsafe.Pointer, size uint32) int64
 
+//go:wasmimport serv blob_get
+func hostBlobGet(sptr unsafe.Pointer, ptr unsafe.Pointer, size uint32) int64
+
+//go:wasmimport serv blob_put
+func hostBlobPut(ptr unsafe.Pointer, size uint32, sptr unsafe.Pointer)
+
 //go:wasmimport serv sql
 func hostSQL(write uint32, sptr unsafe.Pointer, slen uint32, aptr unsafe.Pointer, alen uint32) int64
 
@@ -233,6 +239,20 @@ func QueuePush(name string, message []byte) {
 func QueuePop(name string) ([]byte, bool) {
 	q := []byte(name)
 	return find(func(buf []byte) int64 { return hostQueuePop(ptr(q), uint32(len(q)), ptr(buf), uint32(len(buf))) })
+}
+
+// BlobGet returns the blob whose SHA-256 is sum: one that BlobPut kept, or one
+// that came from outside, such as a part of a file of the app's site.
+func BlobGet(sum [32]byte) ([]byte, bool) {
+	return find(func(buf []byte) int64 { return hostBlobGet(unsafe.Pointer(&sum[0]), ptr(buf), uint32(len(buf))) })
+}
+
+// BlobPut keeps data as a blob and returns its SHA-256, the address BlobGet
+// finds it by. The same data is kept once. A blob is at most 48 KiB, with more
+// the call fails: keep a larger file as several.
+func BlobPut(data []byte) (sum [32]byte) {
+	hostBlobPut(ptr(data), uint32(len(data)), unsafe.Pointer(&sum[0]))
+	return sum
 }
 
 // Exec runs SQL that writes to the app's database: one statement with

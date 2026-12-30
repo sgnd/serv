@@ -1,6 +1,8 @@
 package wasm
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -21,6 +23,8 @@ var (
 	cacheSet  = imported{"serv", "cache_set", tI32 + tI32 + tI32 + tI32 + tI64, ""}
 	queuePush = imported{"serv", "queue_push", tI32 + tI32 + tI32 + tI32, ""}
 	queuePop  = imported{"serv", "queue_pop", tI32 + tI32 + tI32 + tI32, tI64}
+	blobGet   = imported{"serv", "blob_get", tI32 + tI32 + tI32, tI64}
+	blobPut   = imported{"serv", "blob_put", tI32 + tI32 + tI32, ""}
 )
 
 // counting is a state.Runner that keeps the units of its last call.
@@ -99,6 +103,7 @@ func TestAnAppFromBeforeTheServicesIsUnchanged(t *testing.T) {
 // writes, also when it finds nothing. The steps are written out.
 func TestAServiceIsCharged(t *testing.T) {
 	first, second := "a/"+strings.Repeat("x", 98), "a/"+strings.Repeat("y", 98)
+	sum := sha256.Sum256(make([]byte, 100))
 	for _, tc := range []struct {
 		name    string
 		f       imported
@@ -123,6 +128,9 @@ func TestAServiceIsCharged(t *testing.T) {
 		{"queue_pop into a small buffer", queuePop, first, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(99)},
 			[][]byte{state.EncodeQueuePush("a", make([]byte, 100))}, 50 + 300},
 		{"queue_pop of nothing", queuePop, first, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(100)}, nil, 50 + 300},
+		{"blob_get", blobGet, string(sum[:]), [][]byte{i32c(0), i32c(1024), i32c(64)}, [][]byte{state.EncodeBlobPut(make([]byte, 100))}, 50 + 300 + (32+64)/16},
+		{"blob_get of no blob", blobGet, string(sum[:]), [][]byte{i32c(0), i32c(1024), i32c(64)}, nil, 50 + 300 + 32/16},
+		{"blob_put", blobPut, first, [][]byte{i32c(0), i32c(40), i32c(1024)}, nil, 50 + 4*300 + (32+40)/4 + 40/4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, units := callOnce(tc.f, tc.args...)
@@ -163,6 +171,10 @@ func TestARefusedServiceFailsTheCall(t *testing.T) {
 		{"queue_push of a size that costs more than a request has", queuePush, [][]byte{i32c(0), i32c(1), i32c(0), i32c(-1)}, outOfSteps},
 		{"queue_pop of a name with NUL", queuePop, [][]byte{i32c(0), i32c(2), i32c(1024), i32c(100)}, "holds NUL"},
 		{"queue_pop into a buffer outside of the memory", queuePop, [][]byte{i32c(0), i32c(1), i32c(65535), i32c(100)}, "out of range"},
+		{"blob_put of a blob too long", blobPut, [][]byte{i32c(0), i32c(48<<10 + 1), i32c(1024)}, "above the limit of 49152"},
+		{"blob_put with its hash outside of the memory", blobPut, [][]byte{i32c(0), i32c(1), i32c(65530)}, "out of range"},
+		{"blob_put of a size that costs more than a request has", blobPut, [][]byte{i32c(0), i32c(-1), i32c(1024)}, outOfSteps},
+		{"blob_get of a hash outside of the memory", blobGet, [][]byte{i32c(65530), i32c(1024), i32c(64)}, "out of range"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// kv_set("k", "k"), then the call
@@ -231,22 +243,26 @@ func TestAListIsBounded(t *testing.T) {
 func be(n uint64) string { return string(binary.BigEndian.AppendUint64(nil, n)) }
 
 // Every value of the state after a call that writes to each of the services is
-// written out here. CI runs this on two kinds of processors. When it changes, nodes of the version before do not agree with those of this one.
-// The same call, when it then traps or runs out of steps, leaves nothing.
+// written out here. CI runs this on two kinds of processors. When it changes,
+// nodes of the version before do not agree with those of this one. The same
+// call, when it then traps or runs out of steps, leaves nothing.
 func TestWhatTheServicesLeave(t *testing.T) {
 	const value = "value"
+	sum := sha256.Sum256([]byte(value))
 	uses := cat(
 		i32c(0), i32c(1), i32c(1), i32c(5), i64c(60), []byte{0x10, 0}, // cache_set("k", "value", 60)
 		i32c(0), i32c(1), i32c(1), i32c(5), []byte{0x10, 2}, // queue_push("k", "value")
 		i32c(0), i32c(1), i32c(0), i32c(1), []byte{0x10, 2}, // queue_push("k", "k")
 		i32c(0), i32c(1), i32c(1024), i32c(64), []byte{0x10, 3, 0x1a}, // queue_pop("k"), which takes "value"
+		i32c(1), i32c(5), i32c(1024), []byte{0x10, 4}, // blob_put("value")
 	)
 	want := map[string]string{
-		"c\x00k":             be(260) + value,
-		"m\x00k":             be(1) + be(2), // the queue is from 1 to before 2
-		"q\x00k\x00" + be(1): "k",
+		"c\x00k":                 be(260) + value,
+		"m\x00k":                 be(1) + be(2), // the queue is from 1 to before 2
+		"q\x00k\x00" + be(1):     "k",
+		"b\x00" + string(sum[:]): value,
 	}
-	imports := []imported{cacheSet, kvSet, queuePush, queuePop}
+	imports := []imported{cacheSet, kvSet, queuePush, queuePop, blobPut}
 	for _, tc := range []struct {
 		name string
 		then []byte
@@ -280,6 +296,72 @@ func TestWhatTheServicesLeave(t *testing.T) {
 			after := m.Root()
 			if _, err := m.Query([]byte("GET /\n"), nil, 300); err != nil || m.Root() != after {
 				t.Errorf("a question: %v, changed the state: %v", err, m.Root() != after)
+			}
+		})
+	}
+}
+
+// BenchmarkPriceOfServices tells what a step of each call of a service takes,
+// in ns, with short and with long values, beside 10,000 stored ones. A step is
+// about 10 ns; no work may take more than twice that. Run it on a quiet machine
+// before a release, and change a price in internal/state/price.go or in the
+// call when one breaks the rule.
+//
+//	go test -run xxx -bench PriceOfServices ./internal/wasm
+func BenchmarkPriceOfServices(b *testing.B) {
+	const calls, long = 500, state.MaxValue
+	rt, err := New(b.Context())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() { _ = rt.Close(context.Background()) }() // nothing to do about a failed close in a benchmark
+	sum := sha256.Sum256(make([]byte, long))
+	entries := [][]byte{state.EncodeCacheSet("k", make([]byte, long), 1000), state.EncodeBlobPut(make([]byte, long))}
+	for i := range 10_000 {
+		entries = append(entries, state.EncodeKVSet(fmt.Sprintf("k%06d", i), nil))
+	}
+	for range calls {
+		entries = append(entries, state.EncodeQueuePush("k", make([]byte, long)), state.EncodeQueuePush("s", nil))
+	}
+	data := "ks" + string(sum[:])
+	for _, c := range []struct {
+		name string
+		f    imported
+		args [][]byte
+	}{
+		{"kv_list", kvList, [][]byte{i32c(0), i32c(1), i32c(0), i32c(0), i32c(1024), i32c(60_000)}},
+		{"cache_get long", cacheGet, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(long)}},
+		{"cache_get of nothing", cacheGet, [][]byte{i32c(1), i32c(1), i32c(1024), i32c(long)}},
+		{"cache_set long", cacheSet, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(long), i64c(60)}},
+		{"cache_set short", cacheSet, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(1), i64c(60)}},
+		{"queue_push long", queuePush, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(long)}},
+		{"queue_push short", queuePush, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(1)}},
+		{"queue_pop long", queuePop, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(long)}},
+		{"queue_pop short", queuePop, [][]byte{i32c(1), i32c(1), i32c(1024), i32c(long)}},
+		{"blob_get long", blobGet, [][]byte{i32c(2), i32c(1024), i32c(long)}},
+		{"blob_put long", blobPut, [][]byte{i32c(1024), i32c(long), i32c(60_000)}},
+		{"blob_put short", blobPut, [][]byte{i32c(1024), i32c(1), i32c(60_000)}},
+	} {
+		b.Run(strings.ReplaceAll(c.name, " ", "_"), func(b *testing.B) {
+			body, _ := callOnce(c.f, c.args...)
+			r := &counting{Runtime: rt}
+			m := &state.Machine{Runner: r}
+			for _, e := range slices.Concat(state.EncodeApp(app([]imported{c.f}, []byte(data), bytes.Repeat(body, calls)...)), entries) {
+				if _, err := m.Apply(logchain.Entry{Time: deployTime, Data: e}); err != nil {
+					b.Fatal(err)
+				}
+			}
+			var used int64
+			for b.Loop() {
+				if _, err := m.Query([]byte("GET /\n"), nil, deployTime); err != nil { // its writes are dropped
+					b.Fatal(err)
+				}
+				used += r.used
+			}
+			perStep := float64(b.Elapsed().Nanoseconds()) / (float64(used) / unitsPerStep)
+			b.ReportMetric(perStep, "ns/step")
+			if perStep > 20 {
+				b.Errorf("a step takes %.1f ns", perStep)
 			}
 		})
 	}

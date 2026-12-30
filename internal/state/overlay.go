@@ -19,6 +19,8 @@ type overlay struct {
 	work   uint64 // see SQLWork
 }
 
+var _ Services = (*overlay)(nil) // a runner asks the Store of a call for them
+
 // MaxWritten is the most bytes one call may write, the database aside: every
 // write counts, also one over another.
 const MaxWritten = 64 << 20
@@ -251,6 +253,21 @@ func (o *overlay) QueuePop(name string, room int) ([]byte, bool, error) {
 	}
 	r, err := o.enter(EncodeQueuePop(name))
 	return r.Value, r.Found, err
+}
+
+// BlobGet implements Services.
+func (o *overlay) BlobGet(sum [32]byte) ([]byte, bool) {
+	v, ok := o.get(pBlob + string(sum[:]))
+	return bytes.Clone(v), ok
+}
+
+// BlobPut implements Services.
+func (o *overlay) BlobPut(data []byte) ([32]byte, error) {
+	r, err := o.enter(EncodeBlobPut(data))
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return [32]byte(r.Value), nil
 }
 
 func (o *overlay) Get(key string) ([]byte, bool) {

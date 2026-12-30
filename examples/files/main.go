@@ -1,6 +1,8 @@
 //go:build wasip1
 
-// Files is a small app for serv that keeps files with the services of serv.
+// Files is a small app for serv that keeps files with the services of serv. A
+// file is a blob, and a stored value under its name holds the address of it:
+// the same file under two names is kept once.
 //
 //	POST /files/<name>        the body is the file
 //	GET  /files/<name>        the file
@@ -45,12 +47,17 @@ func handle(r serv.Request) serv.Response {
 	case name == "" || len(name) > 200:
 		return serv.Text(400, "a name is 1 to 200 bytes\n")
 	case r.Method == "POST":
-		serv.Set("file/"+name, r.Body)
+		sum := serv.BlobPut(r.Body)
+		serv.Set("file/"+name, sum[:])
 		serv.CacheSet("latest", []byte(name), 60)
 		serv.QueuePush("new", []byte(name))
 		return serv.Text(201, "kept\n")
 	case r.Method == "GET":
-		data, ok := serv.Get("file/" + name)
+		sum, ok := serv.Get("file/" + name)
+		if !ok || len(sum) != 32 {
+			return serv.Text(404, "no such file\n")
+		}
+		data, ok := serv.BlobGet([32]byte(sum))
 		if !ok {
 			return serv.Text(404, "no such file\n")
 		}

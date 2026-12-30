@@ -138,6 +138,10 @@ type Services interface {
 	// none. A message longer than room is given and stays in the queue. The
 	// message is not to be changed.
 	QueuePop(name string, room int) (message []byte, ok bool, err error)
+	// BlobGet gives the data whose SHA-256 is sum.
+	BlobGet(sum [32]byte) ([]byte, bool)
+	// BlobPut keeps data and gives its SHA-256.
+	BlobPut(data []byte) (sum [32]byte, err error)
 }
 
 // SQLStore is the SQL service as an app sees it during one call. The Store

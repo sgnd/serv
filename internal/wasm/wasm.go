@@ -155,6 +155,8 @@ func newEngine(ctx context.Context) (wazero.Runtime, error) {
 	b.NewFunctionBuilder().WithFunc(hostCacheSet).Export("cache_set")
 	b.NewFunctionBuilder().WithFunc(hostQueuePush).Export("queue_push")
 	b.NewFunctionBuilder().WithFunc(hostQueuePop).Export("queue_pop")
+	b.NewFunctionBuilder().WithFunc(hostBlobGet).Export("blob_get")
+	b.NewFunctionBuilder().WithFunc(hostBlobPut).Export("blob_put")
 	b.NewFunctionBuilder().WithFunc(hostSQL).Export("sql")
 	b.NewFunctionBuilder().WithFunc(hostSQLResult).Export("sql_result")
 	if _, err := b.Instantiate(ctx); err != nil {
@@ -644,6 +646,25 @@ func hostQueuePop(ctx context.Context, m api.Module, nptr, nlen, ptr, size uint3
 	}
 	c.charge(2*state.WriteSteps(0) + uint64(len(message))/rv.BytesAStep)
 	return fill(m, ptr, size, message)
+}
+
+// hostBlobGet gives the data whose SHA-256 is the 32 bytes at sptr.
+func hostBlobGet(ctx context.Context, m api.Module, sptr, ptr, size uint32) int64 {
+	c := current(ctx)
+	v, ok := c.services().BlobGet([32]byte(read(m, sptr, sha256.Size)))
+	return c.give(m, v, ok, sha256.Size, ptr, size)
+}
+
+// hostBlobPut keeps data and writes its SHA-256, under which it is found, to
+// sptr. It costs a write and the hash.
+func hostBlobPut(ctx context.Context, m api.Module, ptr, size, sptr uint32) {
+	c := current(ctx)
+	c.charge(written(sha256.Size+int(size)) + state.HashSteps(uint64(size)))
+	sum, err := c.services().BlobPut(value(m, ptr, size))
+	if err != nil {
+		panic(err.Error())
+	}
+	fill(m, sptr, sha256.Size, sum[:])
 }
 
 // hostSQL runs one SQL request of the app: statements that write (write is

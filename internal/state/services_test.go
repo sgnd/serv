@@ -1,7 +1,10 @@
 package state
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"maps"
 	"math/rand/v2"
 	"slices"
@@ -127,6 +130,13 @@ func TestACallWritesWhatTheEntriesWrite(t *testing.T) {
 				_, _, pop := o.QueuePop("q", 100)
 				return errors.Join(none, push, pop, o.QueuePush("other", nil))
 			}},
+		{"blobs", [][]byte{EncodeBlobPut([]byte("one")), EncodeBlobPut([]byte("one")), EncodeBlobPut(nil)},
+			func(o *overlay) error {
+				_, first := o.BlobPut([]byte("one"))
+				_, again := o.BlobPut([]byte("one"))
+				_, empty := o.BlobPut(nil)
+				return errors.Join(first, again, empty)
+			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			log, m := &Machine{}, &Machine{}
@@ -188,6 +198,7 @@ func TestAServiceRefuses(t *testing.T) {
 		"queue: a name too long":  func(o *overlay) error { return o.QueuePush(long, nil) },
 		"queue: a long message":   func(o *overlay) error { return o.QueuePush("q", large) },
 		"queue: a pop of no name": func(o *overlay) error { _, _, err := o.QueuePop("", 100); return err },
+		"blobs: a blob too long":  func(o *overlay) error { _, err := o.BlobPut(large); return err },
 	} {
 		o := callOn(&Machine{}, 1)
 		if err := write(o); err == nil || len(o.writes) != 0 {
@@ -203,6 +214,7 @@ func TestTheWritesToTheServicesAreBounded(t *testing.T) {
 	for name, write := range map[string]func(o *overlay) error{
 		"cache": func(o *overlay) error { return o.CacheSet("k", value, 1) },
 		"queue": func(o *overlay) error { return o.QueuePush("q", value) },
+		"blobs": func(o *overlay) error { _, err := o.BlobPut(value); return err },
 	} {
 		o := callOn(&Machine{}, 1)
 		most := MaxWritten/MaxValue + 1
@@ -253,5 +265,60 @@ func TestACallPopsInOrder(t *testing.T) {
 	o.commit()
 	if n, other := m.QueueLen("q", 2), m.QueueLen("q2", 2); n != 0 || other != 1 {
 		t.Errorf("after the call %d messages are left and %d in the other queue, want 0 and 1", n, other)
+	}
+}
+
+// A blob is found by the SHA-256 of its data: by the call that kept it, and by
+// others once that call ended.
+func TestACallFindsBlobsByTheirHash(t *testing.T) {
+	m := &Machine{}
+	data := []byte("picture")
+	o := callOn(m, 1)
+	sum, err := o.BlobPut(data)
+	if err != nil || sum != sha256.Sum256(data) {
+		t.Fatalf("kept under %x, %v", sum, err)
+	}
+	if v, ok := o.BlobGet(sum); !ok || !bytes.Equal(v, data) {
+		t.Errorf("the call that kept it finds %q, %v", v, ok)
+	}
+	if v, ok := callOn(m, 1).BlobGet(sum); ok {
+		t.Errorf("another call finds %q before the first ended", v)
+	}
+	o.commit()
+	if v, ok := callOn(m, 1).BlobGet(sum); !ok || !bytes.Equal(v, data) {
+		t.Errorf("once it ended another finds %q, %v", v, ok)
+	}
+	if v, ok := callOn(m, 1).BlobGet(sha256.Sum256(nil)); ok {
+		t.Errorf("a blob nobody kept is %q", v)
+	}
+}
+
+// BenchmarkList tells what a step of a listing takes, in ns, over keys of the
+// machine and over writes of the call, which are put in order each time. A
+// step is about 10 ns; no work may take more than twice that. Run it on a quiet
+// machine before a release, with BenchmarkPriceOfServices of internal/wasm.
+func BenchmarkList(b *testing.B) {
+	const keys = 100_000
+	key := func(i int) string { return fmt.Sprintf("file/%08d", i*7919%keys) }
+	stored, wrote := callOn(&Machine{}, 1), callOn(&Machine{}, 1)
+	for i := range keys {
+		stored.m.set(pKV+key(i), []byte("v"))
+		if err := wrote.Set(key(i), []byte("v")); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for name, o := range map[string]*overlay{"stored": stored, "written": wrote} {
+		b.Run(name, func(b *testing.B) {
+			steps := 0
+			for b.Loop() {
+				n := 0
+				steps += KeySteps * o.List("file/", "", func(string) bool { n++; return n < 1000 })
+			}
+			perStep := float64(b.Elapsed().Nanoseconds()) / float64(steps)
+			b.ReportMetric(perStep, "ns/step")
+			if perStep > 20 {
+				b.Errorf("a step takes %.1f ns", perStep)
+			}
+		})
 	}
 }
