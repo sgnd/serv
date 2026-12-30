@@ -3,6 +3,7 @@ package sqldb
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -62,6 +63,63 @@ func TestWhatDiffersBetweenNodesIsRefused(t *testing.T) {
 		if _, _, _, err := (Engine{}).Exec(img, 1, sql, nil); err == nil {
 			t.Errorf("%s was accepted", sql)
 		}
+	}
+}
+
+// The table functions of PRAGMA are PRAGMA too: SQLite prepares the PRAGMA
+// that one stands for when it is read, and the rules refuse it there. So an app
+// reads none of them, in a question, a write or a view.
+func TestThePragmaTablesAreRefused(t *testing.T) {
+	img, _ := exec(t, nil, 1, `CREATE TABLE t (x)`, "")
+	for _, table := range []string{"pragma_table_info('t')", "pragma_table_xinfo('t')", "pragma_index_list('t')",
+		"pragma_function_list", "pragma_compile_options", "pragma_database_list", "pragma_page_count", "pragma_data_version"} {
+		read := "SELECT * FROM " + table
+		if out, _, err := (Engine{}).Query(img, 1, read, nil); err == nil {
+			t.Errorf("%s: %s", read, out)
+		}
+		if _, out, _, err := (Engine{}).Exec(img, 1, "CREATE TABLE c AS "+read, nil); err == nil {
+			t.Errorf("a write that reads %s: %s", table, out)
+		}
+		if _, out, _, err := (Engine{}).Exec(img, 1, "INSERT INTO t SELECT 1 FROM "+table+" RETURNING *", nil); err == nil {
+			t.Errorf("a write that returns from %s: %s", table, out)
+		}
+		if view, _, _, err := (Engine{}).Exec(img, 1, "CREATE VIEW v AS "+read, nil); err == nil {
+			if out, _, err := (Engine{}).Query(view, 1, "SELECT * FROM v", nil); err == nil {
+				t.Errorf("a view of %s: %s", table, out)
+			}
+		}
+	}
+}
+
+// A panic that is not SQLite's own goes on to the caller, and the database
+// does not keep its memory.
+func TestAPanicOfNoKnownKindClosesTheDatabase(t *testing.T) {
+	db, _, err := open(nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TABLE t (x)"); err != nil {
+		t.Fatal(err)
+	}
+	const mistake = "a mistake of no known kind"
+	got := func() (p any) {
+		defer func() { p = recover() }()
+		_, _ = done(db, mistake, 0, nil)
+		return nil
+	}()
+	if got != mistake {
+		t.Fatalf("done panicked with %v, not with what it was given", got)
+	}
+	used := func() (err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				err = fmt.Errorf("%v", p)
+			}
+		}()
+		return db.Exec("INSERT INTO t VALUES (1)")
+	}()
+	if used == nil {
+		t.Error("the database is open still, with its memory")
 	}
 }
 
