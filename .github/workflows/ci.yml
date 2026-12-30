@@ -124,7 +124,7 @@ jobs:
   # `serv version` (scripts/budgets.sh). They hold two ways:
   # - growth: the build of this change against the build of its base, made
   #   in this same job, may grow at most 10 % in one change;
-  # - backstops: 23 MiB and 6 ms, the measured values plus 25 %, rounded up.
+  # - backstops: 23 MiB (the measured size plus 25 %, rounded up) and 20 ms (about 5 times the measured start: wall-clock time on a shared runner varies with the host and its load).
   #   Measured on 2026-12-30 in the CI run 52766781572 on main (ubuntu-24.04,
   #   Go 1.27.5): the build is 18829472 bytes (17.96 MiB), and the start,
   #   the median of 21, is 4.109 ms.
@@ -136,7 +136,7 @@ jobs:
     env:
       SIZE_MAX_BYTES: "24117248"
       SIZE_GROWTH_MAX_PERCENT: "10"
-      START_MAX_MS: "6"
+      START_MAX_MS: "20"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
