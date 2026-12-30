@@ -959,6 +959,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if !m.Files.Remove(from) { // it came with the program
 			return failed(eROFS), true
 		}
+		for i := range moved.slots { // Files lets go of them under the old name, and lends its copy back
+			moved.slots[i].mine = moved.slots[i].block != nil
+		}
 		if !m.keep(to, moved) {
 			m.FilesLost++
 			return failed(eIO), true
@@ -971,6 +974,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		for _, f := range files { // what is open goes with it
 			if !f.folder && !f.gone && f.name == from {
 				f.name = to
+				if moved.apart && f.parts != nil { // it was kept: the blocks Files has now, not a second copy
+					f.parts = moved
+				}
 			}
 		}
 		return 0, true

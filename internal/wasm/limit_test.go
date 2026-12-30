@@ -409,10 +409,10 @@ func globalsNest(globals, loops int) []byte {
 // must be refused before it compiles.
 func noCompiles(t *testing.T) *Runtime {
 	r := newTestRuntime(t)
-	r.rt = hookedRuntime{r.rt, func([]byte) (wazero.CompiledModule, error) {
+	hookCompile(r, func(wazero.Runtime, []byte) (wazero.CompiledModule, error) {
 		t.Error("the code went to the compiler")
 		return nil, errors.New("not compiled here")
-	}}
+	})
 	return r
 }
 

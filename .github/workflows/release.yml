@@ -1,0 +1,161 @@
+# Kind 9, release and rollback. On a tag v*: build the release archives of
+# serv for Linux (amd64 and arm64, the systems CI tests), check that the
+# version serv prints is the tag, install one as a person would, run it, roll
+# back to the release before it and run that, then roll forward again. The
+# archives and their SHA-256 files are kept as an artifact of the run;
+# release.sh of the kit writes the release entry and attaches them.
+#
+# On a pull request the same runs as a rehearsal: the build of the change is
+# the new release, the build of its base the one rolled back to.
+#
+# The rollback holds what a person keeps between versions: the reading key
+# the new version made is read by the previous one, and again by the new one
+# after the roll forward (serv key prints the same public key each time).
+#
+# The release rolled back to is, in this order: the archive of the previous
+# tag's release, checked against its SHA-256 file; that tag built from
+# source; with no earlier tag at all, the commit before the tag built from
+# source. The log says which.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      ARCH: ${{ matrix.arch }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+
+      - name: Build the archive
+        run: |
+          set -Eeuo pipefail
+          if [ "$GITHUB_EVENT_NAME" = push ]; then name=$GITHUB_REF_NAME; else name=pr-${GITHUB_SHA::12}; fi
+          echo "NAME=$name" >>"$GITHUB_ENV"
+          mkdir -p dist/pack
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/pack/serv ./cmd/serv
+          cp LICENSE README.md dist/pack/
+          archive="serv_${name}_linux_${ARCH}.tar.gz"
+          # The same commit gives the same archive: fixed order, owner and time.
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \
+            -C dist/pack -cf - serv LICENSE README.md | gzip -n >"dist/$archive"
+          (cd dist && sha256sum "$archive" >"$archive.sha256")
+          echo "ARCHIVE=$archive" >>"$GITHUB_ENV"
+          cat "dist/$archive.sha256"
+
+      - name: The version is the tag
+        if: github.event_name == 'push'
+        run: |
+          set -Eeuo pipefail
+          got=$(dist/pack/serv version)
+          [ "$got" = "$GITHUB_REF_NAME" ] || { echo "serv version prints $got, the tag is $GITHUB_REF_NAME: change const version in cmd/serv/main.go first"; exit 1; }
+
+      - name: Get the release before
+        env:
+          # Only a tag reads the previous release; a pull request gets no token.
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/prev"
+          build_prev() {
+            git worktree add --detach "$RUNNER_TEMP/prev-src" "$1"
+            (cd "$RUNNER_TEMP/prev-src" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/prev/serv" ./cmd/serv)
+          }
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "rolled back to: the base of this pull request, $BASE_SHA, built from source"
+            build_prev "$BASE_SHA"
+            exit 0
+          fi
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_SHA^" 2>/dev/null || true)
+          if [ -z "$prev" ]; then
+            echo "rolled back to: no earlier tag; the commit before the tag, built from source"
+            build_prev "$GITHUB_SHA^"
+            exit 0
+          fi
+          archive="serv_${prev}_linux_${ARCH}.tar.gz"
+          if gh release download "$prev" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/prev" -p "$archive" -p "$archive.sha256" 2>/dev/null; then
+            (cd "$RUNNER_TEMP/prev" && sha256sum -c "$archive.sha256")
+            tar -xzf "$RUNNER_TEMP/prev/$archive" -C "$RUNNER_TEMP/prev" serv
+            echo "rolled back to: the release $prev, its archive checked against its SHA-256"
+          else
+            echo "rolled back to: $prev built from source (its release has no $archive)"
+            build_prev "$prev"
+          fi
+
+      - name: Install, run, roll back, roll forward
+        run: |
+          set -Eeuo pipefail
+          home=$(mktemp -d)
+          bin="$home/.local/bin"
+          mkdir -p "$bin"
+          export PATH="$bin:$PATH" HOME="$home" XDG_CONFIG_HOME="$home/.config"
+          # install <archive or program>: as a person does, into ~/.local/bin
+          install_serv() {
+            case $1 in
+              *.tar.gz) tar -xzf "$1" -C "$home" serv && install -m 0755 "$home/serv" "$bin/serv" ;;
+              *) install -m 0755 "$1" "$bin/serv" ;;
+            esac
+            [ "$(command -v serv)" = "$bin/serv" ] || { echo "serv on PATH is $(command -v serv)"; exit 1; }
+          }
+          check_runs() {
+            grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$(serv version)"
+            grep -q '^Usage:' <<<"$(serv help)"
+            if serv nope 2>/dev/null; then echo "an unknown command did not fail"; exit 1; fi
+          }
+
+          (cd dist && sha256sum -c "$ARCHIVE.sha256")
+          install_serv "dist/$ARCHIVE"
+          new=$(serv version)
+          check_runs
+          key=$(serv key 2>/dev/null)
+          [ -n "$key" ] || { echo "serv key printed nothing"; exit 1; }
+          echo "installed $new; it made a reading key"
+
+          install_serv "$RUNNER_TEMP/prev/serv"
+          old=$(serv version)
+          check_runs
+          [ "$(serv key 2>/dev/null)" = "$key" ] || { echo "after the rollback to $old, serv key prints another key: the previous version does not read the key of $new"; exit 1; }
+          echo "rolled back to $old; it reads the same reading key"
+
+          install_serv "dist/$ARCHIVE"
+          [ "$(serv version)" = "$new" ] || { echo "the roll forward did not bring back $new"; exit 1; }
+          check_runs
+          [ "$(serv key 2>/dev/null)" = "$key" ] || { echo "after the roll forward, serv key prints another key"; exit 1; }
+          echo "rolled forward to $new; the same reading key"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            dist/${{ env.ARCHIVE }}
+            dist/${{ env.ARCHIVE }}.sha256
+          if-no-files-found: error
+          retention-days: 30

@@ -1,6 +1,8 @@
 package state
 
 import (
+	"errors"
+	"fmt"
 	"syscall"
 	"testing"
 )
@@ -21,4 +23,15 @@ func TestAPanicOfThisComputerIsNoAnswer(t *testing.T) {
 		}
 	}()
 	_, _ = run(broken{syscall.ENOMEM}, [32]byte{}, nil, Request{}, nil)
+}
+
+// A runner that says this computer failed it stops the node too.
+func TestARunnerThatSaysThisComputerFailedStops(t *testing.T) {
+	failed := fmt.Errorf("%w: no runtime: %w", ErrThisComputer, errors.New("out of maps"))
+	defer func() {
+		if recover() != failed {
+			t.Error("a node whose computer failed the runner went on")
+		}
+	}()
+	_, _ = run(broken{failed}, [32]byte{}, nil, Request{}, nil)
 }

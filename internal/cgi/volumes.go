@@ -171,16 +171,29 @@ func Prepare(ctx context.Context, code []byte, signal int) (files map[string][]b
 	if m.KeepFiles(); m.FilesLost > 0 {
 		return nil, nil, errors.New("it wrote more than can be kept")
 	}
-	files = map[string][]byte{}
+	files, err = prepared(t, kept, maxPrepared)
+	return files, m.Made(), err
+}
+
+// prepared is what a program kept in its files, each read whole. A file in
+// blocks is read at its length, also where it has none, so their lengths
+// together may be most bytes.
+func prepared(t *tree, kept shelves, most uint64) (map[string][]byte, error) {
+	files := map[string][]byte{}
 	names, _ := kept.Keys(filePrefix)
 	for _, key := range names {
 		files[key[len(filePrefix):]] = kept[key]
 	}
 	large, _ := kept.Keys(blockPrefix)
+	total := uint64(0)
 	for _, key := range large {
 		if name := key[len(blockPrefix):]; !strings.Contains(name, "\x00") {
+			size, _ := t.blockSize(name)
+			if total += size; total > most {
+				return nil, fmt.Errorf("its files are longer than %d MiB together", most>>20)
+			}
 			files[name], _ = t.Read(name)
 		}
 	}
-	return files, m.Made(), nil
+	return files, nil
 }

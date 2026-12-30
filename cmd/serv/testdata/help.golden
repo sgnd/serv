@@ -1,0 +1,82 @@
+serv runs apps and their services on a blockchain.
+
+Usage:
+  serv dev    [-addr host:port] [-app name] [-services host:port]
+              [-redis host:port] [-postgres host:port]
+        Run one node on a chain held in memory. Everything is lost on exit.
+        Visitors use -addr. At -services, a local address only, are the
+        services over HTTP: key-value, cache, queue, files, SQL and S3, and
+        new code for the app.
+
+  serv node   -rpc url [-contract 0x...] [-rent 0x...] [-app name] [-addr host:port]
+              [-services host:port] [-redis host:port] [-postgres host:port] [-public]
+              [-owner 0x...]
+        Run one node on an EVM chain. The account's private key is read from
+        the environment variable SERV_KEY. Without -contract a new log
+        contract is put on the chain and its address is printed. An app that
+        does not exist yet is created with this account as its owner, and is
+        private unless -public is given: see serv key. An app of another
+        account is run, and written into, only when -owner names that
+        account.
+
+  serv host   -rpc url -contract 0x... -apps file [-rent 0x...] [-addr host:port]
+        Run one node for many apps that are on the chain already: one app on
+        a line of the file, its name, and after it the account it belongs to
+        when that is not this one ("shop 0x..."). An app of another account
+        than the line says is not served; the others are. App shop is served
+        at shop.localhost and the port. Change the file, and apps start and
+        stop; the others go on.
+
+  serv up     [-f serv.yaml | docker-compose.yml]
+        Bring up everything one file describes: for each app, build it, start
+        a node, put its code and its static site on the chain, and serve.
+        The services of a compose file become one app; docker builds them.
+        The code of every app is checked first, as every node checks it
+        before the first call: what fails is refused with the reason, and
+        nothing is written. Run it again after a change: only
+        what changed is written. An app of another account is written into only when the
+        file names it under "owner".
+
+  serv run [-input file] [-limit steps] program [arguments]
+        Run a program in serv's own machine (RISC-V). The program is an
+        ordinary Linux program for 64-bit RISC-V, statically linked (build a
+        Go program with GOOS=linux GOARCH=riscv64), or bare machine code.
+        Every computer takes the same steps and prints the same hash.
+
+  serv court deploy -rpc url -stake wei [-window seconds]
+  serv court post  -rpc url -court 0x... [-input file] program
+  serv court defend -rpc url -court 0x... -id claim [-input file] program
+  serv court watch -rpc url -court 0x... [-input file] [-from id] program
+        deploy: put a new court on the chain; it has no owner.
+        post: run the program, post the hash of the result on the chain with
+        a stake, and answer challenges. watch: run the same program, and
+        challenge a node that posted another result. The chain judges the
+        one step the two differ on; the wrong side loses its stake.
+
+  serv rent deploy -rpc url -token 0x... -floor n -rate n
+  serv rent pay    -rpc url -rent 0x... -contract 0x... -app name -hours n | -months n [-max n]
+  serv rent status -rpc url -rent 0x... -contract 0x... -app name
+        An app is rented by the hour and paid in advance, in a token of the
+        chain (a stablecoin); the people who use the app pay nothing.
+        deploy: put a new rent contract on the chain; this account sets the
+        rate, never below the floor. pay: buy hours (a month is 30 days) for
+        the app of that name in that log contract; it prints the account the
+        app belongs to first, so that a wrong name is seen before the money
+        moves. Anyone may pay, and what was paid is not paid back.
+        Amounts are in the smallest unit of the token. A node started with
+        -rent serves an app only while its rent is paid.
+
+  serv key
+        Print the public reading key of this computer, and make the key when
+        there is none. A private app is sealed on the chain; only its owner
+        and the readers the owner names can read it, among them every node
+        that runs it. Give this key to the owner of an app to be named. The
+        secret part is in a file only you can read, or in SERV_READ_KEY.
+
+  serv deploy [-node url] file
+        Give a running node, at its -services address, the code of the app: WebAssembly, a Linux program
+        for RISC-V, a package, or the archive of a container image. The node writes it to the
+        chain; every node of the app then runs it. Code the check of a node
+        refuses is refused first, with the reason, and the node gets nothing.
+
+  serv version

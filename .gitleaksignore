@@ -1,0 +1,8 @@
+# Findings of the secret scan (.github/workflows/ci.yml, job secrets) that are no secret,
+# one exact fingerprint each (commit:file:rule:line), with the reason.
+#
+# internal/image/compose_test.go, TestTheKeyDoesNotGoToTheChain: a made-up 8-byte
+# value that the test hides in a variable, a file and an image to prove serv refuses
+# to send the key of the account to the chain. It was never a key of any account.
+a6acd5ac00906bedab6c1d2c893bc2f552bde831:internal/image/compose_test.go:generic-api-key:99
+fb00d9274371fe71f59c4f7709ec3b2183e4115f:internal/image/compose_test.go:generic-api-key:96

@@ -1,0 +1,39 @@
+$ serv
+serv: no command given
+
+$ serv nope
+serv: unknown command "nope"; run 'serv help'
+
+$ serv dev -nope
+serv: flag provided but not defined: -nope
+
+$ serv node
+serv: -rpc is required
+
+$ serv host
+serv: -rpc, -contract and -apps are required
+
+$ serv run
+serv: name a program file: a Linux program for 64-bit RISC-V, or bare machine code
+
+$ serv court
+serv: use: serv court deploy|post|defend|watch (see serv help)
+
+$ serv court deploy
+serv: -rpc, a positive -stake in wei and a positive -window are required
+
+$ serv court post
+serv: -rpc and -court are required
+
+$ serv rent
+serv: use: serv rent deploy|pay|status (see serv help)
+
+$ serv rent status
+serv: -rpc is required
+
+$ serv rent status extra
+serv: "extra" is not understood; everything is given with a flag
+
+$ serv deploy
+serv: give one file: serv deploy app.wasm, or image.tar
+
