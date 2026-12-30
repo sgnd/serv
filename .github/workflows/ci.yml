@@ -150,6 +150,29 @@ jobs:
       - name: Run them
         run: SERV_TEST_RISCV="$RUNNER_TEMP/riscv" go test -v -run '^TestOfficialInstructionTests$' ./internal/rv
 
+  # The official image of Postgres for riscv64, unchanged, as the database of
+  # an app: deployed, asked, deployed again in the middle, asked again.
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # postgres:17-alpine (17.12-alpine3.25), the manifest for linux/riscv64
+      POSTGRES: postgres@sha256:e088b536bc7a5d5603613028182e43ea08a875aab57584859559254bcfd1da8d
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      # Docker only fetches the image and writes its archive: it runs nothing.
+      - name: The image
+        run: |
+          docker pull --platform linux/riscv64 "$POSTGRES"
+          docker save -o "$RUNNER_TEMP/postgres.tar" "$POSTGRES"
+      - name: Run it
+        run: SERV_TEST_POSTGRES="$RUNNER_TEMP/postgres.tar" go test -v -timeout 17m -run '^TestPostgresItself$' ./internal/image
+
   # Kind 8, budgets: the size of the release build and the start time of
   # `serv version` (scripts/budgets.sh). They hold two ways:
   # - growth: the build of this change against the build of its base, made
