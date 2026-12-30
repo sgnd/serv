@@ -1,4 +1,4 @@
-# The secret scan of CI (.github/workflows/ci.yml, job secrets): the rules of
+# The secret scan of CI (.github/workflows/ci.yml, jobs secret-scan and secrets): the rules of
 # gitleaks, and one exception. The tests and scripts/walk.sh use the private
 # keys of the first two accounts of every anvil chain; Foundry publishes them,
 # and they hold nothing anywhere but a local chain. Single findings that are no

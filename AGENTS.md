@@ -18,7 +18,7 @@ go vet ./...
 go test ./...
 ```
 
-Tests with a chain or a Redis are skipped unless a variable names it, or `forge build` ran; the message of the skip says which. CI runs on two kinds of processors.
+Tests with a chain or a Redis are skipped unless a variable names it, or `forge build` ran; the message of the skip says which. CI runs on two kinds of processors. CI also scans for secrets: on a pull request its commits (`sh scripts/secret-scan.sh origin/main HEAD` does the same), on a push to `main` the whole history.
 
 The help text, the errors at the door and the agent skill are held to the command by `cmd/serv/contract_test.go` and the golden files in `cmd/serv/testdata`. A change to that output is written anew with `go test ./cmd/serv -run TestOutput -update`; say it in the description.
 
