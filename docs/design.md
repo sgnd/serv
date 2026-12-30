@@ -289,12 +289,23 @@ keyed hash of it, since a guess of a small state could be checked with the
 root itself.
 
 A node never takes silence for "public": it writes in the open only when the
-first entry of the log was, or who runs it says so. But **it believes the
-node of the chain it asks** about who owns an app and what its first entry
-is. One that lies can give a node that starts anew a log of its own making,
-and read what that node then writes. Use a node of the chain that is yours
-or that you trust. A node that runs already sees the lie: every new data key
-must hold the one before it.
+first entry of the log was, or who runs it says so. It reads no entry that
+the head of the log in the contract does not count, and writes nothing until
+what it applied hashed to that head once: a log that is not the chain's is
+refused before anything is written. A node whose log does not hash to the
+head stops serving the app (`503`, and `"diverged": true` in
+`/_serv/status`) and writes nothing; started anew, it replays the log.
+
+Who owns an app and the head of its log come from the node of the chain
+that serv asks. Given several (`rpc: a,b,c`, or `-rpc a,b,c`), all must give
+the same answer at the newest block they all hold, by its hash: a wrong
+answer of one is refused as long as another answers right, and a node that
+is behind holds the others back. **With one address, the node takes its
+answer**: use a node of the chain that is yours or that you trust. A node
+that runs already checks one more thing: every new data key must hold the
+one before it. Not yet: checking the owner and the head with proofs of
+storage against a block header the node checks itself, so that one node of
+the chain is enough.
 
 The reading key is made by Serv, apart from the key of the account: that one
 is secp256k1, which a quantum computer gets from a signature. Neither key is

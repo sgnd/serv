@@ -71,7 +71,7 @@ Docker builds the images for `linux/riscv64`, and is not needed after that. The 
 
 ```yaml
 x-serv:
-  rpc: https://...          # of an EVM chain
+  rpc: https://...          # of an EVM chain; several, separated by commas, must agree
   contract: "0x..."         # the log contract; absent: a new one
   front: web                # the service requests from outside go to, when several have ports
   readers: [node.pub]       # who else can read the app; see "Who can read an app"
@@ -97,7 +97,7 @@ The private key of the account that pays for writes is read from `SERV_KEY`:
 SERV_KEY=<private key> go run ../../cmd/serv up
 ```
 
-The first run puts the log contract on the chain and prints its address; write it into `contract`. A second node on another computer, with its own account, needs that address and the account the app belongs to:
+The first run puts the log contract on the chain and prints its address; write it into `contract`. `rpc` may name several nodes of the chain, separated by commas (`rpc: https://a...,https://b...`): the node reads and writes through the first, and all of them must give the same owner and the same head of the app's log at one block, so that a wrong answer of one of them is refused as long as another answers right. A second node on another computer, with its own account, needs that address and the account the app belongs to:
 
 ```sh
 SERV_KEY=<another key> go run ./cmd/serv node -rpc http://127.0.0.1:8545 -contract <address> -app guestbook -owner <account of the first node> -addr 127.0.0.1:7379

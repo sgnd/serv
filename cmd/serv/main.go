@@ -61,7 +61,9 @@ Usage:
         does not exist yet is created with this account as its owner, and is
         private unless -public is given: see serv key. An app of another
         account is run, and written into, only when -owner names that
-        account.
+        account. -rpc may name several nodes of the chain, separated by
+        commas: the first is read from and written to, and all must give
+        the same owner and head of the app's log, else the node stops.
 
   serv host   -rpc url -contract 0x... -apps file [-rent 0x...] [-addr host:port]
         Run one node for many apps that are on the chain already: one app on
@@ -69,7 +71,7 @@ Usage:
         when that is not this one ("shop 0x..."). An app of another account
         than the line says is not served; the others are. App shop is served
         at shop.localhost and the port. Change the file, and apps start and
-        stop; the others go on.
+        stop; the others go on. -rpc may name several nodes, as for node.
 
   serv up     [-f serv.yaml | docker-compose.yml]
         Bring up everything one file describes: for each app, build it, start
@@ -198,7 +200,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("serv node", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	rpc := fs.String("rpc", "", "JSON-RPC address of an EVM node")
+	rpc := fs.String("rpc", "", rpcHelp)
 	contractHex := fs.String("contract", "", "address of the log contract; empty puts a new one on the chain")
 	app := fs.String("app", "app", "app name")
 	addr := fs.String("addr", "127.0.0.1:7378", "address to listen on")
@@ -239,7 +241,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 func host(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("serv host", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	rpc := fs.String("rpc", "", "JSON-RPC address of an EVM node")
+	rpc := fs.String("rpc", "", rpcHelp)
 	contractHex := fs.String("contract", "", "address of the log contract")
 	list := fs.String("apps", "", "file with one app on a line: its name, and the account it belongs to when that is not this one; it is read again when it changes")
 	addr := fs.String("addr", "127.0.0.1:7378", "address to listen on; app shop is at shop.localhost and that port")
@@ -407,12 +409,24 @@ func openHosted(ctx context.Context, client *evm.Client, app node.App, rent stri
 	return n, free, nil
 }
 
+// rpcHelp is the help of the flag -rpc of the commands that run a node.
+const rpcHelp = "JSON-RPC address of an EVM node; several, separated by commas, must agree on who owns an app and on its log"
+
 // dialEVM connects to the EVM chain at rpc with the account of SERV_KEY.
-// An empty contractHex puts a new log contract on the chain.
+// An empty contractHex puts a new log contract on the chain. rpc may name
+// several nodes of the chain, separated by commas: the first is read from
+// and written to, and all must agree on who owns an app and on its log
+// (see evm.Client.Agree).
 func dialEVM(ctx context.Context, rpc, contractHex string, stdout io.Writer) (*evm.Client, error) {
 	key := os.Getenv("SERV_KEY")
 	if key == "" {
 		return nil, errors.New("set SERV_KEY to the private key of the account that pays for writes")
+	}
+	urls := strings.Split(rpc, ",")
+	for i, url := range urls {
+		if urls[i] = strings.TrimSpace(url); urls[i] == "" {
+			return nil, errors.New("the addresses of the chain are separated by commas, and none is empty")
+		}
 	}
 	var contract chain.Address
 	if contractHex != "" {
@@ -421,7 +435,7 @@ func dialEVM(ctx context.Context, rpc, contractHex string, stdout io.Writer) (*e
 			return nil, err
 		}
 	}
-	client, err := evm.Dial(ctx, rpc, key, contract)
+	client, err := evm.Dial(ctx, urls[0], key, contract)
 	if err != nil {
 		return nil, err
 	}
@@ -430,6 +444,9 @@ func dialEVM(ctx context.Context, rpc, contractHex string, stdout io.Writer) (*e
 			return nil, err
 		}
 		fmt.Fprintf(stdout, "serv: new log contract at %s; use this address from now on\n", contract)
+	}
+	if err := client.Agree(ctx, urls[1:]...); err != nil {
+		return nil, err
 	}
 	return client, nil
 }

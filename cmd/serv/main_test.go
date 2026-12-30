@@ -104,6 +104,21 @@ func TestAnAppOfSomebodyElseBuildsNoRuntime(t *testing.T) {
 	}
 }
 
+// The address of the chain may name several of its nodes, separated by
+// commas; none of them is empty.
+func TestSeveralNodesOfTheChain(t *testing.T) {
+	t.Setenv("SERV_KEY", accountKey)
+	ctx := t.Context()
+	contract := chain.Address{9}.String()
+	if _, err := dialEVM(ctx, fakeChain(t, chain.Address{2})+",", contract, io.Discard); err == nil {
+		t.Error("an empty address was taken")
+	}
+	both := fakeChain(t, chain.Address{2}) + ", " + fakeChain(t, chain.Address{2})
+	if _, err := dialEVM(ctx, both, contract, io.Discard); err != nil {
+		t.Error(err)
+	}
+}
+
 // leb is n in the unsigned LEB128 of WebAssembly.
 func leb(n int) []byte {
 	var b []byte
