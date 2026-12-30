@@ -2,11 +2,36 @@ package cgi
 
 import (
 	"bytes"
+	"encoding/binary"
 	"slices"
 	"testing"
 
 	"github.com/sgnd/serv/internal/rv"
 )
+
+// What a program kept in blocks is read whole once it was prepared, and a
+// file of nothing is read at its length as one that is full: their lengths
+// together have a limit.
+func TestPreparedFilesHaveALimit(t *testing.T) {
+	kept := shelves{filePrefix + "small": []byte("small")}
+	f := &tree{store: kept, pack: &pack{files: map[string][]byte{}, folders: map[string][]string{"": nil}}}
+	for _, name := range []string{"a", "b", "c"} {
+		kept[blockPrefix+name] = binary.BigEndian.AppendUint64(nil, 3*rv.BlockSize)
+	}
+	kept[blockKey("a", 1)] = []byte("data")
+	files, err := prepared(f, kept, 9*rv.BlockSize)
+	switch {
+	case err != nil:
+		t.Fatal(err)
+	case len(files) != 4 || len(files["b"]) != 3*rv.BlockSize || string(files["small"]) != "small":
+		t.Errorf("%d files, b of %d bytes, small is %q", len(files), len(files["b"]), files["small"])
+	case !bytes.Equal(files["a"][rv.BlockSize:rv.BlockSize+5], []byte("data\x00")):
+		t.Errorf("a has %q in its second block", files["a"][rv.BlockSize:rv.BlockSize+5])
+	}
+	if _, err := prepared(f, kept, 9*rv.BlockSize-1); err == nil {
+		t.Error("files longer than the limit together are read")
+	}
+}
 
 // A volume gets the files of the package once; from then on they are those
 // of the app, which may remove them, and another package does not bring
