@@ -43,6 +43,15 @@ const (
 // than the limit set with LimitCost.
 var ErrTooCostly = errors.New("transaction not sent: it could cost too much")
 
+// receiptWait is how long a transaction may take to get into a block. The
+// transactions of a client go one after the other: without an end to the
+// wait, one that no block takes would hold up all that come after it.
+var receiptWait = 5 * time.Minute
+
+// ErrNoReceipt means that a transaction was sent, and that no block took it
+// within the time a client waits.
+var ErrNoReceipt = errors.New("no block has it yet; it was sent and may still get into one, so look for it before you write the same again")
+
 // LimitCost makes the client refuse to send a transaction that could take
 // more than max wei from the account.
 func (c *Client) LimitCost(max *big.Int) { c.maxCost = max }
@@ -556,22 +565,35 @@ func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte, v
 	if err := c.rpc(ctx, &txHash, "eth_sendRawTransaction", "0x"+hex.EncodeToString(raw)); err != nil {
 		return nil, fmt.Errorf("sending the transaction: %w", err)
 	}
+	r, err := c.receiptOf(ctx, txHash)
+	if err != nil {
+		return nil, err
+	}
+	if r.Status != "0x1" {
+		return nil, fmt.Errorf("transaction %s failed on the chain", txHash)
+	}
+	return r, nil
+}
+
+// receiptOf waits until a block has the transaction, for at most receiptWait:
+// then it gives ErrNoReceipt.
+func (c *Client) receiptOf(ctx context.Context, txHash string) (*receipt, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, receiptWait, ErrNoReceipt)
+	defer cancel()
 	tick := time.NewTicker(receiptPoll)
 	defer tick.Stop()
 	for {
 		var r *receipt
-		if err := c.rpc(ctx, &r, "eth_getTransactionReceipt", txHash); err != nil {
-			return nil, err
-		}
-		if r != nil {
-			if r.Status != "0x1" {
-				return nil, fmt.Errorf("transaction %s failed on the chain", txHash)
-			}
+		err := c.rpc(ctx, &r, "eth_getTransactionReceipt", txHash)
+		if err == nil && r != nil {
 			return r, nil
+		}
+		if err != nil && ctx.Err() == nil {
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("waiting for transaction %s: %w", txHash, ctx.Err())
+			return nil, fmt.Errorf("waiting for transaction %s: %w", txHash, context.Cause(ctx))
 		case <-tick.C:
 		}
 	}

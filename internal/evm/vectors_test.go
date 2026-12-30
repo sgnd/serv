@@ -2,6 +2,7 @@ package evm
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,7 +11,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sgnd/serv/internal/chain"
 )
@@ -59,6 +62,7 @@ func hexWord(tail string) string { return strings.Repeat("0", 64-len(tail)) + ta
 type sent struct {
 	mu        sync.Mutex
 	raw, data string
+	receipt   func() any // the receipt it answers with instead; nil: one in a block at once
 }
 
 // node is a node of chain 1 that takes a transaction at nonce and answers
@@ -95,6 +99,9 @@ func (s *sent) node(t *testing.T, nonce, base string, logs []any) string {
 			}
 			return "0x" + strings.Repeat("ab", 32)
 		case "eth_getTransactionReceipt":
+			if s.receipt != nil {
+				return s.receipt()
+			}
 			return map[string]any{"status": "0x1", "logs": logs}
 		}
 		return nil
@@ -145,6 +152,43 @@ func TestSigningAnEIP1559Transaction(t *testing.T) {
 	}
 	if raw, _ := s.got(); raw != want {
 		t.Errorf("signed\n got %s\nwant %s", raw, want)
+	}
+}
+
+// A transaction that no block takes ends in an error that says so, and does
+// not hold up the one after it.
+func TestTheWaitForAReceiptEnds(t *testing.T) {
+	defer func(was time.Duration) { receiptWait = was }(receiptWait)
+	receiptWait = 50 * time.Millisecond
+	var taken atomic.Bool
+	s := sent{receipt: func() any {
+		if taken.Load() {
+			return map[string]any{"status": "0x1"}
+		}
+		return json.RawMessage("null") // as a node of a chain answers while no block has it
+	}}
+	c, err := Dial(t.Context(), s.node(t, "0x0", "0x1", nil), keyOf46, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	err = c.Send(ctx, to35, nil)
+	if !errors.Is(err, ErrNoReceipt) || !strings.Contains(err.Error(), "0x"+strings.Repeat("ab", 32)) {
+		t.Errorf("no block takes the transaction: %v; want ErrNoReceipt and the hash of the transaction", err)
+	}
+	taken.Store(true)
+	if err := c.Send(ctx, to35, nil); err != nil {
+		t.Errorf("the transaction after it: %v", err)
+	}
+
+	// Who asked went away: that is another error.
+	taken.Store(false)
+	receiptWait = time.Minute
+	gone, leave := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer leave()
+	if err := c.Send(gone, to35, nil); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNoReceipt) {
+		t.Errorf("who asked went away: %v, want its own deadline", err)
 	}
 }
 
