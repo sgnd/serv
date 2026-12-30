@@ -1,0 +1,244 @@
+package evm
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sgnd/serv/internal/chain"
+)
+
+// These tests need no chain. Their expected bytes were not made by this
+// package: the signed transaction of EIP-155 is the example of that
+// proposal, and the rest was computed apart from this code (Keccak-256,
+// RLP and RFC 6979 signatures written anew), from the ABI specification.
+
+// keyOf46 is the private key of the example of EIP-155, 32 bytes of 0x46.
+var keyOf46 = strings.Repeat("46", 32)
+
+// addressOf46 is the account of keyOf46, as EIP-155 gives it.
+const addressOf46 = "9d8a62f656a8d1615c1294fd71e9cfb3e4855a4f"
+
+// fakeNode is a node of a chain that answers each call with what answer
+// gives for its method and parameters; nil answers with an error.
+func fakeNode(t *testing.T, answer func(method string, params []json.RawMessage) any) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var call struct {
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		reply := map[string]any{"jsonrpc": "2.0", "id": 1}
+		if result := answer(call.Method, call.Params); result != nil {
+			reply["result"] = result
+		} else {
+			reply["error"] = map[string]any{"code": -32601, "message": "not answered by this test"}
+		}
+		_ = json.NewEncoder(w).Encode(reply)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// hexWord is tail as an ABI word in hex, filled with zeros on the left.
+func hexWord(tail string) string { return strings.Repeat("0", 64-len(tail)) + tail }
+
+// sent keeps what a transaction to its node was: the raw bytes, and the
+// call data the gas was estimated for.
+type sent struct {
+	mu        sync.Mutex
+	raw, data string
+}
+
+// node is a node of chain 1 that takes a transaction at nonce and answers
+// with a receipt that holds logs. base is the base fee of its blocks;
+// empty, they have none.
+func (s *sent) node(t *testing.T, nonce, base string, logs []any) string {
+	return fakeNode(t, func(method string, params []json.RawMessage) any {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		switch method {
+		case "eth_chainId":
+			return "0x1"
+		case "eth_getTransactionCount":
+			return nonce
+		case "eth_estimateGas":
+			var call struct{ Data string }
+			if err := json.Unmarshal(params[0], &call); err != nil {
+				return nil
+			}
+			s.data = call.Data
+			return "0x445c" // 17500; with the margin of a fifth, 21000
+		case "eth_getBlockByNumber":
+			if base == "" {
+				return map[string]any{}
+			}
+			return map[string]any{"baseFeePerGas": base}
+		case "eth_gasPrice":
+			return "0x4a817c800" // 20 gwei
+		case "eth_maxPriorityFeePerGas":
+			return "0x1"
+		case "eth_sendRawTransaction":
+			if err := json.Unmarshal(params[0], &s.raw); err != nil {
+				return nil
+			}
+			return "0x" + strings.Repeat("ab", 32)
+		case "eth_getTransactionReceipt":
+			return map[string]any{"status": "0x1", "logs": logs}
+		}
+		return nil
+	})
+}
+
+func (s *sent) got() (raw, data string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.raw, s.data
+}
+
+var to35 = chain.Address(bytes.Repeat([]byte{0x35}, 20))
+
+// The example of EIP-155: nonce 9, 20 gwei, 21000 gas, 1 ether to
+// 0x3535…35, no data, chain 1.
+func TestSigningMatchesEIP155(t *testing.T) {
+	const want = "0xf86c098504a817c800825208943535353535353535353535353535353535353535880de0b6b3a76400008025a028ef61340bd939bc2195fe537567866003e1a15d3c71ff63e1590620aa636276a067cbe9d8997f761aecb703304b3800ccf555c9f3dc64214b297fb1966a3b6d83"
+	var s sent
+	c, err := Dial(t.Context(), s.node(t, "0x9", "", nil), keyOf46, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Address().String(); got != "0x"+addressOf46 {
+		t.Errorf("the account of the key = %s, want 0x%s", got, addressOf46)
+	}
+	if err := c.SendValue(t.Context(), to35, nil, big.NewInt(1e18)); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := s.got(); raw != want {
+		t.Errorf("signed\n got %s\nwant %s", raw, want)
+	}
+}
+
+// A transaction of EIP-1559 on chain 1, at a base fee of 1 and a tip of 1:
+// its ceiling is twice the base fee and the tip, 3. What is signed is
+// 0x02 ‖ rlp([1, 0, 1, 3, 21000, 0x3535…35, 0, "", []]), that is
+// 02df018001038252089435353535353535353535353535353535353535358080c0.
+func TestSigningAnEIP1559Transaction(t *testing.T) {
+	const want = "0x02f862018001038252089435353535353535353535353535353535353535358080c001a081d573ac35d49183a5960b81b62e615a9d719451470e6f29e85b981934bf8d7aa04e2b512b630a44726eab503dfd67b8d695edc68193da7edee68ff5904882a4d7"
+	var s sent
+	c, err := Dial(t.Context(), s.node(t, "0x0", "0x1", nil), keyOf46, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Send(t.Context(), to35, nil); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := s.got(); raw != want {
+		t.Errorf("signed\n got %s\nwant %s", raw, want)
+	}
+}
+
+// The selectors and the event of ServLog: Keccak-256 of their signatures.
+func TestTheSelectorsOfServLog(t *testing.T) {
+	for signature, c := range map[string]struct {
+		got  []byte
+		want string
+	}{
+		"create(bytes32)":       {selCreate, "7368a8ce"},
+		"append(bytes32,bytes)": {selAppend, "039d31e9"},
+		"apps(bytes32)":         {selApps, "38bb6def"},
+		"Appended(bytes32,uint64,address,uint64,bytes)": {topicAppend, "472e295b62b9ec90c8145fdd6040bec59ee861b32a138b5a5a8e19b9a70e435c"},
+	} {
+		if got := hex.EncodeToString(c.got); got != c.want {
+			t.Errorf("%s = %s, want %s", signature, got, c.want)
+		}
+	}
+}
+
+// An append as the contract is called with it, and the entry read from the
+// event in its receipt, both written out by hand from the ABI.
+func TestAnAppendInTheFormOfTheABI(t *testing.T) {
+	contract := chain.Address{0xc0}
+	app := "07" + strings.Repeat("00", 31)
+	hi := "6869" + strings.Repeat("00", 30) // "hi", filled up to a word
+	wantCall := "0x039d31e9" + app +
+		hexWord("40") + // where the bytes begin
+		hexWord("2") + // how many there are
+		hi
+	event := map[string]any{
+		"address": contract.String(),
+		"topics": []string{
+			"0x472e295b62b9ec90c8145fdd6040bec59ee861b32a138b5a5a8e19b9a70e435c",
+			"0x" + app,
+			"0x" + hexWord("5"),         // seq
+			"0x" + hexWord(addressOf46), // sender
+		},
+		"data":        "0x" + hexWord("64") + hexWord("40") + hexWord("2") + hi, // time 100, the bytes
+		"blockNumber": "0x10",
+	}
+	var s sent
+	c, err := Dial(t.Context(), s.node(t, "0x0", "0x1", []any{event}), keyOf46, contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := c.Append(t.Context(), chain.AppID{7}, chain.Address{}, []byte("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, data := s.got(); data != wantCall {
+		t.Errorf("call data\n got %s\nwant %s", data, wantCall)
+	}
+	if e.Seq != 5 || e.Time != 100 || e.Sender.String() != "0x"+addressOf46 || string(e.Data) != "hi" {
+		t.Errorf("entry = %+v; want seq 5, time 100, sender 0x%s, data hi", e, addressOf46)
+	}
+}
+
+// What apps() answers, written out by hand: the owner, the count and the
+// head, one word each.
+func TestTheAnswerOfApps(t *testing.T) {
+	head := strings.Repeat("ab", 32)
+	var mu sync.Mutex
+	var asked string
+	url := fakeNode(t, func(method string, params []json.RawMessage) any {
+		switch method {
+		case "eth_chainId":
+			return "0x1"
+		case "eth_call":
+			var call struct{ Data string }
+			if err := json.Unmarshal(params[0], &call); err != nil {
+				return nil
+			}
+			mu.Lock()
+			asked = call.Data
+			mu.Unlock()
+			return "0x" + hexWord(addressOf46) + hexWord("3") + head
+		}
+		return nil
+	})
+	c, err := Dial(t.Context(), url, "", chain.Address{0xc0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := c.Owner(t.Context(), chain.AppID{7})
+	if err != nil || owner.String() != "0x"+addressOf46 {
+		t.Errorf("owner = %s, %v", owner, err)
+	}
+	count, got, err := c.Head(t.Context(), chain.AppID{7})
+	if err != nil || count != 3 || hex.EncodeToString(got[:]) != head {
+		t.Errorf("head = %d %x, %v; want 3 %s", count, got, err, head)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := "0x38bb6def07" + strings.Repeat("00", 31); asked != want {
+		t.Errorf("call data %s, want %s", asked, want)
+	}
+}
