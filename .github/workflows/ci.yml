@@ -121,6 +121,35 @@ jobs:
             done
           done
 
+  # The official RISC-V instruction tests on serv's own machine: rv64ui and
+  # rv64um on the bare machine, and those and rv64ua, rv64uc, rv64uf and rv64ud
+  # in Linux mode. The tests are pinned by commit, the compiler and its
+  # assembler by version. official_test.go says what the machine does not have.
+  riscv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: riscv-software-src/riscv-tests
+          ref: 7cd98fb4c6c96ef2b9c98f232a3538d444eb089e
+          path: riscv-tests
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Install the compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-riscv64-unknown-elf=13.2.0-11ubuntu1+12 binutils-riscv64-unknown-elf=2.42-1ubuntu1+6
+      - name: Build the tests
+        run: scripts/riscv-tests.sh riscv-tests "$RUNNER_TEMP/riscv"
+      - name: Run them
+        run: SERV_TEST_RISCV="$RUNNER_TEMP/riscv" go test -v -run '^TestOfficialInstructionTests$' ./internal/rv
+
   # Kind 8, budgets: the size of the release build and the start time of
   # `serv version` (scripts/budgets.sh). They hold two ways:
   # - growth: the build of this change against the build of its base, made
