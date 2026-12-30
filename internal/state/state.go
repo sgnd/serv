@@ -598,6 +598,18 @@ func (m *Machine) deploying() (deploying, bool) {
 	return deploying{sum: [32]byte(v), many: binary.BigEndian.Uint64(v[32:]), size: binary.BigEndian.Uint64(v[40:])}, true
 }
 
+// PartsOf tells how many of the first entries of EncodeApp(code) need not be
+// written: the deploy that began last is of this code, and broke off after
+// them. It is 0 when there is no such deploy.
+func (m *Machine) PartsOf(code []byte) int {
+	d, ok := m.deploying()
+	size := uint64(len(code))
+	if !ok || d.sum != sha256.Sum256(code) || d.many > (size+MaxValue-1)/MaxValue || d.size != min(d.many*MaxValue, size) {
+		return 0
+	}
+	return int(d.many)
+}
+
 // dropParts drops the parts of the code being written.
 func (m *Machine) dropParts() {
 	d, _ := m.deploying()

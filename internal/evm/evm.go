@@ -788,38 +788,93 @@ func (c *Client) sendOne(ctx context.Context, to *chain.Address, data []byte, va
 // ErrNotConfirmed does, when for the time of receiptWait no block had the
 // transaction or the chain did not grow.
 func (c *Client) confirmed(ctx context.Context, txHash string) (*receipt, error) {
+	var r *receipt
+	err := c.await(ctx, func(newest uint64) (inBlock, done bool, err error) {
+		r = nil
+		if err := c.rpc(ctx, &r, "eth_getTransactionReceipt", txHash); err != nil || r == nil {
+			return false, false, err
+		}
+		at, err := parseQuantity(r.BlockNumber)
+		if err != nil || !at.IsUint64() {
+			return false, false, errors.New("the receipt names no block")
+		}
+		return true, newest >= c.reading.Confirmations && at.Uint64() <= newest-c.reading.Confirmations, nil
+	})
+	return r, err
+}
+
+// Settle waits until every transaction this account sent before, by this
+// client or another, is in a block that has the confirmations asked for.
+// What it wrote is then in the log, or never comes. It gives ErrNotConfirmed
+// when that does not happen: see confirmed.
+func (c *Client) Settle(ctx context.Context) error {
+	if c.key == nil {
+		return nil
+	}
+	sent, err := c.sentUpTo(ctx, "pending")
+	if err != nil {
+		return err
+	}
+	return c.await(ctx, func(newest uint64) (inBlock, done bool, err error) {
+		if in, err := c.sentUpTo(ctx, "latest"); err != nil || in < sent {
+			return false, false, err
+		}
+		if c.reading.Confirmations == 0 {
+			return true, true, nil
+		}
+		if newest < c.reading.Confirmations {
+			return true, false, nil
+		}
+		in, err := c.sentUpTo(ctx, quantity(newest-c.reading.Confirmations))
+		return true, in >= sent, err
+	})
+}
+
+// sentUpTo is how many transactions of this account there are at a block: a
+// number in hex, "latest", or "pending" for those with no block too.
+func (c *Client) sentUpTo(ctx context.Context, at string) (uint64, error) {
+	var count string
+	if err := c.rpc(ctx, &count, "eth_getTransactionCount", c.from.String(), at); err != nil {
+		return 0, err
+	}
+	n, err := parseQuantity(count)
+	if err != nil || !n.IsUint64() {
+		return 0, fmt.Errorf("eth_getTransactionCount: %q is not a count", count)
+	}
+	return n.Uint64(), nil
+}
+
+// await asks look again and again, with the number of the newest block that
+// all nodes of the chain hold, until it says done. It gives ErrNotConfirmed
+// when for the time of receiptWait what is waited for was in no block, or the
+// chain did not grow. An error of look is no end: what is waited for was sent.
+func (c *Client) await(ctx context.Context, look func(newest uint64) (inBlock, done bool, err error)) error {
 	tick := time.NewTicker(confirmPoll)
 	defer tick.Stop()
 	highest, grew := uint64(0), time.Now()
 	for {
-		// The receipt is asked for after the number: the block that has it
-		// then has at least the blocks on top that the number says.
+		// The number is asked for before the look: a block that is found then
+		// has at least the blocks on top that the number says.
 		newest, err := c.newest(ctx)
-		var r *receipt
 		if err == nil {
-			err = c.rpc(ctx, &r, "eth_getTransactionReceipt", txHash)
-		}
-		if err == nil && r != nil {
-			at, bad := parseQuantity(r.BlockNumber)
-			if bad != nil || !at.IsUint64() {
-				return nil, errors.New("the receipt names no block")
+			var inBlock, done bool
+			inBlock, done, err = look(newest)
+			if err == nil && done {
+				return nil
 			}
-			if newest >= c.reading.Confirmations && at.Uint64() <= newest-c.reading.Confirmations {
-				return r, nil
-			}
-			if newest > highest {
+			if inBlock && newest > highest {
 				highest, grew = newest, time.Now()
 			}
 		}
 		if time.Since(grew) > receiptWait {
 			if err != nil {
-				return nil, fmt.Errorf("%w: %w", ErrNotConfirmed, err)
+				return fmt.Errorf("%w: %w", ErrNotConfirmed, err)
 			}
-			return nil, ErrNotConfirmed
+			return ErrNotConfirmed
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		case <-tick.C:
 		}
 	}

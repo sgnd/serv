@@ -268,7 +268,7 @@ func (n *Node) putObject(w http.ResponseWriter, r *http.Request, path string) {
 		if have {
 			continue
 		}
-		if _, err := n.Write(r.Context(), state.EncodeBlobPut(chunk)); err != nil {
+		if _, err := n.writeAsked(w, r, state.EncodeBlobPut(chunk)); err != nil {
 			s3NotWritten(w, err, "the object could not be written to the log")
 			return
 		}
@@ -281,7 +281,7 @@ func (n *Node) putObject(w http.ResponseWriter, r *http.Request, path string) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if _, err := n.Write(r.Context(), state.EncodeSitePut(path, ctype, parts)); err != nil {
+	if _, err := n.writeAsked(w, r, state.EncodeSitePut(path, ctype, parts)); err != nil {
 		if errors.Is(err, state.ErrBadEntry) {
 			s3Fail(w, http.StatusBadRequest, "InvalidArgument", err.Error())
 			return
@@ -297,7 +297,7 @@ func (n *Node) deleteObject(w http.ResponseWriter, r *http.Request, path string)
 	var ok bool
 	n.View(func(m *state.Machine) { _, ok = m.Site(path) })
 	if ok {
-		if _, err := n.Write(r.Context(), state.EncodeSiteDel(path)); err != nil {
+		if _, err := n.writeAsked(w, r, state.EncodeSiteDel(path)); err != nil {
 			s3NotWritten(w, err, "the object could not be removed")
 			return
 		}

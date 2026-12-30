@@ -287,6 +287,76 @@ func TestNodesAgreeBelowTheConfirmations(t *testing.T) {
 	}
 }
 
+// Settle waits until all that the account sent has the confirmations asked
+// for, and does not wait for ever for what no block takes.
+func TestSettleWaitsForWhatWasSent(t *testing.T) {
+	defer func(poll, wait time.Duration) { confirmPoll, receiptWait = poll, wait }(confirmPoll, receiptWait)
+	confirmPoll = time.Millisecond
+	var mu sync.Mutex
+	newest, takenAt := uint64(9), uint64(12) // the block that takes the last of 7 transactions; 0: none does
+	url := fakeNode(t, func(method string, params []json.RawMessage) any {
+		mu.Lock()
+		defer mu.Unlock()
+		switch method {
+		case "eth_chainId":
+			return "0x1"
+		case "eth_blockNumber":
+			newest++
+			return quantity(newest)
+		case "eth_getTransactionCount":
+			var at string
+			if err := json.Unmarshal(params[1], &at); err != nil {
+				return nil
+			}
+			block := newest
+			if at == "pending" {
+				return "0x7"
+			}
+			if at != "latest" {
+				n, err := parseQuantity(at)
+				if err != nil {
+					return nil
+				}
+				block = n.Uint64()
+			}
+			if takenAt == 0 || block < takenAt {
+				return "0x6"
+			}
+			return "0x7"
+		}
+		return nil
+	})
+	for _, tc := range []struct{ confirmations, until uint64 }{{0, 12}, {3, 15}} {
+		mu.Lock()
+		newest = 9
+		mu.Unlock()
+		c, err := Dial(t.Context(), url, keyOf46, chain.Address{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetReading(Reading{Confirmations: tc.confirmations})
+		if err := c.Settle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		if newest != tc.until {
+			t.Errorf("with %d confirmations settled at block %d, want %d", tc.confirmations, newest, tc.until)
+		}
+		mu.Unlock()
+	}
+	mu.Lock()
+	takenAt = 0
+	mu.Unlock()
+	receiptWait = 200 * time.Millisecond
+	c, err := Dial(t.Context(), url, keyOf46, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Settle(t.Context()); !errors.Is(err, ErrNotConfirmed) {
+		t.Errorf("no block takes it: %v, want ErrNotConfirmed", err)
+	}
+}
+
 // A write is done when its block has the confirmations asked for. When the
 // chain moves to another branch meanwhile, what counts is the block that has
 // the transaction then, and the entry in it.

@@ -364,7 +364,7 @@ names another owner than before starts the app anew.
 
 ## Limits, said plainly
 
-- **Every write is a transaction.** Gas and one block of waiting (about 0.2 to 2 seconds on a layer 2, 12 seconds on Ethereum). The 2 MB example app took 46 transactions to deploy. A busy write path does not fit. A node waits at most five minutes until a block has a transaction; then the write fails with an error that names the transaction, which may still get into a block, and the next write is sent.
+- **Every write is a transaction.** Gas and one block of waiting (about 0.2 to 2 seconds on a layer 2, 12 seconds on Ethereum). The 2 MB example app took 46 transactions to deploy. A busy write path does not fit. A node waits at most five minutes until a block has a transaction; then the write ends with an error that names the transaction and says that it may still count, and the next write is sent. A deploy that broke off goes on after its last part when the same code is given again; the node waits first until all that its account sent has a block.
 - **A node that runs an app reads all of it.** On the chain an app is sealed, see "Private apps"; that it exists, when it writes, and about how much, is seen.
 - **Code must be deterministic.** An app sees the time of its request, a clock that counts its steps and random numbers drawn from the request; it cannot call the network. Ordinary containers are not deterministic, which is why they need the Linux virtual machine above.
 - **Someone must run nodes.** Until the operator network exists, that is you, on any computer. That computer is replaceable; it is not yet "nobody's".

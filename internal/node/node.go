@@ -68,6 +68,7 @@ type Node struct {
 	paidUntil uint64     // what rent answered last
 	writers   map[*writer]bool
 	unsealed  unsealed
+	deploys   map[[32]byte]*deployRun // by the hash of the code; see deployAsked
 
 	// See Ask: the questions in work, and whether one of them is the first.
 	slots, first chan struct{}
@@ -202,6 +203,10 @@ func (n *Node) SetReaders(ctx context.Context, readers []seal.Public) (changed b
 // that follows the log then runs the same code. Code the node's check refuses
 // is not written, and neither is any code of a node without a check: on the
 // chain it would stay for good.
+//
+// A deploy of the same code that broke off goes on from where it stopped:
+// its parts are paid for. Code that is the app already is deployed anew,
+// which starts its program anew.
 func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 	if len(code) == 0 || len(code) > state.MaxApp {
 		return [32]byte{}, codeRefused{fmt.Errorf("app code must be 1 to %d bytes", state.MaxApp)}
@@ -215,7 +220,14 @@ func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 	if err := check(code); err != nil {
 		return [32]byte{}, codeRefused{err}
 	}
+	if err := n.settle(ctx); err != nil {
+		return [32]byte{}, err
+	}
+	if err := n.syncLog(ctx, nil); err != nil {
+		return [32]byte{}, err
+	}
 	entries := state.EncodeApp(code)
+	n.View(func(m *state.Machine) { entries = entries[m.PartsOf(code):] })
 	for i, e := range entries {
 		if _, err := n.Write(ctx, e); err != nil {
 			if i == len(entries)-1 {
@@ -225,6 +237,23 @@ func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 		}
 	}
 	return sha256.Sum256(code), nil
+}
+
+// settler is a chain.Chain that can wait until all that its account sent
+// counts, or is known not to.
+type settler interface {
+	Settle(ctx context.Context) error
+}
+
+// settle waits for what this account sent before, by this process or an
+// earlier one: only then does the log tell what is written already.
+func (n *Node) settle(ctx context.Context) error {
+	if c, ok := n.chain.(settler); ok {
+		if err := c.Settle(ctx); err != nil {
+			return fmt.Errorf("waiting for what this account sent before: %w", err)
+		}
+	}
+	return nil
 }
 
 // File is one file of a site to deploy.
@@ -238,6 +267,9 @@ type File struct {
 // second run with the same files writes nothing. It returns how many
 // entries it wrote.
 func (n *Node) DeploySite(ctx context.Context, files map[string]File) (int, error) {
+	if err := n.settle(ctx); err != nil {
+		return 0, err
+	}
 	if err := n.syncLog(ctx, nil); err != nil {
 		return 0, err
 	}

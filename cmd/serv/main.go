@@ -925,7 +925,7 @@ func webServer(h http.Handler) *http.Server {
 		Handler:           h,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       2 * time.Minute,
-		WriteTimeout:      10 * time.Minute, // a deploy is many transactions
+		WriteTimeout:      10 * time.Minute, // a node takes it off a write while the chain works on that
 		IdleTimeout:       2 * time.Minute,
 	}
 }
@@ -956,7 +956,10 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	if err != nil {
 		return err
 	}
-	resp, err := (&http.Client{Timeout: 15 * time.Minute}).Do(req)
+	// No time limit: a deploy is many transactions, one after the other, and
+	// takes as long as the chain does. The node ends it when the chain stands
+	// still.
+	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
 		return fmt.Errorf("reaching the node: %w", err)
 	}

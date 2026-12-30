@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/state"
@@ -135,7 +136,7 @@ func TestANodeThatDivergedServesNothing(t *testing.T) {
 			t.Errorf("%s: the status = %d %q; want 200 that says it diverged", name, rec.Code, rec.Body.String())
 		}
 	}
-	if (served{n, ctx}).Unpaid() == "" {
+	if (served{n, ctx, ctx}).Unpaid() == "" {
 		t.Error("Redis and Postgres clients are served")
 	}
 	before, _, _ := c.Head(ctx, app)
@@ -651,6 +652,194 @@ func TestADeployAfterOneThatBrokeOff(t *testing.T) {
 		t.Fatalf("the deploy after one that broke off: %v", err)
 	}
 	deploysAgree(t, c, codeOf('b'), broken, n)
+}
+
+// A deploy that broke off goes on from where it stopped when the same code is
+// given again, also by another node: no part of it is sent twice.
+func TestADeployGoesOnFromWhereItStopped(t *testing.T) {
+	for _, stop := range []int{1, 2, 3, 4} { // 4: all parts are there, and the commit is not
+		c := &chain.Mem{}
+		broken := New(&cutIn{Mem: c, at: stop, then: func() error { return errors.New("the connection broke") }}, app, chain.Address{0xa}, nil)
+		broken.SetCheck(anyCode)
+		if _, err := broken.Deploy(t.Context(), codeOf('a')); err == nil {
+			t.Fatalf("stopped at entry %d: the deploy did not fail", stop)
+		}
+		again := New(c, app, chain.Address{0xb}, nil)
+		again.SetCheck(anyCode)
+		if _, err := again.Deploy(t.Context(), codeOf('a')); err != nil {
+			t.Fatalf("stopped at entry %d: the same code again: %v", stop, err)
+		}
+		if got := written(t, c); got != 4 {
+			t.Errorf("stopped at entry %d: %d entries were written, want 4: three parts and the commit", stop, got)
+		}
+		deploysAgree(t, c, codeOf('a'), broken, again)
+	}
+}
+
+// unsettled is a chain that says what its account sent before counts only
+// after a while, and then has it.
+type unsettled struct {
+	*chain.Mem
+	before []byte
+}
+
+func (u *unsettled) Settle(ctx context.Context) error {
+	if u.before == nil {
+		return nil
+	}
+	_, err := u.Append(ctx, app, chain.Address{0xa}, u.before)
+	u.before = nil
+	return err
+}
+
+// What the account sent before a deploy, and nobody saw arrive, is waited for:
+// it may be a part of this deploy.
+func TestADeployWaitsForWhatWasSentBefore(t *testing.T) {
+	c := &unsettled{Mem: &chain.Mem{}, before: state.EncodeApp(codeOf('a'))[0]}
+	n := New(c, app, chain.Address{0xa}, nil)
+	n.SetCheck(anyCode)
+	if _, err := n.Deploy(t.Context(), codeOf('a')); err != nil {
+		t.Fatal(err)
+	}
+	if got := written(t, c.Mem); got != 4 {
+		t.Errorf("%d entries were written, want 4: the first part was sent before", got)
+	}
+}
+
+// held is a chain whose third entry waits until gate is closed, or until who
+// sends it goes away.
+type held struct {
+	*chain.Mem
+	gate    chan struct{}
+	reached chan struct{} // closed when the third entry waits
+
+	mu   sync.Mutex
+	sent int
+}
+
+func (h *held) Append(ctx context.Context, id chain.AppID, sender chain.Address, data []byte) (chain.Entry, error) {
+	h.mu.Lock()
+	h.sent++
+	third := h.sent == 3
+	h.mu.Unlock()
+	if third {
+		close(h.reached)
+		select {
+		case <-h.gate:
+		case <-ctx.Done():
+			return chain.Entry{}, ctx.Err()
+		}
+	}
+	return h.Mem.Append(ctx, id, sender, data)
+}
+
+// A deploy over HTTP goes on when who asked for it goes away, and who asks
+// again gets its outcome: nothing is sent twice. Code that is deployed again
+// on purpose, after somebody was told, is deployed anew.
+func TestADeployOutlivesWhoAskedForIt(t *testing.T) {
+	logged(t)
+	c := &held{Mem: &chain.Mem{}, gate: make(chan struct{}), reached: make(chan struct{})}
+	n := New(c, app, chain.Address{0xa}, nil)
+	n.SetCheck(anyCode)
+	services := n.Services()
+	var once sync.Once
+	left := make(chan struct{}) // closed when the node is done with the first request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		services.ServeHTTP(w, r)
+		once.Do(func() { close(left) })
+	}))
+	t.Cleanup(srv.Close)
+	post := func(ctx context.Context) (string, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/_serv/deploy", bytes.NewReader(codeOf('a')))
+		if err != nil {
+			return "", err
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		said, err := io.ReadAll(resp.Body)
+		return string(said), err
+	}
+	leaving, leave := context.WithCancel(t.Context())
+	gone := make(chan error, 1)
+	go func() { _, err := post(leaving); gone <- err }()
+	<-c.reached
+	leave()
+	if err := <-gone; err == nil {
+		t.Fatal("the first request was answered")
+	}
+	<-left
+	close(c.gate)
+	sum := sha256.Sum256(codeOf('a'))
+	want := hex.EncodeToString(sum[:])
+	if said, err := post(t.Context()); err != nil || said != want {
+		t.Fatalf("asked again: %q, %v; want the hash of the code", said, err)
+	}
+	if got := written(t, c.Mem); got != 4 {
+		t.Errorf("%d entries were written, want 4: the parts are not sent twice", got)
+	}
+	if said, err := post(t.Context()); err != nil || said != want {
+		t.Fatalf("deployed on purpose again: %q, %v", said, err)
+	}
+	if got := written(t, c.Mem); got != 8 {
+		t.Errorf("%d entries after a deploy on purpose, want 8", got)
+	}
+}
+
+// slowChain is a chain that takes its time for each entry.
+type slowChain struct {
+	chain.Chain
+	takes time.Duration
+}
+
+func (s slowChain) Append(ctx context.Context, id chain.AppID, sender chain.Address, data []byte) (chain.Entry, error) {
+	select {
+	case <-time.After(s.takes):
+	case <-ctx.Done():
+		return chain.Entry{}, ctx.Err()
+	}
+	return s.Chain.Append(ctx, id, sender, data)
+}
+
+// A write is answered however long the chain takes for it: the limits of the
+// web server and of the clients of Redis and Postgres are not for that.
+func TestAWriteTakesAsLongAsTheChain(t *testing.T) {
+	defer func(was time.Duration) { messageTime = was }(messageTime)
+	messageTime = 500 * time.Millisecond
+	c := slowChain{&chain.Mem{}, 1200 * time.Millisecond}
+	n := New(c, app, chain.Address{1}, nil)
+
+	srv := httptest.NewUnstartedServer(n.Services())
+	srv.Config.WriteTimeout = messageTime
+	srv.Start()
+	t.Cleanup(srv.Close)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+"/_serv/kv/a", strings.NewReader("v"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := srv.Client().Do(req); err != nil {
+		t.Errorf("PUT: %v", err)
+	} else {
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("PUT: %s", resp.Status)
+		}
+	}
+
+	t.Run("Redis", func(t *testing.T) {
+		_, _, do := redisServerOn(t, c)
+		if said := do("SET", "a", "v"); said != "+OK" {
+			t.Errorf("SET: %q", said)
+		}
+	})
+	t.Run("Postgres", func(t *testing.T) {
+		_, addr := pgServerOn(t, c)
+		if said := pgDial(t, addr).query("CREATE TABLE t (a)"); strings.Contains(said, "E(") {
+			t.Errorf("CREATE TABLE: %q", said)
+		}
+	})
 }
 
 // Two writers deploy at once, and their parts come in turns. The deploy that
