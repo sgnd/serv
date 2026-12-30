@@ -50,7 +50,7 @@ apps:
 | `build`, `build_env` | Command that builds the code, and extra environment for it |
 | `code` | The WebAssembly file of the app |
 | `site` | Folder of the static site |
-| `chain` | `rpc` and `contract` of an EVM chain. Absent: a chain held in memory, lost on exit |
+| `chain` | `rpc` and `contract` of an EVM chain; `confirmations` and `from_block` when it is not a local one (see "On an EVM chain"). Absent: a chain held in memory, lost on exit |
 
 `serv up` checks the code of every app before it writes anything, as every node does before the first call: it rewrites a module so that it counts its steps, compiles it and makes an instance of it, without running any of its code. A module that fails there (one with SIMD, say, one whose types are wrong, one that imports what no node has, or one above a limit, such as code that would take too long to compile) is refused with the reason, and nothing goes to the chain. A Linux program or a package is loaded as Serv's machine loads it when the app starts, and none of it runs: a program for another processor, or one whose loader is not among its files, is refused with the reason too. `serv deploy` checks the same way.
 
@@ -73,6 +73,8 @@ Docker builds the images for `linux/riscv64`, and is not needed after that. The 
 x-serv:
   rpc: https://...          # of an EVM chain; several, separated by commas, must agree
   contract: "0x..."         # the log contract; absent: a new one
+  confirmations: 3          # blocks on top of a block before it counts; absent: none
+  from_block: 1234567       # the block of the log contract; absent: all blocks are searched
   front: web                # the service requests from outside go to, when several have ports
   readers: [node.pub]       # who else can read the app; see "Who can read an app"
   owner: "0x..."            # the account the app belongs to, when it is not yours
@@ -97,7 +99,18 @@ The private key of the account that pays for writes is read from `SERV_KEY`:
 SERV_KEY=<private key> go run ../../cmd/serv up
 ```
 
-The first run puts the log contract on the chain and prints its address; write it into `contract`. `rpc` may name several nodes of the chain, separated by commas (`rpc: https://a...,https://b...`): the node reads and writes through the first. Who owns the app and the head of its log are asked of all of them about one block, the newest that all of them hold, by its hash. All must give the same answer; that block may be at most 8 blocks below the newest one of them holds, and is never older than a block asked about before. Else nothing is answered and the node waits. So the head a node goes by may be up to 8 blocks old, and one address in the list that is behind, or answers so, stops reads and writes until it catches up. A second node on another computer, with its own account, needs that address and the account the app belongs to:
+The first run puts the log contract on the chain and prints its address and its block; write the address into `contract`. `rpc` may name several nodes of the chain, separated by commas (`rpc: https://a...,https://b...`): the node reads and writes through the first. Who owns the app and the head of its log are asked of all of them about one block, the newest that all of them hold, by its hash. All must give the same answer; that block may be at most 8 blocks below the newest one of them holds, and is never older than a block asked about before. Else nothing is answered and the node waits. So the head a node goes by may be up to 8 blocks old, and one address in the list that is behind, or answers so, stops reads and writes until it catches up.
+
+Two more keys are for a chain that is not on your own computer. `serv node` and `serv host` take them as `-confirmations` and `-from-block`, a compose file under `x-serv`:
+
+| Key | What |
+|---|---|
+| `confirmations` | How many blocks have to be on top of a block before what is in it counts. A chain can take back its newest blocks; one that takes back no more than this many takes back nothing your node applied. 0, the default, is right for a local chain. Every write waits for them, and a deploy is many writes, one after the other: choose the smallest number your chain needs. A node of the chain that is no archive answers about the last 128 blocks or so, and refuses a larger number. Do not set it on a chain that makes a block only when somebody writes, such as `anvil` as it starts: the wait would end in an error after five minutes |
+| `from_block` | The block the log contract was put in, which Serv prints with its address. Blocks before it are not searched for entries |
+
+Services that sell access to a chain limit how many blocks one question for logs may span. Serv asks for all blocks at first, and when that is refused, for 10,000 at once and fewer until the service answers. Set `from_block` there: without it a node that starts searches the whole chain in such parts.
+
+A second node on another computer, with its own account, needs the address of the log contract and the account the app belongs to:
 
 ```sh
 SERV_KEY=<another key> go run ./cmd/serv node -rpc http://127.0.0.1:8545 -contract <address> -app guestbook -owner <account of the first node> -addr 127.0.0.1:7379

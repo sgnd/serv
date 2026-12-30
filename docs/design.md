@@ -308,7 +308,11 @@ older than a block asked about before. Else nothing is answered, and the
 node waits. So an answer about another block, or another answer about the
 same block, is refused as long as one of them answers right; the head a
 node goes by may be up to 8 blocks old; and one of them that is behind, or
-answers so, stops reads and writes until it catches up. A node also says in
+answers so, stops reads and writes until it catches up. With `confirmations`
+set, with one address or several, the block is that many below the newest one
+that all of them hold: owner, head and entries are read there, and a write is
+done when its block has as many on top. When the chain moves to another branch
+before that, the write takes the entry of the block that has it then. A node also says in
 its log when the chain counts fewer entries than it did before. **With one
 address, the node takes its answer**: use a node of the chain that is yours or that you trust. A node
 that runs already checks one more thing: every new data key must hold the
