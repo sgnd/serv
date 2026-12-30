@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -688,7 +689,7 @@ func float(text []byte) (float64, bool) {
 	return v, err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && !bytes.ContainsAny(text, "xX_pP")
 }
 
-// floatSteps is what it costs to write one.
+// floatSteps is what it costs to write one, or to count with one.
 const floatSteps = 30
 
 // floatText is how a number with a point is written.
@@ -715,20 +716,114 @@ func floatText(v float64) []byte {
 	return fmt.Appendf(nil, "%se%+d", mantissa, exponent)
 }
 
-// countText is how INCRBYFLOAT writes a number: never with an exponent.
-func countText(v float64) []byte {
-	if v == 0 {
-		return []byte("0")
+// INCRBYFLOAT and HINCRBYFLOAT count as Redis does on x86-64: in the long
+// double of that processor, which has countBits binary digits (a float64 has
+// 53) and exponents from countLeast to countMost, as big.Float counts them.
+// It is done in whole numbers here, so every kind of computer gives the same.
+const (
+	countBits  = 64
+	countMost  = 16384
+	countLeast = -16445
+	// countPoint is how many digits Redis writes after the point.
+	countPoint = 17
+	// countLong is the length from which Redis takes no text as a number.
+	countLong = 5 << 10
+)
+
+// tenTo is 10 to the power of n.
+func tenTo(n int) *big.Int {
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
+}
+
+// count reads a number to count with, rounded once to the nearest there is,
+// and the even one of two. What is no number, has no end, or is too small to
+// be told from 0 is refused.
+func (c *redisCall) count(text []byte) (*big.Float, bool) {
+	if len(text) >= countLong || bytes.ContainsAny(text, "xX_pPiInN") {
+		return nil, false
 	}
-	if math.Abs(v) >= 1<<53 {
-		return strconv.AppendFloat(nil, v, 'f', 0, 64) // all digits it has
+	if _, err := strconv.ParseFloat(string(text), 64); errors.Is(err, strconv.ErrSyntax) {
+		return nil, false
 	}
-	return strconv.AppendFloat(nil, v, 'f', -1, 64)
+	mantissa, after, _ := strings.Cut(strings.ToLower(string(text)), "e")
+	whole, part, _ := strings.Cut(strings.TrimLeft(mantissa, "+-"), ".")
+	digits := strings.TrimLeft(whole+part, "0")
+	v := new(big.Float).SetPrec(countBits)
+	if digits == "" {
+		return v, true
+	}
+	power, _ := strconv.Atoi(after) // 0 without one, and the nearest int for one that is larger
+	power = min(max(power, -4*countMost), 4*countMost) - len(part)
+	// The number is at least 10^(size-1) and below 10^size. The largest there
+	// is, is about 10^4932, the smallest 10^-4951: no work for others.
+	size := len(digits) + power
+	if size > 4933 || size < -4950 {
+		return nil, false
+	}
+	c.spend(floatSteps + 2*uint64(len(digits)+max(power, -power)))
+	n, ok := new(big.Int).SetString(digits, 10)
+	if !ok {
+		return nil, false
+	}
+	if power >= 0 {
+		v.SetInt(n.Mul(n, tenTo(power)))
+	} else { // the two are exact, only what comes out is rounded
+		v.Quo(new(big.Float).SetInt(n), new(big.Float).SetInt(tenTo(-power)))
+	}
+	if exponent := v.MantExp(nil); exponent > countMost || exponent < countLeast {
+		return nil, false
+	}
+	if mantissa[0] == '-' {
+		v.Neg(v)
+	}
+	return v, true
+}
+
+// counted is v and by together, as Redis writes it: never with an exponent,
+// rounded to countPoint digits after the point, without the zeros at the end.
+// ok is false when the sum is too large.
+func (c *redisCall) counted(v, by *big.Float) (text []byte, ok bool) {
+	v = new(big.Float).SetPrec(countBits).Add(v, by)
+	exponent := v.MantExp(nil)
+	if exponent > countMost {
+		return nil, false
+	}
+	// v is n times 2 to the power of shift. n becomes v with the point moved
+	// countPoint digits.
+	shift := exponent - countBits
+	n, _ := new(big.Float).SetMantExp(new(big.Float).Abs(v), -shift).Int(nil)
+	n.Mul(n, tenTo(countPoint))
+	if shift >= 0 {
+		n.Lsh(n, uint(shift))
+	} else {
+		cut := uint(-shift)
+		all := new(big.Int).Set(n)
+		n.Rsh(n, cut)
+		rest := all.Sub(all, new(big.Int).Lsh(n, cut))
+		half := new(big.Int).Lsh(big.NewInt(1), cut-1)
+		if d := rest.Cmp(half); d > 0 || d == 0 && n.Bit(0) == 1 { // nearest, and the even one of two
+			n.Add(n, big.NewInt(1))
+		}
+	}
+	if n.Sign() == 0 {
+		return []byte("0"), true // also for a small number below 0
+	}
+	digits := fmt.Sprintf("%0*d", countPoint+1, n)
+	at := len(digits) - countPoint
+	if v.Sign() < 0 {
+		text = append(text, '-')
+	}
+	text = append(text, digits[:at]...)
+	if part := strings.TrimRight(digits[at:], "0"); part != "" {
+		text = append(append(text, '.'), part...)
+	}
+	c.spend(floatSteps + uint64(len(text)))
+	return text, true
 }
 
 func redisCountFloat(c *redisCall, w [][]byte) {
 	key := string(w[0])
-	by, ok := float(w[1])
+	by, ok := c.count(w[1])
 	if !ok {
 		c.noFloat()
 		return
@@ -736,20 +831,22 @@ func redisCountFloat(c *redisCall, w [][]byte) {
 	if !c.is(key, 's') {
 		return
 	}
-	text, expiry, there := c.text(key)
-	v := 0.0
-	if there {
-		if v, ok = float(text); !ok {
-			c.noFloat()
-			return
-		}
+	was, expiry, there := c.text(key)
+	if !there {
+		was = []byte("0")
 	}
-	if v += by; math.IsInf(v, 0) {
+	v, ok := c.count(was)
+	if !ok {
+		c.noFloat()
+		return
+	}
+	is, ok := c.counted(v, by)
+	if !ok {
 		c.fail("increment would produce NaN or Infinity")
 		return
 	}
-	c.bulk(countText(v))
-	c.setText(key, countText(v), expiry)
+	c.bulk(is)
+	c.setText(key, is, expiry)
 }
 
 // Names.

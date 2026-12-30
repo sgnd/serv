@@ -496,17 +496,16 @@ func redisHCount(c *redisCall, w [][]byte) {
 		c.int(v)
 		is = strconv.AppendInt(nil, v, 10)
 	} else {
-		by, fine := float(w[2])
-		v, good := float(was)
+		by, fine := c.count(w[2])
+		v, good := c.count(was)
 		if !fine || !good {
 			c.noFloat()
 			return
 		}
-		if v += by; math.IsInf(v, 0) {
+		if is, ok = c.counted(v, by); !ok {
 			c.fail("increment would produce NaN or Infinity")
 			return
 		}
-		is = countText(v)
 		c.bulk(is)
 	}
 	items, _ = c.with(items, w[1], is)
