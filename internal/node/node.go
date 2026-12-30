@@ -640,6 +640,9 @@ func (n *Node) append(ctx context.Context, data []byte) (state.Result, error) {
 		defer n.mu.Unlock()
 		delete(n.writers, w)
 	}()
+	if n.diverged.Load() { // another round found it meanwhile
+		return state.Result{}, ErrDiverged
+	}
 	data, err := n.seals.Seal(n.sender, data)
 	if err != nil {
 		return state.Result{}, err

@@ -222,6 +222,67 @@ func TestAWriteWaitsForTheHeadThatCountsIt(t *testing.T) {
 	}
 }
 
+// meanwhile answers Head the first time with what the chain held, after then
+// ran: as when other rounds of the node go on between that answer and the
+// write. The entries from seq from on are not those the chain hashed.
+type meanwhile struct {
+	chain.Chain
+	then  func()
+	asked bool
+	from  uint64
+}
+
+func (m *meanwhile) Head(ctx context.Context, id chain.AppID) (uint64, chain.Hash, error) {
+	count, head, err := m.Chain.Head(ctx, id)
+	if !m.asked {
+		m.asked = true
+		m.then()
+	}
+	return count, head, err
+}
+
+func (m *meanwhile) Read(ctx context.Context, id chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
+	entries, err := m.Chain.Read(ctx, id, from, limit)
+	for i := range entries {
+		if entries[i].Seq >= m.from {
+			entries[i].Data = state.EncodeKVSet("a", []byte("other"))
+		}
+	}
+	return entries, err
+}
+
+// A write that began before another round found that the log does not
+// match is not sent.
+func TestNothingIsSentOnceTheLogDidNotMatch(t *testing.T) {
+	ctx := t.Context()
+	mem := &chain.Mem{}
+	w := New(mem, app, chain.Address{1}, nil)
+	for _, v := range []string{"1", "2"} {
+		if _, err := w.Write(ctx, state.EncodeKVSet("a", []byte(v))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := &meanwhile{Chain: mem, from: 2}
+	n := New(c, app, chain.Address{2}, nil)
+	c.then = func() {
+		if err := n.Sync(ctx); err != nil { // entries 0 and 1 are the chain's
+			t.Error(err)
+		}
+		if _, err := w.Write(ctx, state.EncodeKVSet("a", []byte("3"))); err != nil {
+			t.Error(err)
+		}
+		if err := n.Sync(ctx); !errors.Is(err, ErrDiverged) {
+			t.Errorf("the round after: %v, want ErrDiverged", err)
+		}
+	}
+	if _, err := n.Write(ctx, state.EncodeKVSet("b", []byte("x"))); !errors.Is(err, ErrDiverged) {
+		t.Errorf("the write: %v, want ErrDiverged", err)
+	}
+	if count, _, _ := mem.Head(ctx, app); count != 3 {
+		t.Errorf("%d entries on the chain, want 3: it wrote", count)
+	}
+}
+
 // sending counts the entries sent to the chain.
 type sending struct {
 	chain.Chain
