@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -448,6 +449,106 @@ func TestOldCodeIsForgotten(t *testing.T) {
 			t.Error("the code that runs is gone")
 		}
 	})
+}
+
+// A runtime that cannot be made is a failure of this computer, not of the app:
+// the call that compiles panics with it, as every call that waits for that
+// compile does, so that the node stops.
+func TestNoRuntimeForACompileStopsTheCall(t *testing.T) {
+	r := newTestRuntime(t)
+	r.engine = func(context.Context) (wazero.Runtime, error) { return nil, errors.New("no maps left") }
+	p := func() (p any) {
+		defer func() { p = recover() }()
+		_ = run(r, nothing)
+		return nil
+	}()
+	if failed, ok := p.(error); !ok || !errors.Is(failed, state.ErrThisComputer) {
+		t.Errorf("the call ended with %v, not with a failure of this computer", p)
+	}
+	r.mu.Lock()
+	n := len(r.compiled)
+	r.mu.Unlock()
+	if n != 0 {
+		t.Errorf("it left %d apps", n)
+	}
+}
+
+// A compile that fails, and one that ends after the runtime of apps closed,
+// close the wazero runtime they got.
+func TestACompileThatKeepsNothingClosesItsRuntime(t *testing.T) {
+	t.Run("it fails", func(t *testing.T) {
+		r := newTestRuntime(t)
+		closed := noteRuntimes(r)
+		bad := wasm(sec(secType, functype("", tI32)), sec(secFunction, leb(0)), sec(secCode, code(noLocals(), 0x0b)))
+		if err := run(r, bad); err == nil {
+			t.Fatal("code that does not compile ran")
+		}
+		if got := closed(); !slices.Equal(got, []bool{true}) {
+			t.Errorf("of the runtimes made, closed: %v", got)
+		}
+	})
+	t.Run("it ends after Close", func(t *testing.T) {
+		r := newTestRuntime(t)
+		closed := noteRuntimes(r)
+		began, release := make(chan struct{}), make(chan struct{})
+		hook(r, func([]byte) {
+			close(began)
+			<-release
+		})
+		done := make(chan error, 1)
+		go func() { done <- run(r, nothing) }()
+		within(t, began, "the compile to begin")
+		err := r.Close(t.Context())
+		close(release)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := within(t, done, "the call"); err == nil {
+			t.Error("a call ran after the runtime of apps closed")
+		}
+		if got := closed(); !slices.Equal(got, []bool{true}) {
+			t.Errorf("of the runtimes made, closed: %v", got)
+		}
+	})
+}
+
+// noteRuntimes has each wazero runtime r makes note when it is closed. Call it
+// before any call runs; it tells, for each runtime made, whether it was.
+func noteRuntimes(r *Runtime) func() []bool {
+	var mu sync.Mutex
+	var made []*atomic.Bool
+	engine := r.engine
+	r.engine = func(ctx context.Context) (wazero.Runtime, error) {
+		rt, err := engine(ctx)
+		if err != nil {
+			return nil, err
+		}
+		closed := new(atomic.Bool)
+		mu.Lock()
+		made = append(made, closed)
+		mu.Unlock()
+		return notedRuntime{rt, closed}, nil
+	}
+	return func() []bool {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([]bool, len(made))
+		for i, c := range made {
+			out[i] = c.Load()
+		}
+		return out
+	}
+}
+
+// notedRuntime is a wazero runtime that notes that it was closed.
+type notedRuntime struct {
+	wazero.Runtime
+	closed *atomic.Bool
+}
+
+func (n notedRuntime) Close(ctx context.Context) error {
+	n.closed.Store(true)
+	return n.Runtime.Close(ctx)
 }
 
 // What wazero keeps of the code of an app, its function types too, goes when

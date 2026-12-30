@@ -262,8 +262,17 @@ func (r *Runtime) instance(ctx context.Context, m *module) (instance, error) {
 // compile would take too long (compileLimit), what wazero's compiler refuses,
 // and a module that cannot start as an app: an import no node has, no
 // serv_call, data past its memory. It runs where a node runs apps: on amd64
-// and arm64.
+// and arm64. A failure of this computer is told as an error too.
 func Check(code []byte) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if failed, ok := p.(error); ok && errors.Is(failed, state.ErrThisComputer) {
+				err = failed
+				return
+			}
+			panic(p)
+		}
+	}()
 	ctx := context.Background()
 	r, err := New(ctx)
 	if err != nil {
@@ -367,9 +376,10 @@ func (r *Runtime) build(hash [32]byte, m *module, code []byte) {
 		if ended {
 			return
 		}
-		// CompileModule panicked. Nobody waits for ever, and the calls that
-		// wait get the same panic as this one: a panic of this kind stops the
-		// node, and none of them may answer as if only the app had failed.
+		// The compile panicked, or no runtime could be made for it. Nobody
+		// waits for ever, and the calls that wait get the same panic as this
+		// one: a panic of this kind stops the node, and none of them may
+		// answer as if only the app had failed.
 		m.broke = recover()
 		r.end(hash, m, rt, nil, 0, errors.New("the compile of the app code did not end"))
 		if m.broke != nil {
@@ -382,11 +392,10 @@ func (r *Runtime) build(hash [32]byte, m *module, code []byte) {
 		r.end(hash, m, nil, nil, 0, err)
 		return
 	}
-	rt, err = r.engine(context.Background())
-	if err != nil {
-		ended = true
-		r.end(hash, m, nil, nil, 0, err)
-		return
+	// The runtime is the same for all code: it fails only for a reason of
+	// this computer, so the node stops rather than answer as if the app had.
+	if rt, err = r.engine(context.Background()); err != nil {
+		panic(fmt.Errorf("%w: making a runtime for app code: %w", state.ErrThisComputer, err))
 	}
 	cm, err := rt.CompileModule(context.Background(), counted.code)
 	ended = true

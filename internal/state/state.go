@@ -611,12 +611,16 @@ func (m *Machine) AppHash() ([32]byte, bool) {
 	return [32]byte(h), true
 }
 
+// ErrThisComputer is in what a runner panics with when this computer failed
+// it, and not the app: another node goes on, so this one must stop.
+var ErrThisComputer = errors.New("this computer failed")
+
 // ofThisComputer panics again when a panic says that this computer failed,
 // such as for want of memory: another node goes on, so this one must stop
 // and not answer something else.
 func ofThisComputer(p any) {
 	var system syscall.Errno
-	if err, ok := p.(error); ok && errors.As(err, &system) {
+	if err, ok := p.(error); ok && (errors.As(err, &system) || errors.Is(err, ErrThisComputer)) {
 		panic(p)
 	}
 }
