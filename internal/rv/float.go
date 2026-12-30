@@ -6,11 +6,9 @@ import (
 )
 
 // Floating point (the F and D extensions), in Linux mode only. Every result
-// is the correctly rounded IEEE 754 result, with one exception: a fused
-// multiply-add of singles is rounded twice, so its last bit can differ from
-// a real processor's (it is still the same on every node). Every NaN that
-// comes out is the one canonical NaN, so the bits are the same on every
-// kind of computer a node may run on. Only round-to-nearest-even is there for arithmetic;
+// is the correctly rounded IEEE 754 result. Every NaN that comes out is the
+// one canonical NaN, so the bits are the same on every kind of computer a
+// node may run on. Only round-to-nearest-even is there for arithmetic;
 // conversions to and from whole numbers have all five rounding modes. The exception
 // flags are not kept.
 
@@ -178,6 +176,30 @@ func classify(sign bool, isInf, isNaN, isZero, isSubnormal, quiet bool) uint64 {
 	return 1 << 6
 }
 
+// fmaS is a*b+c of singles, rounded once. The product is exact in a double.
+// The sum may not be: then it is made the odd one of the two doubles around
+// it, which is never half way between two singles, so that rounding it to a
+// single gives what rounding the exact sum gives.
+func fmaS(a, b, c float32) float32 {
+	product, addend := float64(a)*float64(b), float64(c)
+	sum := product + addend
+	if math.IsInf(sum, 0) || sum != sum {
+		return float32(sum)
+	}
+	// What the sum left out, exactly (Knuth's TwoSum).
+	added := sum - product
+	rest := (product - (sum - added)) + (addend - added)
+	if near := math.Float64bits(sum); rest != 0 && near&1 == 0 {
+		if (rest > 0) == (sum > 0) {
+			near++ // the exact sum is further from 0
+		} else {
+			near--
+		}
+		sum = math.Float64frombits(near)
+	}
+	return float32(sum)
+}
+
 // float runs one floating point instruction. x is the value for the integer
 // register rd, when toX is set.
 func (m *Machine) float(in uint32, rs1x uint64) (x uint64, toX bool, why uint64) {
@@ -236,14 +258,14 @@ func (m *Machine) float(in uint32, rs1x uint64) (x uint64, toX bool, why uint64)
 			}
 			m.setD(rd, math.FMA(a, b, c))
 		} else {
-			a, b, c := float64(m.getS(r1)), float64(m.getS(r2)), float64(m.getS(r3))
+			a, b, c := m.getS(r1), m.getS(r2), m.getS(r3)
 			if negProduct {
 				a = -a
 			}
 			if negAddend {
 				c = -c
 			}
-			m.setS(rd, float32(math.FMA(a, b, c)))
+			m.setS(rd, fmaS(a, b, c))
 		}
 		return 0, false, Running
 	case 0x53:
