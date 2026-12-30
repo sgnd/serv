@@ -173,6 +173,38 @@ jobs:
       - name: Run it
         run: SERV_TEST_POSTGRES="$RUNNER_TEMP/postgres.tar" go test -v -timeout 17m -run '^TestPostgresItself$' ./internal/image
 
+  # Images of Python and Node.js for riscv64, unchanged, each with a small web
+  # server: it answers, and two nodes that read the same log have the same
+  # hash of the state after each request.
+  runtimes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # python:3.13-alpine (3.13.18-alpine3.25), the manifest for linux/riscv64
+      PYTHON: python@sha256:9c9e57fce49d9a9fee7097b2a6cfb7e0ecc6ca99591158d5b5ada58dad28f07c
+      # The official image of Node.js is not made for riscv64. This one is
+      # Alpine 3.22 with its own package of Node.js 22: zigbee2mqtt 2.7.0, the
+      # manifest for linux/riscv64. The app in it is not started.
+      NODE: koenkk/zigbee2mqtt@sha256:8b0a6e7deae744d896932b99cd26f8c8a67b9baa4d6a46e6eb55ab591a8b6c95
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      # Docker only fetches the images and writes their archives: it runs nothing.
+      - name: The images
+        run: |
+          docker pull --platform linux/riscv64 "$PYTHON"
+          docker save -o "$RUNNER_TEMP/python.tar" "$PYTHON"
+          docker pull --platform linux/riscv64 "$NODE"
+          docker save -o "$RUNNER_TEMP/node.tar" "$NODE"
+      - name: Run them
+        run: |
+          SERV_TEST_PYTHON="$RUNNER_TEMP/python.tar" SERV_TEST_NODE="$RUNNER_TEMP/node.tar" \
+            go test -v -timeout 17m -run '^TestRuntimesOfImages$' ./internal/image
+
   # Kind 8, budgets: the size of the release build and the start time of
   # `serv version` (scripts/budgets.sh). They hold two ways:
   # - growth: the build of this change against the build of its base, made
