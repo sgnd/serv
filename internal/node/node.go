@@ -61,16 +61,13 @@ type Node struct {
 	// takes to answer them, and never while the chain is asked.
 	applying sync.Mutex
 	machine  state.Machine
-	// The accounts that were said to write to a private app in the open, at
-	// most maxUnsealed. Only apply uses them, with applying held.
-	unsealed     map[chain.Address]bool
-	unsealedFull bool // the limit was reached, and said
 
 	mu        sync.Mutex // held for moments only
 	check     Check      // nil: this node deploys no code
 	rent      Rent       // nil: this node asks no rent
 	paidUntil uint64     // what rent answered last
 	writers   map[*writer]bool
+	unsealed  unsealed
 
 	// See Ask: the questions in work, and whether one of them is the first.
 	slots, first chan struct{}
@@ -314,7 +311,11 @@ func (n *Node) Status() Status {
 
 // Sync applies every entry the chain holds that the node has not applied yet.
 func (n *Node) Sync(ctx context.Context) error {
-	return errors.Join(n.syncLog(ctx, nil), n.readRent(ctx))
+	err := n.syncLog(ctx, nil)
+	if err == nil {
+		n.sayUnsealed(ctx)
+	}
+	return errors.Join(err, n.readRent(ctx))
 }
 
 // syncLog applies the entries of the chain up to its end, or until enough:
@@ -490,7 +491,7 @@ func (n *Node) apply(entries []chain.Entry) error {
 			res, err = n.machine.Apply(opened) // a bad entry is a no-op on every node
 		case errors.Is(err, seal.ErrBad): // so is one that nobody who may write sealed
 			if errors.Is(err, seal.ErrUnsealed) {
-				n.saidUnsealed(e)
+				n.noteUnsealed(e)
 			}
 			err = fmt.Errorf("%w: %w", state.ErrBadEntry, err)
 		case err != nil: // this node cannot go on; the others do
@@ -521,24 +522,70 @@ func (n *Node) apply(entries []chain.Entry) error {
 // about: what a log can make a node hold is limited.
 const maxUnsealed = 64
 
-// saidUnsealed says, once for each account, that its entry e is not sealed in
-// a private app. Such an entry does nothing on any node, so this changes
-// nothing a node computes: it only tells the owner what to do. n.applying is
-// held. After maxUnsealed accounts it says once that it says no more.
-func (n *Node) saidUnsealed(e chain.Entry) {
+// unsealed is what a node knows of the accounts that sent entries in the open
+// to a private app.
+type unsealed struct {
+	accounts map[chain.Address]bool // at most maxUnsealed
+	unsaid   []chain.Entry          // the first entry of each account that Sync has yet to look at, without its data
+	full     bool                   // there were more accounts than are remembered
+	saidFull bool
+}
+
+// noteUnsealed keeps for sayUnsealed that the entry e is not sealed in a
+// private app. Such an entry does nothing on any node, so this changes
+// nothing a node computes.
+func (n *Node) noteUnsealed(e chain.Entry) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	u := &n.unsealed
 	switch {
-	case n.unsealed[e.Sender] || n.unsealedFull:
+	case u.accounts[e.Sender] || u.full:
 		return
-	case len(n.unsealed) == maxUnsealed:
-		n.unsealedFull = true
-		slog.Warn("more accounts write to a private app in the open than this node says; no more accounts are said", "limit", maxUnsealed)
+	case len(u.accounts) == maxUnsealed:
+		u.full = true
 		return
-	case n.unsealed == nil:
-		n.unsealed = map[chain.Address]bool{}
+	case u.accounts == nil:
+		u.accounts = map[chain.Address]bool{}
 	}
-	n.unsealed[e.Sender] = true
-	slog.Warn("a writer sends entries that are not sealed to a private app: its account runs a serv older than v0.21.0 and writes in the open; the node leaves them out; the owner of the app takes that account off as a writer (setWriter in the log contract)",
-		"account", e.Sender.String(), "app", hex.EncodeToString(n.app[:]), "entry", e.Seq)
+	u.accounts[e.Sender] = true
+	e.Data = nil
+	u.unsaid = append(u.unsaid, e)
+}
+
+// writerList is a chain.Chain that can tell whether an account may write to
+// an app now.
+type writerList interface {
+	MayWrite(ctx context.Context, app chain.AppID, account chain.Address) (bool, error)
+}
+
+// sayUnsealed tells the owner what to do about the accounts that sent entries
+// in the open to a private app, once for each. Entries stay in the log for
+// good, and every start reads them again: so it is called when the log was
+// read to its end, not at each try, and says nothing of an account that the
+// chain says is no writer any more. Past maxUnsealed accounts it says once
+// that it says no more.
+func (n *Node) sayUnsealed(ctx context.Context) {
+	n.mu.Lock()
+	u := &n.unsealed
+	unsaid, full := u.unsaid, u.full && !u.saidFull
+	u.unsaid, u.saidFull = nil, u.full
+	n.mu.Unlock()
+	for _, e := range unsaid {
+		if list, ok := n.chain.(writerList); ok {
+			// A chain that does not answer leaves it open: then it is said.
+			if may, err := list.MayWrite(ctx, n.app, e.Sender); err == nil && !may {
+				n.mu.Lock()
+				delete(u.accounts, e.Sender) // it is noted anew should it be a writer again
+				n.mu.Unlock()
+				continue
+			}
+		}
+		slog.Warn("an account sent an entry that is not sealed to a private app: it ran a serv older than v0.21.0 then, which writes in the open; the node leaves the entry out; unless that account runs a newer serv by now, the owner of the app takes it off as a writer (setWriter in the log contract)",
+			"account", e.Sender.String(), "app", hex.EncodeToString(n.app[:]), "entry", e.Seq)
+	}
+	if full {
+		slog.Warn("more accounts sent entries in the open to a private app than this node remembers; no more accounts are said", "limit", maxUnsealed)
+	}
 }
 
 // told keeps what an entry gave back for the writers it may be of. n.mu is held.

@@ -246,6 +246,58 @@ func TestTheAnswerOfApps(t *testing.T) {
 	}
 }
 
+// Who may write to an app is asked of the contract, and its answer is one
+// word, 1 or 0. An answer of another size is none.
+func TestWhoMayWrite(t *testing.T) {
+	var mu sync.Mutex
+	var asked, answer string
+	url := fakeNode(t, func(method string, params []json.RawMessage) any {
+		mu.Lock()
+		defer mu.Unlock()
+		switch method {
+		case "eth_chainId":
+			return "0x1"
+		case "eth_call":
+			var call struct{ Data string }
+			if err := json.Unmarshal(params[0], &call); err != nil {
+				return nil
+			}
+			asked = call.Data
+			return answer
+		}
+		return nil
+	})
+	c, err := Dial(t.Context(), url, "", chain.Address{0xc0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := ParseAddress(addressOf46)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		answer    string
+		may, fail bool
+	}{
+		{answer: "0x" + hexWord("1"), may: true},
+		{answer: "0x" + hexWord("0")},
+		{answer: "0x", fail: true}, // no contract there
+	} {
+		mu.Lock()
+		answer = tc.answer
+		mu.Unlock()
+		may, err := c.MayWrite(t.Context(), chain.AppID{7}, account)
+		if may != tc.may || (err != nil) != tc.fail {
+			t.Errorf("the answer %s: %v, %v; want %v, an error: %v", tc.answer, may, err, tc.may, tc.fail)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := "0xc5cc599307" + strings.Repeat("00", 31) + hexWord(addressOf46); asked != want {
+		t.Errorf("call data %s, want %s", asked, want)
+	}
+}
+
 // Read takes the entries the chain holds now, also those a head read
 // before does not count, and none when the block that head was read at is
 // not on the chain any more.

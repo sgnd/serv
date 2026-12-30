@@ -557,6 +557,111 @@ func TestAnOldWriterIsSaidOnce(t *testing.T) {
 	}
 }
 
+// listed is a chain that tells who may write.
+type listed struct {
+	chain.Chain
+	off map[chain.Address]bool // who may not any more
+	err error                  // what it answers instead, when set
+}
+
+func (l *listed) MayWrite(_ context.Context, _ chain.AppID, account chain.Address) (bool, error) {
+	return !l.off[account], l.err
+}
+
+// Entries that are not sealed stay in the log for good, and every start reads
+// them again. An account that is no writer any more is not said then: there
+// is nothing left to do about it. One that may still write is, and so is one
+// the chain does not answer about.
+func TestAnOldWriterThatWasTakenOffIsNotSaid(t *testing.T) {
+	ctx := t.Context()
+	c, app := &listed{Chain: &chain.Mem{}, off: map[chain.Address]bool{}}, chain.AppID{7}
+	owner, gone, still := chain.Address{1}, chain.Address{2}, chain.Address{3}
+	key := readingKey(t)
+	start := func() *Node {
+		n := New(c, app, owner, nil)
+		n.Read(owner, key)
+		return n
+	}
+	if _, err := start().SetReaders(ctx, []seal.Public{key.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	inTheOpen := func(who chain.Address) {
+		t.Helper()
+		if _, err := c.Append(ctx, app, who, state.EncodeKVSet("k", nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inTheOpen(gone)
+	inTheOpen(still)
+	c.off[gone] = true
+
+	out := logged(t)
+	said := func(who chain.Address) int { return strings.Count(out.String(), "account="+who.String()) }
+	n := start()
+	if err := n.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if said(gone) != 0 || said(still) != 1 {
+		t.Errorf("a start says the account taken off %d times, want 0, and the other %d times, want 1: %s", said(gone), said(still), out)
+	}
+
+	// Made a writer again, and still in the open: now it is said.
+	delete(c.off, gone)
+	inTheOpen(gone)
+	if err := n.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if said(gone) != 1 || said(still) != 1 {
+		t.Errorf("a writer again: said %d and %d times, want once each: %s", said(gone), said(still), out)
+	}
+
+	c.off[gone], c.err = true, errors.New("no answer")
+	if err := start().Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if said(gone) != 2 {
+		t.Errorf("the chain does not answer who may write: said %d times, want 2: %s", said(gone), out)
+	}
+}
+
+// A host tries an app that does not start again and again, each time with a
+// new node that reads the log from its beginning: the tries say nothing of
+// the accounts that write in the open.
+func TestAnOldWriterIsNotSaidAtEachTry(t *testing.T) {
+	ctx := t.Context()
+	c, app := &chain.Mem{}, chain.AppID{7}
+	owner, second, old := chain.Address{1}, chain.Address{2}, chain.Address{3}
+	mine, hers := readingKey(t), readingKey(t)
+	a := New(c, app, owner, nil)
+	a.Read(owner, mine)
+	if _, err := a.SetReaders(ctx, []seal.Public{mine.Public(), hers.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Append(ctx, app, old, state.EncodeKVSet("k", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SetReaders(ctx, []seal.Public{mine.Public()}); err != nil { // she cannot read on
+		t.Fatal(err)
+	}
+	out := logged(t)
+	for range 3 {
+		b := New(c, app, second, nil)
+		b.Read(owner, hers)
+		if err := b.Sync(ctx); !errors.Is(err, seal.ErrNoKey) {
+			t.Fatalf("Sync gave %v, want ErrNoKey", err)
+		}
+		if b.Status().Applied < 2 {
+			t.Fatalf("it stopped at entry %d, before the one in the open", b.Status().Applied)
+		}
+	}
+	if n := strings.Count(out.String(), "account="); n != 0 {
+		t.Errorf("three tries said %d lines, want none: %s", n, out)
+	}
+}
+
 // What a log can make a node hold is limited: accounts that write in the open
 // are remembered up to a number, and the node says so once when that is reached.
 func TestOldWritersAreNotRememberedWithoutLimit(t *testing.T) {
@@ -577,7 +682,7 @@ func TestOldWritersAreNotRememberedWithoutLimit(t *testing.T) {
 	if err := a.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(a.unsealed); n != maxUnsealed {
+	if n := len(a.unsealed.accounts); n != maxUnsealed {
 		t.Errorf("%d accounts are remembered, at most %d", n, maxUnsealed)
 	}
 	if n, want := strings.Count(out.String(), "level=WARN"), maxUnsealed+1; n != want {

@@ -328,6 +328,19 @@ func (c *Client) Owner(ctx context.Context, app chain.AppID) (chain.Address, err
 	return chain.Address(raw[12:32]), nil
 }
 
+// MayWrite reports whether account may write to the log of app now, as the
+// node of this client says.
+func (c *Client) MayWrite(ctx context.Context, app chain.AppID, account chain.Address) (bool, error) {
+	out, err := c.Call(ctx, c.contract, CallData("writers(bytes32,address)", Bytes32(app), Word(account[:])))
+	if err != nil {
+		return false, err
+	}
+	if len(out) != 32 {
+		return false, fmt.Errorf("writers() returned %d bytes, want 32: is %s a ServLog contract?", len(out), c.contract)
+	}
+	return out[31] != 0, nil
+}
+
 // Agree has Owner and Head answer only what the nodes of the chain at urls
 // answer too, at a block all of them hold and agree on: a wrong answer of
 // one node about who owns an app, or about its log, is refused as long as

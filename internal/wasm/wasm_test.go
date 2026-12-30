@@ -277,20 +277,24 @@ func TestAnAppUsesTheSQLService(t *testing.T) {
 // Two apps of a host that start together make two runtimes at once, and the
 // race detector reports nothing. What it once reported is a variable of the
 // library under the runtime, which its first runtime in a process sets: so the
-// test needs a process that has made none, and runs itself again in one.
+// test needs a process that has made none, and runs itself again in one. With
+// two runtimes in one such process the detector missed the race in 2 of 11
+// runs: so there are more of both.
 func TestTwoRuntimesAtOnce(t *testing.T) {
 	const child = "SERV_TEST_TWO_RUNTIMES"
 	if os.Getenv(child) == "" {
-		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTwoRuntimesAtOnce$", "-test.count=1")
-		cmd.Env = append(os.Environ(), child+"=1")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("two runtimes at once: %v\n%s", err, out)
+		for range 5 {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTwoRuntimesAtOnce$", "-test.count=1")
+			cmd.Env = append(os.Environ(), child+"=1")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("runtimes made at once: %v\n%s", err, out)
+			}
 		}
 		return
 	}
 	var wg sync.WaitGroup
 	start := make(chan struct{})
-	for range 2 {
+	for range 8 {
 		wg.Go(func() {
 			<-start
 			rt, err := wasm.New(context.Background())

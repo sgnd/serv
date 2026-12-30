@@ -337,6 +337,12 @@ func TestOnAChain(t *testing.T) {
 		}
 	})
 
+	for account, want := range map[chain.Address]bool{writer.Address(): true, reader.Address(): false} {
+		if may, err := reader.MayWrite(ctx, app, account); err != nil || may != want {
+			t.Errorf("may %s write: %v, %v; want %v", account, may, err, want)
+		}
+	}
+
 	// The reader is not a writer of the app: the chain must refuse it.
 	if _, err := b.Write(ctx, state.EncodeKVSet("name", []byte("intruder"))); err == nil {
 		t.Fatal("an account that is not a writer appended to the log")

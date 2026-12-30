@@ -327,9 +327,12 @@ nothing of sealing: it writes what its visitors send in the open, to the
 chain for good, and the other nodes leave those entries out. Before an
 account runs an older version, its owner takes it off as a writer in the
 contract. A node that is newer sees it: when an account sends an entry that is
-not sealed to a private app, the node logs one warning for that account, says
-that the account is to be taken off as a writer, and leaves the entry out as
-before. It remembers at most 64 accounts, and says once when it stops saying.
+not sealed to a private app, the node leaves the entry out as before, and once
+it has read the log to its end logs one warning for that account, which says
+when it is to be taken off as a writer. The entry stays in the log for good, so
+a node that starts anew reads it again; it asks the contract then, and says
+nothing of an account that is no writer any more. It remembers at most 64
+accounts, and says once when it stops saying.
 
 Anybody can create an app of any name, name your reading key and let your
 account write to it. What you then write is sealed for the readers that
