@@ -1,11 +1,14 @@
 package state
 
 import (
+	"errors"
 	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sgnd/serv/internal/chain"
 )
 
 // callOn is the Store of a call at the time now on m.
@@ -101,6 +104,101 @@ func TestAListLooksOnlyAtWhatItPasses(t *testing.T) {
 		})
 		if len(got) != c.keys || looked != c.looked || len(got) > 0 && got[0] != c.first {
 			t.Errorf("%s: %d keys %q, %d looked at; want %d from %q, %d", c.name, len(got), got, looked, c.keys, c.first, c.looked)
+		}
+	}
+}
+
+// What a call writes to a service is what the entries of the log for it write
+// at the same time, byte for byte.
+func TestACallWritesWhatTheEntriesWrite(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		entries [][]byte
+		calls   func(o *overlay) error
+	}{
+		{"cache", [][]byte{EncodeCacheSet("k", []byte("old"), 5), EncodeCacheSet("k", []byte("v"), 60), EncodeCacheSet("ever", nil, never)},
+			func(o *overlay) error {
+				return errors.Join(o.CacheSet("k", []byte("old"), 5), o.CacheSet("k", []byte("v"), 60), o.CacheSet("ever", nil, never))
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			log, m := &Machine{}, &Machine{}
+			for _, e := range c.entries {
+				if _, err := log.Apply(chain.Entry{Time: 100, Data: e}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			o := callOn(m, 100)
+			if err := c.calls(o); err != nil {
+				t.Fatal(err)
+			}
+			if m.Root() != (&Machine{}).Root() {
+				t.Error("the machine changed before the call ended")
+			}
+			o.commit()
+			if m.Root() != log.Root() {
+				t.Error("the call and the entries leave different states")
+			}
+		})
+	}
+}
+
+// A cached value runs out by the time of the call, and a call sees what it
+// cached itself.
+func TestACallReadsTheCacheAtItsTime(t *testing.T) {
+	m := &Machine{}
+	o := callOn(m, 100)
+	if err := o.CacheSet("k", []byte("v"), 10); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := o.CacheGet("k"); !ok || string(v) != "v" {
+		t.Errorf("the call that cached it finds %q, %v", v, ok)
+	}
+	if v, ok := callOn(m, 100).CacheGet("k"); ok {
+		t.Errorf("another call finds %q before the first ended", v)
+	}
+	o.commit()
+	if v, ok := callOn(m, 109).CacheGet("k"); !ok || string(v) != "v" {
+		t.Errorf("at 109: %q, %v", v, ok)
+	}
+	if v, ok := callOn(m, 110).CacheGet("k"); ok {
+		t.Errorf("at 110 it is still there: %q", v)
+	}
+}
+
+// What an entry of the log may not write, a call may not write to a service:
+// it writes nothing.
+func TestAServiceRefuses(t *testing.T) {
+	long, large := strings.Repeat("k", MaxKey+1), make([]byte, MaxValue+1)
+	for name, write := range map[string]func(o *overlay) error{
+		"cache: no key":           func(o *overlay) error { return o.CacheSet("", nil, 1) },
+		"cache: a key with NUL":   func(o *overlay) error { return o.CacheSet("a\x00b", nil, 1) },
+		"cache: a key too long":   func(o *overlay) error { return o.CacheSet(long, nil, 1) },
+		"cache: a value too long": func(o *overlay) error { return o.CacheSet("k", large, 1) },
+		"cache: for no time":      func(o *overlay) error { return o.CacheSet("k", nil, 0) },
+	} {
+		o := callOn(&Machine{}, 1)
+		if err := write(o); err == nil || len(o.writes) != 0 {
+			t.Errorf("%s: %v, with %d writes", name, err, len(o.writes))
+		}
+	}
+}
+
+// All that a call writes counts towards the most it may write, also one value
+// over another.
+func TestTheWritesToTheServicesAreBounded(t *testing.T) {
+	value := make([]byte, MaxValue)
+	for name, write := range map[string]func(o *overlay) error{
+		"cache": func(o *overlay) error { return o.CacheSet("k", value, 1) },
+	} {
+		o := callOn(&Machine{}, 1)
+		most := MaxWritten/MaxValue + 1
+		n := 0
+		for n < most && write(o) == nil {
+			n++
+		}
+		if n == most || n < most*9/10 {
+			t.Errorf("%s: %d values of %d bytes were taken", name, n, MaxValue)
 		}
 	}
 }

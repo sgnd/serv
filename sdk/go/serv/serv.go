@@ -64,6 +64,12 @@ func hostKVDel(kptr unsafe.Pointer, klen uint32)
 //go:wasmimport serv kv_list
 func hostKVList(pptr unsafe.Pointer, plen uint32, aptr unsafe.Pointer, alen uint32, ptr unsafe.Pointer, size uint32) int64
 
+//go:wasmimport serv cache_get
+func hostCacheGet(kptr unsafe.Pointer, klen uint32, ptr unsafe.Pointer, size uint32) int64
+
+//go:wasmimport serv cache_set
+func hostCacheSet(kptr unsafe.Pointer, klen uint32, vptr unsafe.Pointer, vlen uint32, ttl uint64)
+
 //go:wasmimport serv sql
 func hostSQL(write uint32, sptr unsafe.Pointer, slen uint32, aptr unsafe.Pointer, alen uint32) int64
 
@@ -152,16 +158,7 @@ func Sender() [20]byte {
 // Get returns the value stored under key.
 func Get(key string) ([]byte, bool) {
 	k := []byte(key)
-	found := true
-	v := fetch(func(buf []byte) int64 {
-		n := hostKVGet(ptr(k), uint32(len(k)), ptr(buf), uint32(len(buf)))
-		if n < 0 {
-			found = false
-			return 0
-		}
-		return n
-	})
-	return v, found
+	return find(func(buf []byte) int64 { return hostKVGet(ptr(k), uint32(len(k)), ptr(buf), uint32(len(buf))) })
 }
 
 // Set stores value under key. It takes effect when the call ends without a failure.
@@ -201,6 +198,20 @@ func Keys(prefix, after string) iter.Seq[string] {
 			}
 		}
 	}
+}
+
+// CacheGet returns the cached value of key, until it runs out.
+func CacheGet(key string) ([]byte, bool) {
+	k := []byte(key)
+	return find(func(buf []byte) int64 { return hostCacheGet(ptr(k), uint32(len(k)), ptr(buf), uint32(len(buf))) })
+}
+
+// CacheSet keeps value under key for ttl seconds after Now, at least 1. The
+// cache is apart from what Set stores. A key is 1 to 256 bytes, none of them
+// 0, and a value at most 48 KiB; with others the call fails.
+func CacheSet(key string, value []byte, ttl uint64) {
+	k := []byte(key)
+	hostCacheSet(ptr(k), uint32(len(k)), ptr(value), uint32(len(value)), ttl)
 }
 
 // Exec runs SQL that writes to the app's database: one statement with
@@ -251,6 +262,18 @@ func fetch(get func(buf []byte) int64) []byte {
 		n = get(buf)
 	}
 	return buf[:n]
+}
+
+// find is fetch for a value that may not be there: get returns a number below
+// 0 then.
+func find(get func(buf []byte) int64) ([]byte, bool) {
+	found := false
+	v := fetch(func(buf []byte) int64 {
+		n := get(buf)
+		found = n >= 0
+		return max(n, 0)
+	})
+	return v, found
 }
 
 // ptr is the address of b's first byte. The host reads nothing when b is empty.

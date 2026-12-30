@@ -3,6 +3,7 @@ package state
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -212,6 +213,27 @@ func (o *overlay) List(prefix, after string, yield func(key string) bool) (looke
 		}
 	}
 	return looked
+}
+
+// enter carries out an entry for one of the services as a part of the call,
+// so that it takes, refuses and writes the same as from the log.
+func (o *overlay) enter(entry []byte) (Result, error) {
+	if err := o.grows(len(entry)); err != nil {
+		return Result{}, err
+	}
+	return serve(o, o.now, entry)
+}
+
+// CacheGet implements Services.
+func (o *overlay) CacheGet(key string) ([]byte, bool) { return cached(o, key, o.now) }
+
+// CacheSet implements Services.
+func (o *overlay) CacheSet(key string, value []byte, ttl uint64) error {
+	if ttl == 0 {
+		return errors.New("a cached value is kept for 1 second or more")
+	}
+	_, err := o.enter(EncodeCacheSet(key, value, ttl))
+	return err
 }
 
 func (o *overlay) Get(key string) ([]byte, bool) {

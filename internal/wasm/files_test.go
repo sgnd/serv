@@ -24,6 +24,18 @@ func send(t *testing.T, n *node.Node, payload string) string {
 	return body
 }
 
+// ask is a question to the app of n at the second now, answered in full.
+func ask(t *testing.T, n *node.Node, now uint64, payload string) string {
+	t.Helper()
+	var out []byte
+	var err error
+	n.View(func(m *state.Machine) { out, err = m.Query([]byte(payload), nil, now) })
+	if err != nil {
+		t.Fatalf("question %q: %v", payload, err)
+	}
+	return string(out)
+}
+
 // The example app files uses the services through the SDK. What it writes is
 // the same on a node that reads the log later, and an app beside it on the
 // same chain, of the same code, sees nothing of it.
@@ -47,6 +59,14 @@ func TestAnAppUsesTheServices(t *testing.T) {
 	}
 	if got := query(t, n, "GET /files/007\n"); got != "content 7" {
 		t.Errorf("a file: %q", got)
+	}
+
+	const text = " text/plain; charset=utf-8\n"
+	if got := ask(t, n, 1_700_000_059, "GET /latest\n"); got != "200"+text+"100\n" {
+		t.Errorf("the latest file within a minute: %q", got)
+	}
+	if got := ask(t, n, 1_700_000_060, "GET /latest\n"); got != "404"+text+"no file in the last minute\n" {
+		t.Errorf("the latest file after a minute: %q", got)
 	}
 
 	late := newNode(t, ledger, chain.Address{2})

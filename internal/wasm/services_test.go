@@ -16,7 +16,9 @@ import (
 
 // The imports of the services beside the stored values.
 var (
-	kvList = imported{"serv", "kv_list", tI32 + tI32 + tI32 + tI32 + tI32 + tI32, tI64}
+	kvList   = imported{"serv", "kv_list", tI32 + tI32 + tI32 + tI32 + tI32 + tI32, tI64}
+	cacheGet = imported{"serv", "cache_get", tI32 + tI32 + tI32 + tI32, tI64}
+	cacheSet = imported{"serv", "cache_set", tI32 + tI32 + tI32 + tI32 + tI64, ""}
 )
 
 // counting is a state.Runner that keeps the units of its last call.
@@ -108,6 +110,11 @@ func TestAServiceIsCharged(t *testing.T) {
 		{"kv_list after the first", kvList, first, [][]byte{i32c(0), i32c(2), i32c(0), i32c(100), i32c(1024), i32c(512)},
 			[][]byte{state.EncodeKVSet(first, nil), state.EncodeKVSet(second, nil)}, 50 + 102/16 + 300 + 50 + 102/16},
 		{"kv_list of nothing", kvList, first, [][]byte{i32c(0), i32c(2), i32c(0), i32c(0), i32c(1024), i32c(512)}, nil, 50 + 300},
+		{"cache_get", cacheGet, first, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(64)},
+			[][]byte{state.EncodeCacheSet("a", make([]byte, 100), 1000)}, 50 + 300 + (1+64)/16},
+		{"cache_get of what ran out", cacheGet, first, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(64)},
+			[][]byte{state.EncodeCacheSet("a", make([]byte, 100), 10)}, 50 + 300},
+		{"cache_set", cacheSet, first, [][]byte{i32c(0), i32c(1), i32c(0), i32c(40), i64c(60)}, nil, 50 + 4*300 + 41/4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, units := callOnce(tc.f, tc.args...)
@@ -139,6 +146,10 @@ func TestARefusedServiceFailsTheCall(t *testing.T) {
 		{"kv_list of a prefix outside of the memory", kvList, [][]byte{i32c(65530), i32c(10), i32c(0), i32c(0), i32c(1024), i32c(512)}, "out of range"},
 		{"kv_list into a buffer outside of the memory", kvList, [][]byte{i32c(0), i32c(0), i32c(0), i32c(0), i32c(65535), i32c(512)}, "out of range"},
 		{"kv_list of sizes that cost more than a request has", kvList, [][]byte{i32c(0), i32c(-1), i32c(0), i32c(-1), i32c(1024), i32c(512)}, outOfSteps},
+		{"cache_set of a key with NUL", cacheSet, [][]byte{i32c(0), i32c(2), i32c(0), i32c(1), i64c(60)}, "holds NUL"},
+		{"cache_set of a value too long", cacheSet, [][]byte{i32c(0), i32c(1), i32c(0), i32c(48<<10 + 1), i64c(60)}, "above the limit of 49152"},
+		{"cache_set for no time", cacheSet, [][]byte{i32c(0), i32c(1), i32c(0), i32c(1), i64c(0)}, "1 second or more"},
+		{"cache_set of a size that costs more than a request has", cacheSet, [][]byte{i32c(0), i32c(-1), i32c(0), i32c(1), i64c(60)}, outOfSteps},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// kv_set("k", "k"), then the call
@@ -198,6 +209,60 @@ func TestAListIsBounded(t *testing.T) {
 			}
 			if len(keys) != tc.keys || len(keys) > 0 && (keys[0] != tc.first || keys[len(keys)-1] != tc.last) {
 				t.Errorf("%d keys, the first of them %q; want %d from %q to %q", len(keys), keys[:min(3, len(keys))], tc.keys, tc.first, tc.last)
+			}
+		})
+	}
+}
+
+// be is a number as the state keeps it: 8 bytes, the highest first.
+func be(n uint64) string { return string(binary.BigEndian.AppendUint64(nil, n)) }
+
+// Every value of the state after a call that writes to each of the services is
+// written out here. CI runs this on two kinds of processors. When it changes, nodes of the version before do not agree with those of this one.
+// The same call, when it then traps or runs out of steps, leaves nothing.
+func TestWhatTheServicesLeave(t *testing.T) {
+	const value = "value"
+	uses := cat(
+		i32c(0), i32c(1), i32c(1), i32c(5), i64c(60), []byte{0x10, 0}, // cache_set("k", "value", 60)
+	)
+	want := map[string]string{
+		"c\x00k": be(260) + value,
+	}
+	imports := []imported{cacheSet, kvSet}
+	const lastImport = 1 // kv_set
+	for _, tc := range []struct {
+		name string
+		then []byte
+		err  string
+	}{
+		{"it ends well", nil, ""},
+		{"it traps", []byte{0x00}, "unreachable"},
+		{"it runs out of steps", cat(i32c(0), i32c(-1), i32c(0), i32c(-1), []byte{0x10, lastImport}), "the app did not finish in 500000000 steps"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code := app(imports, []byte("k"+value), cat(uses, tc.then)...)
+			m, _ := holding(t, code)
+			before := m.Root()
+			_, err := callAt(m, 200)
+			if tc.err != "" {
+				if !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), tc.err) {
+					t.Errorf("ended with %v, want %q", err, tc.err)
+				}
+				if m.Root() != before {
+					t.Error("a call that failed changed the state")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := m.Root(), rootOf(withApp(code, want)); got != want {
+				t.Errorf("the state is %x, want %x", got, want)
+			}
+			// A question writes nothing.
+			after := m.Root()
+			if _, err := m.Query([]byte("GET /\n"), nil, 300); err != nil || m.Root() != after {
+				t.Errorf("a question: %v, changed the state: %v", err, m.Root() != after)
 			}
 		})
 	}

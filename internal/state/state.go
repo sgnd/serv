@@ -128,6 +128,10 @@ type Services interface {
 	// the key after, in order, until it returns false. It returns how many
 	// keys were looked at for that, the same on every node.
 	List(prefix, after string, yield func(key string) bool) (looked int)
+	// CacheGet gives the cached value of key until it runs out.
+	CacheGet(key string) ([]byte, bool)
+	// CacheSet keeps value under key for ttl seconds.
+	CacheSet(key string, value []byte, ttl uint64) error
 }
 
 // SQLStore is the SQL service as an app sees it during one call. The Store

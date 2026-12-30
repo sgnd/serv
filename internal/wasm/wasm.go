@@ -27,7 +27,7 @@ const (
 	memoryPages = 2048    // 128 MiB per call, as a Linux server has
 	maxResponse = 4 << 20 // bytes an app may answer with
 	maxKeys     = 1000    // keys one kv_list gives
-	notFound    = -1      // kv_get: no such key
+	notFound    = -1      // no such value
 )
 
 // The ways a call stops that serv tells apart from a failure of the app's own.
@@ -151,6 +151,8 @@ func newEngine(ctx context.Context) (wazero.Runtime, error) {
 	b.NewFunctionBuilder().WithFunc(hostKVSet).Export("kv_set")
 	b.NewFunctionBuilder().WithFunc(hostKVDel).Export("kv_del")
 	b.NewFunctionBuilder().WithFunc(hostKVList).Export("kv_list")
+	b.NewFunctionBuilder().WithFunc(hostCacheGet).Export("cache_get")
+	b.NewFunctionBuilder().WithFunc(hostCacheSet).Export("cache_set")
 	b.NewFunctionBuilder().WithFunc(hostSQL).Export("sql")
 	b.NewFunctionBuilder().WithFunc(hostSQLResult).Export("sql_result")
 	if _, err := b.Instantiate(ctx); err != nil {
@@ -515,16 +517,21 @@ func hostSender(ctx context.Context, m api.Module, ptr uint32) {
 	fill(m, ptr, uint32(len(c.req.Sender)), c.req.Sender[:])
 }
 
-// hostKVGet costs a look at a stored value besides the bytes of its key and
-// those it copies, which are known only once it looked.
-func hostKVGet(ctx context.Context, m api.Module, kptr, klen, ptr, size uint32) int64 {
-	c := current(ctx)
-	v, ok := c.store.Get(string(read(m, kptr, klen)))
+// give ends a host call that looked for the value of a key of klen bytes. It
+// costs a look at a stored value besides the bytes of the key and those it
+// copies, which are known only once it looked.
+func (c *call) give(m api.Module, v []byte, ok bool, klen, ptr, size uint32) int64 {
 	c.charge(moved(int(klen)+copied(v, size)) + state.ValueSteps)
 	if !ok {
 		return notFound
 	}
 	return fill(m, ptr, size, v)
+}
+
+func hostKVGet(ctx context.Context, m api.Module, kptr, klen, ptr, size uint32) int64 {
+	c := current(ctx)
+	v, ok := c.store.Get(string(read(m, kptr, klen)))
+	return c.give(m, v, ok, klen, ptr, size)
 }
 
 func hostKVSet(ctx context.Context, m api.Module, kptr, klen, vptr, vlen uint32) {
@@ -580,6 +587,31 @@ func hostKVList(ctx context.Context, m api.Module, pptr, plen, aptr, alen, ptr, 
 	})
 	c.charge(uint64(looked)*state.KeySteps + uint64(len(out))/rv.BytesAStep)
 	return fill(m, ptr, size, out)
+}
+
+// value is what an app gives a service to keep: at most what an entry of the
+// log for that service holds.
+func value(m api.Module, ptr, size uint32) []byte {
+	if size > state.MaxValue {
+		panic(fmt.Sprintf("a value of %d bytes is above the limit of %d", size, state.MaxValue))
+	}
+	return read(m, ptr, size)
+}
+
+// hostCacheGet gives a cached value until the second at which it runs out.
+func hostCacheGet(ctx context.Context, m api.Module, kptr, klen, ptr, size uint32) int64 {
+	c := current(ctx)
+	v, ok := c.services().CacheGet(string(read(m, kptr, klen)))
+	return c.give(m, v, ok, klen, ptr, size)
+}
+
+// hostCacheSet keeps a value for ttl seconds from the time of the request.
+func hostCacheSet(ctx context.Context, m api.Module, kptr, klen, vptr, vlen uint32, ttl uint64) {
+	c := current(ctx)
+	c.charge(written(int(klen) + int(vlen)))
+	if err := c.services().CacheSet(string(read(m, kptr, klen)), value(m, vptr, vlen), ttl); err != nil {
+		panic(err.Error())
+	}
 }
 
 // hostSQL runs one SQL request of the app: statements that write (write is
