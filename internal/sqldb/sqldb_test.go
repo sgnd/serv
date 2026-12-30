@@ -3,9 +3,11 @@ package sqldb
 import (
 	"bytes"
 	"errors"
-	"fmt"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/ncruces/go-sqlite3"
 )
 
 func exec(t *testing.T, image []byte, now uint64, sql, args string) ([]byte, string) {
@@ -91,35 +93,36 @@ func TestThePragmaTablesAreRefused(t *testing.T) {
 	}
 }
 
-// A panic that is not SQLite's own goes on to the caller, and the database
-// does not keep its memory.
+// A panic that is not SQLite's own, from inside a statement, goes on to the
+// caller, and the database does not keep its memory: its module is gone.
 func TestAPanicOfNoKnownKindClosesTheDatabase(t *testing.T) {
 	db, _, err := open(nil, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("CREATE TABLE t (x)"); err != nil {
+	const mistake = "a mistake of no known kind"
+	err = db.CreateFunction("mistake", 0, 0, func(sqlite3.Context, ...sqlite3.Value) { panic(mistake) })
+	if err != nil {
 		t.Fatal(err)
 	}
-	const mistake = "a mistake of no known kind"
 	got := func() (p any) {
 		defer func() { p = recover() }()
-		_, _ = done(db, mistake, 0, nil)
+		defer func() { _, _ = done(db, recover(), 0, nil) }() // as the engine does
+		_ = db.Exec("SELECT mistake()")
 		return nil
 	}()
 	if got != mistake {
-		t.Fatalf("done panicked with %v, not with what it was given", got)
+		t.Fatalf("the statement panicked with %v, not with the mistake", got)
 	}
-	used := func() (err error) {
-		defer func() {
-			if p := recover(); p != nil {
-				err = fmt.Errorf("%v", p)
-			}
-		}()
-		return db.Exec("INSERT INTO t VALUES (1)")
+	// A closed connection has no module left: a call into it fails on that,
+	// where one that was left open, even in the middle of a statement, answers.
+	asked := func() (p any) {
+		defer func() { p = recover() }()
+		db.GetAutocommit()
+		return nil
 	}()
-	if used == nil {
-		t.Error("the database is open still, with its memory")
+	if _, gone := asked.(runtime.Error); !gone {
+		t.Errorf("the connection is open still, with its memory: a call into it ended with %v", asked)
 	}
 }
 
