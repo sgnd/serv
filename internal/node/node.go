@@ -41,6 +41,10 @@ type Node struct {
 	seals  *seal.Log   // opens what was read and seals what is written
 	shut   atomic.Bool // the log got a key that this node has not: it cannot go on, and what it writes does nothing
 	begun  atomic.Bool // it has read the first entry of the log, which says whether the app is private, or saw that there is none
+	// What it applied does not hash to the head of the chain: the state it
+	// built is not that of the log. It serves the app no more and writes
+	// nothing; started anew, it replays the log.
+	diverged atomic.Bool
 
 	// now is what questions are answered from. It is never changed, only
 	// replaced: whoever reads needs no lock.
@@ -309,7 +313,12 @@ func (n *Node) Sync(ctx context.Context) error {
 // syncLog applies the entries of the chain up to its end, or until enough:
 // while others go on writing the end may never come. Several callers may
 // read the same entries at the same time; each is applied once.
-func (n *Node) syncLog(ctx context.Context, enough func() bool) error {
+func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
+	defer func() {
+		if errors.Is(err, ErrDiverged) {
+			n.diverged.Store(true)
+		}
+	}()
 	for began, tries := time.Now(), 0; ; tries++ {
 		from := n.now.Load().next
 		if err := n.readLog(ctx, enough); err != nil {
@@ -504,6 +513,9 @@ func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
 }
 
 func (n *Node) append(ctx context.Context, data []byte) (state.Result, error) {
+	if n.diverged.Load() { // what it would be told back is of a state that is not the log's
+		return state.Result{}, ErrDiverged
+	}
 	if !n.begun.Load() { // it does not know yet whether the app is private: nothing may go out in the open
 		if err := n.syncLog(ctx, n.begun.Load); err != nil && !n.begun.Load() {
 			return state.Result{}, err

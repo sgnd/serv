@@ -102,6 +102,47 @@ func TestSyncRejectsATamperedLog(t *testing.T) {
 	}
 }
 
+// A node whose log does not hash to the head of the chain serves nothing of
+// the state it built from it, to no client, and writes nothing more.
+func TestANodeThatDivergedServesNothing(t *testing.T) {
+	ctx := t.Context()
+	c := &chain.Mem{}
+	w := New(c, app, chain.Address{}, nil)
+	for _, v := range []string{"1", "2", "3"} {
+		if _, err := w.Write(ctx, state.EncodeKVSet("a", []byte(v))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := New(tampered{c}, app, chain.Address{}, nil)
+	if err := n.Sync(ctx); !errors.Is(err, ErrDiverged) {
+		t.Fatalf("Sync error = %v, want ErrDiverged", err)
+	}
+	for name, h := range map[string]http.Handler{"visitors": n.Handler(), "services": n.Services()} {
+		for _, path := range []string{"/", "/_serv/kv/a"} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("%s: GET %s = %d %q, want 503", name, path, rec.Code, rec.Body.String())
+			}
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_serv/status", nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"diverged":true`) {
+			t.Errorf("%s: the status = %d %q; want 200 that says it diverged", name, rec.Code, rec.Body.String())
+		}
+	}
+	if (served{n, ctx}).Unpaid() == "" {
+		t.Error("Redis and Postgres clients are served")
+	}
+	before, _, _ := c.Head(ctx, app)
+	if _, err := n.Write(ctx, state.EncodeKVSet("a", []byte("4"))); !errors.Is(err, ErrDiverged) {
+		t.Errorf("a write: %v, want ErrDiverged", err)
+	}
+	if after, _, _ := c.Head(ctx, app); after != before {
+		t.Error("it wrote to the chain")
+	}
+}
+
 func TestHTTP(t *testing.T) {
 	srv := httptest.NewServer(New(&chain.Mem{}, app, chain.Address{}, nil).Services())
 	t.Cleanup(srv.Close)
