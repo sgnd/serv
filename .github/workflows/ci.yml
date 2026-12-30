@@ -200,7 +200,7 @@ jobs:
 
   # Kind 7, secret scan: gitleaks over the whole history. gitleaks is open
   # source and needs no account; the release is pinned by version and SHA-256
-  # (the same pin as the other repositories of the owner), runs here only, and
+  # (the same pin as in komando), runs here only, and
   # is no Go dependency. Findings are redacted in the log. .gitleaks.toml lets
   # through the published keys of the local test chain, and nothing else.
   secrets:

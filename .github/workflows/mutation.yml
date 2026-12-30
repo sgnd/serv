@@ -1,6 +1,6 @@
 # Kind 7, mutation testing of the code that decides who may read or write what
-# (.github/mutation-targets.txt). The tool is mewt, pinned as in the other Go
-# repositories of the owner.
+# (.github/mutation-targets.txt). The tool is mewt, pinned by version and
+# SHA-256 as in komando.
 #
 # Started by hand only ("Run workflow" in the Actions tab), never on a
 # schedule: this repository is public, and the list of mutants that no test
