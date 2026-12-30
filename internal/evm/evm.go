@@ -98,7 +98,13 @@ func Dial(ctx context.Context, url, keyHex string, contract chain.Address) (*Cli
 		if err != nil || len(raw) != 32 {
 			return nil, errors.New("private key must be 64 hex characters") // never echo the key
 		}
-		c.key = secp256k1.PrivKeyFromBytes(raw)
+		// Taken modulo the order, a larger key would sign as another
+		// account than the one written; zero signs as none.
+		var scalar secp256k1.ModNScalar
+		if overflow := scalar.SetByteSlice(raw); overflow || scalar.IsZero() {
+			return nil, errors.New("private key must be above 0 and below the order of secp256k1")
+		}
+		c.key = secp256k1.NewPrivateKey(&scalar)
 		copy(c.from[:], keccak(c.key.PubKey().SerializeUncompressed()[1:])[12:])
 	}
 	var err error

@@ -66,6 +66,27 @@ func TestBadKeyIsRefusedWithoutEchoingIt(t *testing.T) {
 	}
 }
 
+// A key of 0, or of the order of the curve or above, is no key: it is
+// refused before the chain is asked anything.
+func TestAKeyOutsideTheCurveIsRefused(t *testing.T) {
+	const order = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"
+	for name, key := range map[string]string{
+		"zero":      strings.Repeat("0", 64),
+		"the order": order,
+		"above it":  order[:63] + "2",
+		"all ones":  strings.Repeat("f", 64),
+	} {
+		_, err := Dial(context.Background(), "http://127.0.0.1:1", key, chain.Address{})
+		if err == nil || !strings.Contains(err.Error(), "private key") {
+			t.Errorf("%s: %v, want the key refused", name, err)
+		}
+	}
+	below := order[:63] + "0"
+	if _, err := Dial(context.Background(), "http://127.0.0.1:1", below, chain.Address{}); err == nil || strings.Contains(err.Error(), "private key") {
+		t.Errorf("the largest key: %v, want it taken and the chain asked", err)
+	}
+}
+
 func TestBytecodeMatchesTheBuild(t *testing.T) {
 	raw, err := os.ReadFile("../../out/ServLog.sol/ServLog.json")
 	if err != nil {
