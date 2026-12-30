@@ -246,14 +246,15 @@ func TestTheAnswerOfApps(t *testing.T) {
 	}
 }
 
-// Read takes the entries up to the block the head was read at, and none
-// when that block is not on the chain any more.
-func TestEntriesAreReadAtTheBlockOfTheHead(t *testing.T) {
+// Read takes the entries the chain holds now, also those a head read
+// before does not count, and none when the block that head was read at is
+// not on the chain any more.
+func TestEntriesAreReadWhileTheBlockOfTheHeadHolds(t *testing.T) {
 	ctx := t.Context()
 	contract, app := chain.Address{0xc0}, chain.AppID{7}
-	entry := logFor(&Client{contract: contract}, app, 0, 0x10)
+	logs := []rpcLog{logFor(&Client{contract: contract}, app, 0, 0x10), logFor(&Client{contract: contract}, app, 1, 0x11)}
 	var mu sync.Mutex
-	hash, toBlock := "0x"+strings.Repeat("11", 32), ""
+	hash, checked := "0x"+strings.Repeat("11", 32), []string(nil)
 	url := fakeNode(t, func(method string, params []json.RawMessage) any {
 		mu.Lock()
 		defer mu.Unlock()
@@ -261,16 +262,33 @@ func TestEntriesAreReadAtTheBlockOfTheHead(t *testing.T) {
 		case "eth_chainId":
 			return "0x1"
 		case "eth_getBlockByNumber":
+			var at string
+			if err := json.Unmarshal(params[0], &at); err != nil {
+				return nil
+			}
+			checked = append(checked, at)
 			return map[string]any{"number": "0x10", "hash": hash}
 		case "eth_call":
 			return "0x" + hexWord(addressOf46) + hexWord("1") + strings.Repeat("ab", 32)
-		case "eth_getLogs":
+		case "eth_getLogs": // up to toBlock, as a node of a chain does
 			var filter struct{ ToBlock string }
 			if err := json.Unmarshal(params[0], &filter); err != nil {
 				return nil
 			}
-			toBlock = filter.ToBlock
-			return []rpcLog{entry}
+			if filter.ToBlock == "latest" {
+				return logs
+			}
+			to, err := parseQuantity(filter.ToBlock)
+			if err != nil {
+				return nil
+			}
+			var upTo []rpcLog
+			for _, l := range logs {
+				if b, err := parseQuantity(l.BlockNumber); err == nil && b.Cmp(to) <= 0 {
+					upTo = append(upTo, l)
+				}
+			}
+			return upTo
 		}
 		return nil
 	})
@@ -281,12 +299,13 @@ func TestEntriesAreReadAtTheBlockOfTheHead(t *testing.T) {
 	if count, _, err := c.Head(ctx, app); err != nil || count != 1 {
 		t.Fatalf("head: %d, %v", count, err)
 	}
-	if entries, err := c.Read(ctx, app, 0, 10); err != nil || len(entries) != 1 {
-		t.Fatalf("read: %v, %v", entries, err)
+	// Entry 1 came after the head: a read sees it all the same.
+	if entries, err := c.Read(ctx, app, 0, 10); err != nil || len(entries) != 2 {
+		t.Fatalf("read: %v, %v; want 2 entries", entries, err)
 	}
 	mu.Lock()
-	if toBlock != "0x10" {
-		t.Errorf("entries read up to block %q, want 0x10, the block of the head", toBlock)
+	if len(checked) != 2 || checked[1] != "0x10" {
+		t.Errorf("blocks asked for: %q, want the newest, then 0x10 (that of the head) after the read", checked)
 	}
 	hash = "0x" + strings.Repeat("22", 32) // block 0x10 is another one now
 	mu.Unlock()

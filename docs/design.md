@@ -290,9 +290,9 @@ root itself.
 
 A node never takes silence for "public": it writes in the open only when the
 first entry of the log was, or who runs it says so. It reads no entry that
-the head of the log in the contract does not count, reads them up to the
-block it read that head at (and again, when that block left the chain
-meanwhile), and writes nothing until
+the head of the log in the contract does not count, reads them again when
+the block it read that head at left the chain meanwhile, and writes nothing
+until
 what it applied hashed to that head once: a log that is not the chain's is
 refused before anything is written. A node whose log does not hash to the
 head stops serving the app (`503`, and `"diverged": true` in

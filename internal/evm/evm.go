@@ -67,8 +67,8 @@ var ErrDisagree = errors.New("the nodes of the chain that are asked do not agree
 const MaxBlocksApart = 8
 
 // ErrMoved means that the block the head of an app was read at is not on
-// the chain any more: the entries read up to it are not used. The next
-// head is read at a block of the chain as it is now.
+// the chain any more: the entries just read are not used. The next head is
+// read at a block of the chain as it is now.
 var ErrMoved = errors.New("the chain moved to another branch while the log was read")
 
 var (
@@ -94,7 +94,7 @@ type Client struct {
 	mu      sync.Mutex
 	cursors map[chain.AppID]cursor
 	agreed  uint64                // the newest block the nodes to agree with were asked about: never an older one after it
-	pins    map[chain.AppID]block // the block the newest head of each app was read at; its entries are read up to it
+	pins    map[chain.AppID]block // the block the newest head of each app was read at; a read checks it is still on the chain
 }
 
 // block is one block of the chain.
@@ -243,13 +243,6 @@ func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit i
 	if cur.next <= from {
 		fromBlock = cur.block
 	}
-	toBlock := "latest"
-	if pinned { // what the head counts, at the block it was read at
-		if fromBlock > pin.number {
-			return nil, nil
-		}
-		toBlock = "0x" + strconv.FormatUint(pin.number, 16)
-	}
 	seqs := make([]string, limit)
 	for i := range seqs {
 		seqs[i] = "0x" + hex.EncodeToString(word(from+uint64(i)))
@@ -257,15 +250,17 @@ func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit i
 	filter := map[string]any{
 		"address":   c.contract.String(),
 		"fromBlock": "0x" + strconv.FormatUint(fromBlock, 16),
-		"toBlock":   toBlock,
+		"toBlock":   "latest",
 		"topics":    []any{"0x" + hex.EncodeToString(topicAppend), "0x" + hex.EncodeToString(app[:]), seqs},
 	}
 	var logs []rpcLog
 	if err := c.rpc(ctx, &logs, "eth_getLogs", filter); err != nil {
 		return nil, err
 	}
+	// The entries a head counts are all at or below its block: while that
+	// block is on the chain, they are what the newest block holds too.
 	if pinned {
-		now, err := c.blockAt(ctx, toBlock)
+		now, err := c.blockAt(ctx, "0x"+strconv.FormatUint(pin.number, 16))
 		if err != nil {
 			return nil, err
 		}
@@ -305,9 +300,9 @@ func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit i
 	return entries, nil
 }
 
-// Head implements chain.Chain. Read then reads the entries of app up to
-// the block the head was read at, and only while that block is on the
-// chain (ErrMoved).
+// Head implements chain.Chain. A read of app after it gives ErrMoved when
+// the block the head was read at is not on the chain any more: the entries
+// it read may not be those the head counts.
 func (c *Client) Head(ctx context.Context, app chain.AppID) (uint64, chain.Hash, error) {
 	raw, at, err := c.app(ctx, app, true)
 	if err != nil {
