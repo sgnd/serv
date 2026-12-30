@@ -55,8 +55,16 @@ func (c *Client) ChainID() *big.Int { return new(big.Int).Set(c.chainID) }
 var ErrNoKey = errors.New("no private key: this client can only read")
 
 // ErrDisagree means that the nodes of the chain a client asks (see Agree)
-// do not give the same answer at the same block.
+// do not give the same answer at the same block, or are too far apart for
+// one block to be asked about.
 var ErrDisagree = errors.New("the nodes of the chain that are asked do not agree")
+
+// MaxBlocksApart is how many blocks the nodes to agree with (see Agree)
+// may be apart. They are asked about the newest block all of them hold;
+// when one of them holds a block more than this many above it, nothing is
+// answered. So what they agree on is at most this many blocks old. Honest
+// nodes are a block or two apart while a block goes round.
+const MaxBlocksApart = 8
 
 var (
 	selCreate   = selector("create(bytes32)")
@@ -80,6 +88,7 @@ type Client struct {
 
 	mu      sync.Mutex
 	cursors map[chain.AppID]cursor
+	agreed  uint64 // the newest block the nodes to agree with were asked about: never an older one after it
 }
 
 // cursor remembers in which block the entry before next was, so the next read
@@ -267,8 +276,10 @@ func (c *Client) Owner(ctx context.Context, app chain.AppID) (chain.Address, err
 // another answers right. Else they give ErrDisagree. Reads and
 // writes still go to the node of this client; a node of serv checks what
 // it reads against the head (see node.Sync). Agree is called before the
-// client is used. A node that is behind holds the others back: the block
-// is the newest that all of them have.
+// client is used. The block is the newest that all of them hold, at most
+// MaxBlocksApart below the newest one of them holds, and never older than
+// one asked about before: a node that is behind, or says it is, stops the
+// answers until it catches up.
 func (c *Client) Agree(ctx context.Context, urls ...string) error {
 	for _, url := range urls {
 		other, err := Dial(ctx, url, "", c.contract)
@@ -332,7 +343,7 @@ func (c *Client) agreedBlock(ctx context.Context) (any, error) {
 		return "latest", nil
 	}
 	nodes := append([]*Client{c}, c.others...)
-	lowest := ^uint64(0)
+	lowest, highest := ^uint64(0), uint64(0)
 	for _, n := range nodes {
 		var number string
 		if err := n.rpc(ctx, &number, "eth_blockNumber"); err != nil {
@@ -342,7 +353,16 @@ func (c *Client) agreedBlock(ctx context.Context) (any, error) {
 		if err != nil || !b.IsUint64() {
 			return nil, fmt.Errorf("eth_blockNumber: %q is not a block number", number)
 		}
-		lowest = min(lowest, b.Uint64())
+		lowest, highest = min(lowest, b.Uint64()), max(highest, b.Uint64())
+	}
+	if highest-lowest > MaxBlocksApart {
+		return nil, fmt.Errorf("%w: their newest blocks are %d and %d, more than %d apart", ErrDisagree, lowest, highest, MaxBlocksApart)
+	}
+	c.mu.Lock()
+	before := c.agreed
+	c.mu.Unlock()
+	if lowest < before {
+		return nil, fmt.Errorf("%w: one holds block %d, and block %d was asked about before", ErrDisagree, lowest, before)
 	}
 	var hash string
 	for i, n := range nodes {
@@ -363,6 +383,9 @@ func (c *Client) agreedBlock(ctx context.Context) (any, error) {
 			return nil, fmt.Errorf("%w: on block %d", ErrDisagree, lowest)
 		}
 	}
+	c.mu.Lock()
+	c.agreed = max(c.agreed, lowest)
+	c.mu.Unlock()
 	return map[string]string{"blockHash": hash}, nil
 }
 

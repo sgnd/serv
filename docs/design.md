@@ -297,11 +297,17 @@ head stops serving the app (`503`, and `"diverged": true` in
 `/_serv/status`) and writes nothing; started anew, it replays the log.
 
 Who owns an app and the head of its log come from the node of the chain
-that serv asks. Given several (`rpc: a,b,c`, or `-rpc a,b,c`), all must give
-the same answer at the newest block they all hold, by its hash: a wrong
-answer of one is refused as long as another answers right, and a node that
-is behind holds the others back. **With one address, the node takes its
-answer**: use a node of the chain that is yours or that you trust. A node
+that serv asks. Given several (`rpc: a,b,c`, or `-rpc a,b,c`), all are asked
+about one block: the newest that all of them hold, by its hash. They must
+give the same answer; the block may be at most 8 blocks
+(`evm.MaxBlocksApart`) below the newest one of them holds, and is never
+older than a block asked about before. Else nothing is answered, and the
+node waits. So an answer about another block, or another answer about the
+same block, is refused as long as one of them answers right; the head a
+node goes by may be up to 8 blocks old; and one of them that is behind, or
+answers so, stops reads and writes until it catches up. A node also says in
+its log when the chain counts fewer entries than it did before. **With one
+address, the node takes its answer**: use a node of the chain that is yours or that you trust. A node
 that runs already checks one more thing: every new data key must hold the
 one before it. Not yet: checking the owner and the head with proofs of
 storage against a block header the node checks itself, so that one node of

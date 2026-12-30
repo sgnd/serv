@@ -48,6 +48,10 @@ type Node struct {
 	// built is not that of the log. It serves the app no more and writes
 	// nothing; started anew, it replays the log.
 	diverged atomic.Bool
+	// The most entries the chain counted in one answer, and whether it said
+	// that it now counts fewer: see counting.
+	counted atomic.Uint64
+	stalled atomic.Bool
 
 	// now is what questions are answered from. It is never changed, only
 	// replaced: whoever reads needs no lock.
@@ -329,10 +333,12 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 		}
 	}()
 	for began, tries := time.Now(), 0; ; tries++ {
+		before := n.counted.Load() // of answers that came before this one was asked for
 		count, head, err := n.chain.Head(ctx, n.app)
 		if err != nil {
 			return fmt.Errorf("reading the chain head: %w", err)
 		}
+		n.counting(before, count)
 		from := n.now.Load().next
 		if err := n.readLog(ctx, enough, count); err != nil {
 			return err
@@ -362,6 +368,27 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 				return fmt.Errorf("reading the log: %w", ctx.Err())
 			case <-time.After(patience / 30):
 			}
+		}
+	}
+}
+
+// counting keeps the most entries the chain has counted. When the chain
+// counts fewer than an answer that came before (a node of the chain that is
+// behind, or says it is), the node does not move on, and says so once until
+// the chain counts as many again.
+func (n *Node) counting(before, count uint64) {
+	if count < before {
+		if !n.stalled.Swap(true) {
+			slog.Warn("the chain counts fewer entries of the app than it did before; this node does not move on until it counts them again",
+				"app", hex.EncodeToString(n.app[:]), "count", count, "before", before)
+		}
+		return
+	}
+	n.stalled.Store(false)
+	for {
+		was := n.counted.Load()
+		if count <= was || n.counted.CompareAndSwap(was, count) {
+			return
 		}
 	}
 }

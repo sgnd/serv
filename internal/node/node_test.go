@@ -146,6 +146,32 @@ func TestANodeThatDivergedServesNothing(t *testing.T) {
 	}
 }
 
+// A chain that counts fewer entries than it did before does not take the
+// node back, and the node says so once while it lasts.
+func TestAChainThatCountsFewerIsSaidOnce(t *testing.T) {
+	out := logged(t)
+	ctx := t.Context()
+	c := &blind{Chain: &chain.Mem{}}
+	n := New(c, app, chain.Address{1}, nil)
+	for _, v := range []string{"1", "2"} {
+		if _, err := n.Write(ctx, state.EncodeKVSet("a", []byte(v))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.fewer = 1
+	for range 2 {
+		if err := n.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Count(out.String(), "counts fewer entries"); got != 1 {
+		t.Errorf("said %d times, want once:\n%s", got, out)
+	}
+	if n.Status().Applied != 2 {
+		t.Errorf("the node is at %d entries, want 2", n.Status().Applied)
+	}
+}
+
 // sending counts the entries sent to the chain.
 type sending struct {
 	chain.Chain

@@ -95,6 +95,8 @@ func TestNodesOfTheChainAgree(t *testing.T) {
 		"a node to agree with answers otherwise": {honest("0x10"), honest("0x10"), {number: "0x10", hash: block, apps: made}},
 		"they hold another block":                {honest("0x10"), {number: "0x10", hash: "0x" + strings.Repeat("22", 32), apps: truth}},
 		"a node gives a block no hash":           {honest("0x10"), {number: "0x10", hash: "", apps: truth}},
+		"a node far behind the other":            {honest("0x100"), honest("0x1")},
+		"a node far ahead of the other":          {honest("0x1"), honest("0x100")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, err := open(t, nodes...)
@@ -111,6 +113,23 @@ func TestNodesOfTheChainAgree(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("never a block older than one asked about", func(t *testing.T) {
+		a, b := honest("0x10"), honest("0x10")
+		c, err := open(t, a, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := c.Head(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+		b.mu.Lock()
+		b.number = "0xe" // within MaxBlocksApart of a, but older than block 0x10
+		b.mu.Unlock()
+		if count, _, err := c.Head(ctx, app); !errors.Is(err, ErrDisagree) {
+			t.Errorf("head of %d entries at an older block, %v; want ErrDisagree", count, err)
+		}
+	})
 
 	t.Run("another chain", func(t *testing.T) {
 		if _, err := open(t, honest("0x10"), &chainNode{id: "0x2", number: "0x10", hash: block, apps: truth}); err == nil {
