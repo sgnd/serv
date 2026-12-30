@@ -165,7 +165,7 @@ The S3 API is at `/_serv/s3` of the same address, in path style: `/_serv/s3/<buc
 
 ### Writing an app
 
-An app is a WebAssembly module. In Go it uses [the SDK](sdk/go/serv/serv.go): a `GET` is a question the node answers from its state; every other method is written to the chain first, then run by every node. See [the guestbook](examples/guestbook/main.go), and [files](examples/files/main.go) for the services: `serv.Keys` lists the stored keys that start with a prefix, `serv.CacheGet` and `serv.CacheSet` keep values that run out.
+An app is a WebAssembly module. In Go it uses [the SDK](sdk/go/serv/serv.go): a `GET` is a question the node answers from its state; every other method is written to the chain first, then run by every node. See [the guestbook](examples/guestbook/main.go), and [files](examples/files/main.go) for the services: `serv.Keys` lists the stored keys that start with a prefix, `serv.CacheGet` and `serv.CacheSet` keep values that run out, `serv.QueuePush` and `serv.QueuePop` are a queue.
 
 A request may take 500 million steps, the same count as for a Linux program, though a step is not the same work in both. A step of WebAssembly is 64 plain instructions, about 10 ns, so a request has about five seconds; a host call, SQL and random bytes cost steps too. An app that runs longer, or calls deeper than it may, fails on every node at the same point and changes nothing. The time an app reads is that of its request, its random bytes come from the request, and a NaN it stores is always the same one, so every node gets the same result. How it is counted: "WebAssembly apps" in [`docs/design.md`](docs/design.md).
 

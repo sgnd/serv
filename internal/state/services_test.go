@@ -120,6 +120,13 @@ func TestACallWritesWhatTheEntriesWrite(t *testing.T) {
 			func(o *overlay) error {
 				return errors.Join(o.CacheSet("k", []byte("old"), 5), o.CacheSet("k", []byte("v"), 60), o.CacheSet("ever", nil, never))
 			}},
+		{"queue", [][]byte{EncodeQueuePop("q"), EncodeQueuePush("q", []byte("one")), EncodeQueuePush("q", []byte("two")), EncodeQueuePop("q"), EncodeQueuePush("other", nil)},
+			func(o *overlay) error {
+				_, _, none := o.QueuePop("q", 100)
+				push := errors.Join(o.QueuePush("q", []byte("one")), o.QueuePush("q", []byte("two")))
+				_, _, pop := o.QueuePop("q", 100)
+				return errors.Join(none, push, pop, o.QueuePush("other", nil))
+			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			log, m := &Machine{}, &Machine{}
@@ -176,6 +183,11 @@ func TestAServiceRefuses(t *testing.T) {
 		"cache: a key too long":   func(o *overlay) error { return o.CacheSet(long, nil, 1) },
 		"cache: a value too long": func(o *overlay) error { return o.CacheSet("k", large, 1) },
 		"cache: for no time":      func(o *overlay) error { return o.CacheSet("k", nil, 0) },
+		"queue: no name":          func(o *overlay) error { return o.QueuePush("", nil) },
+		"queue: a name with NUL":  func(o *overlay) error { return o.QueuePush("a\x00b", nil) },
+		"queue: a name too long":  func(o *overlay) error { return o.QueuePush(long, nil) },
+		"queue: a long message":   func(o *overlay) error { return o.QueuePush("q", large) },
+		"queue: a pop of no name": func(o *overlay) error { _, _, err := o.QueuePop("", 100); return err },
 	} {
 		o := callOn(&Machine{}, 1)
 		if err := write(o); err == nil || len(o.writes) != 0 {
@@ -190,6 +202,7 @@ func TestTheWritesToTheServicesAreBounded(t *testing.T) {
 	value := make([]byte, MaxValue)
 	for name, write := range map[string]func(o *overlay) error{
 		"cache": func(o *overlay) error { return o.CacheSet("k", value, 1) },
+		"queue": func(o *overlay) error { return o.QueuePush("q", value) },
 	} {
 		o := callOn(&Machine{}, 1)
 		most := MaxWritten/MaxValue + 1
@@ -200,5 +213,45 @@ func TestTheWritesToTheServicesAreBounded(t *testing.T) {
 		if n == most || n < most*9/10 {
 			t.Errorf("%s: %d values of %d bytes were taken", name, n, MaxValue)
 		}
+	}
+}
+
+// A call takes the messages that were there first, then its own, each once.
+// One that has no room stays, and so does the queue beside it. Until the call
+// ends, another one finds the queue as it was.
+func TestACallPopsInOrder(t *testing.T) {
+	m := &Machine{}
+	for _, message := range []string{"first", "second"} {
+		apply(t, m, 1, EncodeQueuePush("q", []byte(message)))
+	}
+	apply(t, m, 1, EncodeQueuePush("q2", []byte("of another queue")))
+	o := callOn(m, 2)
+	if err := o.QueuePush("q", []byte("third")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		room int
+		want string
+		ok   bool
+	}{
+		{4, "first", true}, // it stays
+		{5, "first", true},
+		{5, "second", true}, // it stays
+		{6, "second", true},
+		{100, "third", true},
+		{100, "", false},
+		{100, "", false},
+	} {
+		message, ok, err := o.QueuePop("q", c.room)
+		if err != nil || ok != c.ok || string(message) != c.want {
+			t.Fatalf("with room for %d: %q, %v, %v; want %q, %v", c.room, message, ok, err, c.want, c.ok)
+		}
+	}
+	if n := m.QueueLen("q", 2); n != 2 {
+		t.Errorf("before the call ended %d messages are left, want 2", n)
+	}
+	o.commit()
+	if n, other := m.QueueLen("q", 2), m.QueueLen("q2", 2); n != 0 || other != 1 {
+		t.Errorf("after the call %d messages are left and %d in the other queue, want 0 and 1", n, other)
 	}
 }

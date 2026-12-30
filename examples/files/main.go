@@ -6,6 +6,7 @@
 //	GET  /files/<name>        the file
 //	GET  /files?after=<name>  the names of the next 100 files, one per line
 //	GET  /latest              the name of the last file, for a minute
+//	POST /next                takes the name of the next new file, first in, first out
 package main
 
 import (
@@ -33,6 +34,12 @@ func handle(r serv.Request) serv.Response {
 			return serv.Text(404, "no file in the last minute\n")
 		}
 		return serv.Text(200, string(latest)+"\n")
+	case r.Method == "POST" && r.Path == "/next":
+		next, ok := serv.QueuePop("new")
+		if !ok {
+			return serv.Text(404, "no new file\n")
+		}
+		return serv.Text(200, string(next)+"\n")
 	case !one:
 		return serv.Text(404, "not found\n")
 	case name == "" || len(name) > 200:
@@ -40,6 +47,7 @@ func handle(r serv.Request) serv.Response {
 	case r.Method == "POST":
 		serv.Set("file/"+name, r.Body)
 		serv.CacheSet("latest", []byte(name), 60)
+		serv.QueuePush("new", []byte(name))
 		return serv.Text(201, "kept\n")
 	case r.Method == "GET":
 		data, ok := serv.Get("file/" + name)

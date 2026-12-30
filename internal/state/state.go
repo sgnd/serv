@@ -132,6 +132,12 @@ type Services interface {
 	CacheGet(key string) ([]byte, bool)
 	// CacheSet keeps value under key for ttl seconds.
 	CacheSet(key string, value []byte, ttl uint64) error
+	// QueuePush puts a message at the end of a queue.
+	QueuePush(name string, message []byte) error
+	// QueuePop takes the first message of a queue; ok is false when there is
+	// none. A message longer than room is given and stays in the queue. The
+	// message is not to be changed.
+	QueuePop(name string, room int) (message []byte, ok bool, err error)
 }
 
 // SQLStore is the SQL service as an app sees it during one call. The Store

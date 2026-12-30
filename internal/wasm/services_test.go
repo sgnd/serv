@@ -16,9 +16,11 @@ import (
 
 // The imports of the services beside the stored values.
 var (
-	kvList   = imported{"serv", "kv_list", tI32 + tI32 + tI32 + tI32 + tI32 + tI32, tI64}
-	cacheGet = imported{"serv", "cache_get", tI32 + tI32 + tI32 + tI32, tI64}
-	cacheSet = imported{"serv", "cache_set", tI32 + tI32 + tI32 + tI32 + tI64, ""}
+	kvList    = imported{"serv", "kv_list", tI32 + tI32 + tI32 + tI32 + tI32 + tI32, tI64}
+	cacheGet  = imported{"serv", "cache_get", tI32 + tI32 + tI32 + tI32, tI64}
+	cacheSet  = imported{"serv", "cache_set", tI32 + tI32 + tI32 + tI32 + tI64, ""}
+	queuePush = imported{"serv", "queue_push", tI32 + tI32 + tI32 + tI32, ""}
+	queuePop  = imported{"serv", "queue_pop", tI32 + tI32 + tI32 + tI32, tI64}
 )
 
 // counting is a state.Runner that keeps the units of its last call.
@@ -115,6 +117,12 @@ func TestAServiceIsCharged(t *testing.T) {
 		{"cache_get of what ran out", cacheGet, first, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(64)},
 			[][]byte{state.EncodeCacheSet("a", make([]byte, 100), 10)}, 50 + 300},
 		{"cache_set", cacheSet, first, [][]byte{i32c(0), i32c(1), i32c(0), i32c(40), i64c(60)}, nil, 50 + 4*300 + 41/4},
+		{"queue_push", queuePush, first, [][]byte{i32c(0), i32c(1), i32c(0), i32c(40)}, nil, 50 + 4*300 + 41/4 + 4*300},
+		{"queue_pop", queuePop, first, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(100)},
+			[][]byte{state.EncodeQueuePush("a", make([]byte, 100))}, 50 + 300 + 2*4*300 + 100/16},
+		{"queue_pop into a small buffer", queuePop, first, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(99)},
+			[][]byte{state.EncodeQueuePush("a", make([]byte, 100))}, 50 + 300},
+		{"queue_pop of nothing", queuePop, first, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(100)}, nil, 50 + 300},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, units := callOnce(tc.f, tc.args...)
@@ -150,6 +158,11 @@ func TestARefusedServiceFailsTheCall(t *testing.T) {
 		{"cache_set of a value too long", cacheSet, [][]byte{i32c(0), i32c(1), i32c(0), i32c(48<<10 + 1), i64c(60)}, "above the limit of 49152"},
 		{"cache_set for no time", cacheSet, [][]byte{i32c(0), i32c(1), i32c(0), i32c(1), i64c(0)}, "1 second or more"},
 		{"cache_set of a size that costs more than a request has", cacheSet, [][]byte{i32c(0), i32c(-1), i32c(0), i32c(1), i64c(60)}, outOfSteps},
+		{"queue_push to a name with NUL", queuePush, [][]byte{i32c(0), i32c(2), i32c(0), i32c(1)}, "holds NUL"},
+		{"queue_push of a message too long", queuePush, [][]byte{i32c(0), i32c(1), i32c(0), i32c(48<<10 + 1)}, "above the limit of 49152"},
+		{"queue_push of a size that costs more than a request has", queuePush, [][]byte{i32c(0), i32c(1), i32c(0), i32c(-1)}, outOfSteps},
+		{"queue_pop of a name with NUL", queuePop, [][]byte{i32c(0), i32c(2), i32c(1024), i32c(100)}, "holds NUL"},
+		{"queue_pop into a buffer outside of the memory", queuePop, [][]byte{i32c(0), i32c(1), i32c(65535), i32c(100)}, "out of range"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// kv_set("k", "k"), then the call
@@ -157,7 +170,7 @@ func TestARefusedServiceFailsTheCall(t *testing.T) {
 			if tc.f.results != "" {
 				body = append(body, 0x1a)
 			}
-			m, _ := holding(t, app([]imported{kvSet, tc.f}, []byte("k\x00"), body...), state.EncodeKVSet("there", nil))
+			m, _ := holding(t, app([]imported{kvSet, tc.f}, []byte("k\x00"), body...), state.EncodeKVSet("there", nil), state.EncodeQueuePush("k", []byte("message")))
 			before := m.Root()
 			_, err := callAt(m, 200)
 			_, asked := m.Query([]byte("GET /\n"), nil, 200)
@@ -224,12 +237,16 @@ func TestWhatTheServicesLeave(t *testing.T) {
 	const value = "value"
 	uses := cat(
 		i32c(0), i32c(1), i32c(1), i32c(5), i64c(60), []byte{0x10, 0}, // cache_set("k", "value", 60)
+		i32c(0), i32c(1), i32c(1), i32c(5), []byte{0x10, 2}, // queue_push("k", "value")
+		i32c(0), i32c(1), i32c(0), i32c(1), []byte{0x10, 2}, // queue_push("k", "k")
+		i32c(0), i32c(1), i32c(1024), i32c(64), []byte{0x10, 3, 0x1a}, // queue_pop("k"), which takes "value"
 	)
 	want := map[string]string{
-		"c\x00k": be(260) + value,
+		"c\x00k":             be(260) + value,
+		"m\x00k":             be(1) + be(2), // the queue is from 1 to before 2
+		"q\x00k\x00" + be(1): "k",
 	}
-	imports := []imported{cacheSet, kvSet}
-	const lastImport = 1 // kv_set
+	imports := []imported{cacheSet, kvSet, queuePush, queuePop}
 	for _, tc := range []struct {
 		name string
 		then []byte
@@ -237,7 +254,7 @@ func TestWhatTheServicesLeave(t *testing.T) {
 	}{
 		{"it ends well", nil, ""},
 		{"it traps", []byte{0x00}, "unreachable"},
-		{"it runs out of steps", cat(i32c(0), i32c(-1), i32c(0), i32c(-1), []byte{0x10, lastImport}), "the app did not finish in 500000000 steps"},
+		{"it runs out of steps", cat(i32c(0), i32c(-1), i32c(0), i32c(-1), []byte{0x10, 1}), "the app did not finish in 500000000 steps"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code := app(imports, []byte("k"+value), cat(uses, tc.then)...)

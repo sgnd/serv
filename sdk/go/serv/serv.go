@@ -70,6 +70,12 @@ func hostCacheGet(kptr unsafe.Pointer, klen uint32, ptr unsafe.Pointer, size uin
 //go:wasmimport serv cache_set
 func hostCacheSet(kptr unsafe.Pointer, klen uint32, vptr unsafe.Pointer, vlen uint32, ttl uint64)
 
+//go:wasmimport serv queue_push
+func hostQueuePush(nptr unsafe.Pointer, nlen uint32, vptr unsafe.Pointer, vlen uint32)
+
+//go:wasmimport serv queue_pop
+func hostQueuePop(nptr unsafe.Pointer, nlen uint32, ptr unsafe.Pointer, size uint32) int64
+
 //go:wasmimport serv sql
 func hostSQL(write uint32, sptr unsafe.Pointer, slen uint32, aptr unsafe.Pointer, alen uint32) int64
 
@@ -212,6 +218,21 @@ func CacheGet(key string) ([]byte, bool) {
 func CacheSet(key string, value []byte, ttl uint64) {
 	k := []byte(key)
 	hostCacheSet(ptr(k), uint32(len(k)), ptr(value), uint32(len(value)), ttl)
+}
+
+// QueuePush puts message at the end of a queue. The name of a queue is 1 to 256
+// bytes, none of them 0, and a message at most 48 KiB; with others the call
+// fails.
+func QueuePush(name string, message []byte) {
+	q := []byte(name)
+	hostQueuePush(ptr(q), uint32(len(q)), ptr(message), uint32(len(message)))
+}
+
+// QueuePop takes the first message of a queue; it returns false when there is
+// none. In a question the message stays in the queue, as all else does.
+func QueuePop(name string) ([]byte, bool) {
+	q := []byte(name)
+	return find(func(buf []byte) int64 { return hostQueuePop(ptr(q), uint32(len(q)), ptr(buf), uint32(len(buf))) })
 }
 
 // Exec runs SQL that writes to the app's database: one statement with

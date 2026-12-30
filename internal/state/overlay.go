@@ -236,6 +236,23 @@ func (o *overlay) CacheSet(key string, value []byte, ttl uint64) error {
 	return err
 }
 
+// QueuePush implements Services.
+func (o *overlay) QueuePush(name string, message []byte) error {
+	_, err := o.enter(EncodeQueuePush(name, message))
+	return err
+}
+
+// QueuePop implements Services.
+func (o *overlay) QueuePop(name string, room int) ([]byte, bool, error) {
+	if head, tail, _ := queueBounds(o, name, o.now); head != tail {
+		if message, _ := o.get(queueKey(name, head)); len(message) > room {
+			return message, true, nil
+		}
+	}
+	r, err := o.enter(EncodeQueuePop(name))
+	return r.Value, r.Found, err
+}
+
 func (o *overlay) Get(key string) ([]byte, bool) {
 	if v, ok := o.writes[pKV+key]; ok {
 		return bytes.Clone(v), v != nil

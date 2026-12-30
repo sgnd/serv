@@ -153,6 +153,8 @@ func newEngine(ctx context.Context) (wazero.Runtime, error) {
 	b.NewFunctionBuilder().WithFunc(hostKVList).Export("kv_list")
 	b.NewFunctionBuilder().WithFunc(hostCacheGet).Export("cache_get")
 	b.NewFunctionBuilder().WithFunc(hostCacheSet).Export("cache_set")
+	b.NewFunctionBuilder().WithFunc(hostQueuePush).Export("queue_push")
+	b.NewFunctionBuilder().WithFunc(hostQueuePop).Export("queue_pop")
 	b.NewFunctionBuilder().WithFunc(hostSQL).Export("sql")
 	b.NewFunctionBuilder().WithFunc(hostSQLResult).Export("sql_result")
 	if _, err := b.Instantiate(ctx); err != nil {
@@ -612,6 +614,36 @@ func hostCacheSet(ctx context.Context, m api.Module, kptr, klen, vptr, vlen uint
 	if err := c.services().CacheSet(string(read(m, kptr, klen)), value(m, vptr, vlen), ttl); err != nil {
 		panic(err.Error())
 	}
+}
+
+// hostQueuePush costs two writes: the message, and where the queue ends.
+func hostQueuePush(ctx context.Context, m api.Module, nptr, nlen, vptr, vlen uint32) {
+	c := current(ctx)
+	c.charge(written(int(nlen)+int(vlen)) + state.WriteSteps(0))
+	if err := c.services().QueuePush(string(read(m, nptr, nlen)), value(m, vptr, vlen)); err != nil {
+		panic(err.Error())
+	}
+}
+
+// hostQueuePop takes the first message of a queue when it fits into the
+// buffer. When it does not, the message stays where it is and only its length
+// is returned, so the app can ask again with a larger buffer. It costs a look
+// at a stored value, and two writes when it takes a message: the message, and
+// where the queue begins.
+func hostQueuePop(ctx context.Context, m api.Module, nptr, nlen, ptr, size uint32) int64 {
+	c := current(ctx)
+	c.charge(moved(int(nlen)) + state.ValueSteps)
+	message, ok, err := c.services().QueuePop(string(read(m, nptr, nlen)), int(size))
+	switch {
+	case err != nil:
+		panic(err.Error())
+	case !ok:
+		return notFound
+	case len(message) > int(size):
+		return int64(len(message))
+	}
+	c.charge(2*state.WriteSteps(0) + uint64(len(message))/rv.BytesAStep)
+	return fill(m, ptr, size, message)
 }
 
 // hostSQL runs one SQL request of the app: statements that write (write is

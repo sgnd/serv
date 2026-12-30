@@ -68,6 +68,14 @@ func TestAnAppUsesTheServices(t *testing.T) {
 	if got := ask(t, n, 1_700_000_060, "GET /latest\n"); got != "404"+text+"no file in the last minute\n" {
 		t.Errorf("the latest file after a minute: %q", got)
 	}
+	if got := query(t, n, "POST /next\n"); got != "000\n" {
+		t.Errorf("the next new file, only asked: %q", got)
+	}
+	for _, want := range []string{"000\n", "001\n"} {
+		if got := send(t, n, "POST /next\n"); got != want {
+			t.Errorf("the next new file: %q, want %q", got, want)
+		}
+	}
 
 	late := newNode(t, ledger, chain.Address{2})
 	if err := late.Sync(ctx); err != nil {
@@ -84,5 +92,8 @@ func TestAnAppUsesTheServices(t *testing.T) {
 	}
 	if got := query(t, other, "GET /files\n"); got != "" {
 		t.Errorf("another app lists %q", got)
+	}
+	if got := send(t, other, "POST /next\n"); got != "no new file\n" {
+		t.Errorf("another app takes %q", got)
 	}
 }
