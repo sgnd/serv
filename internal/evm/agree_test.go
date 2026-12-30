@@ -34,7 +34,11 @@ func (n *chainNode) url(t *testing.T) string {
 			return n.number
 		case "eth_getBlockByNumber":
 			n.blocks = append(n.blocks, string(params[0]))
-			return map[string]any{"hash": n.hash}
+			var number string
+			if err := json.Unmarshal(params[0], &number); err != nil {
+				return nil
+			}
+			return map[string]any{"number": number, "hash": n.hash}
 		case "eth_call":
 			n.appsAts = append(n.appsAts, string(params[1]))
 			return n.apps

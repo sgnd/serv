@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -212,6 +213,8 @@ func TestTheAnswerOfApps(t *testing.T) {
 		switch method {
 		case "eth_chainId":
 			return "0x1"
+		case "eth_getBlockByNumber":
+			return map[string]any{"number": "0x10", "hash": "0x" + strings.Repeat("11", 32)}
 		case "eth_call":
 			var call struct{ Data string }
 			if err := json.Unmarshal(params[0], &call); err != nil {
@@ -240,5 +243,54 @@ func TestTheAnswerOfApps(t *testing.T) {
 	defer mu.Unlock()
 	if want := "0x38bb6def07" + strings.Repeat("00", 31); asked != want {
 		t.Errorf("call data %s, want %s", asked, want)
+	}
+}
+
+// Read takes the entries up to the block the head was read at, and none
+// when that block is not on the chain any more.
+func TestEntriesAreReadAtTheBlockOfTheHead(t *testing.T) {
+	ctx := t.Context()
+	contract, app := chain.Address{0xc0}, chain.AppID{7}
+	entry := logFor(&Client{contract: contract}, app, 0, 0x10)
+	var mu sync.Mutex
+	hash, toBlock := "0x"+strings.Repeat("11", 32), ""
+	url := fakeNode(t, func(method string, params []json.RawMessage) any {
+		mu.Lock()
+		defer mu.Unlock()
+		switch method {
+		case "eth_chainId":
+			return "0x1"
+		case "eth_getBlockByNumber":
+			return map[string]any{"number": "0x10", "hash": hash}
+		case "eth_call":
+			return "0x" + hexWord(addressOf46) + hexWord("1") + strings.Repeat("ab", 32)
+		case "eth_getLogs":
+			var filter struct{ ToBlock string }
+			if err := json.Unmarshal(params[0], &filter); err != nil {
+				return nil
+			}
+			toBlock = filter.ToBlock
+			return []rpcLog{entry}
+		}
+		return nil
+	})
+	c, err := Dial(ctx, url, "", contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, _, err := c.Head(ctx, app); err != nil || count != 1 {
+		t.Fatalf("head: %d, %v", count, err)
+	}
+	if entries, err := c.Read(ctx, app, 0, 10); err != nil || len(entries) != 1 {
+		t.Fatalf("read: %v, %v", entries, err)
+	}
+	mu.Lock()
+	if toBlock != "0x10" {
+		t.Errorf("entries read up to block %q, want 0x10, the block of the head", toBlock)
+	}
+	hash = "0x" + strings.Repeat("22", 32) // block 0x10 is another one now
+	mu.Unlock()
+	if entries, err := c.Read(ctx, app, 0, 10); !errors.Is(err, ErrMoved) {
+		t.Errorf("read after the block of the head left the chain: %v, %v; want ErrMoved", entries, err)
 	}
 }
