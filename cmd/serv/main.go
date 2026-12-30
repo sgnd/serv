@@ -63,7 +63,7 @@ Usage:
         account is run, and written into, only when -owner names that
         account. -rpc may name several nodes of the chain, separated by
         commas: the first is read from and written to, and all must give
-        the same owner and head of the app's log, else the node stops.
+        the same owner and head of the app's log, else the node waits.
 
   serv host   -rpc url -contract 0x... -apps file [-rent 0x...] [-addr host:port]
         Run one node for many apps that are on the chain already: one app on
