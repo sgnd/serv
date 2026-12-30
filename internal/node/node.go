@@ -347,14 +347,20 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 		if now.next > from {
 			began = time.Now() // patience is for a node of the chain that shows nothing new
 		}
+		if count == now.next {
+			if head != now.head {
+				return ErrDiverged
+			}
+			n.checked.Store(true)
+			if enough == nil || enough() {
+				return nil
+			}
+			// What is waited for is not counted yet: a node of the chain
+			// may be a block behind the one that took the entry.
+		}
 		checked := n.checked.Load()
 		switch {
-		case count == now.next && head != now.head:
-			return ErrDiverged
-		case count == now.next:
-			n.checked.Store(true)
-			return nil
-		case count < now.next && checked: // others applied more meanwhile, or this node of the chain is behind the one before
+		case count < now.next && checked && enough == nil: // others applied more meanwhile, or this node of the chain is behind the one before
 			return nil
 		case enough != nil && enough():
 			return nil
@@ -617,7 +623,7 @@ func (n *Node) append(ctx context.Context, data []byte) (state.Result, error) {
 		}
 	}
 	if n.shut.Load() { // what it seals does nothing and is paid for; maybe it was named again
-		if err := n.syncLog(ctx, func() bool { return !n.shut.Load() }); err != nil {
+		if err := n.syncLog(ctx, nil); err != nil {
 			return state.Result{}, err
 		}
 		if n.shut.Load() {

@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sgnd/serv/internal/chain"
@@ -169,6 +170,55 @@ func TestAChainThatCountsFewerIsSaidOnce(t *testing.T) {
 	}
 	if n.Status().Applied != 2 {
 		t.Errorf("the node is at %d entries, want 2", n.Status().Applied)
+	}
+}
+
+// behind answers Head, the first two times after an entry was appended, as
+// nodes of a chain that agree do while one of them is a block behind the
+// one that took the entry: without that entry.
+type behind struct {
+	*chain.Mem
+	mu  sync.Mutex
+	lag int
+}
+
+func (b *behind) Append(ctx context.Context, id chain.AppID, sender chain.Address, data []byte) (chain.Entry, error) {
+	e, err := b.Mem.Append(ctx, id, sender, data)
+	b.mu.Lock()
+	b.lag = 2
+	b.mu.Unlock()
+	return e, err
+}
+
+func (b *behind) Head(ctx context.Context, id chain.AppID) (uint64, chain.Hash, error) {
+	b.mu.Lock()
+	lag := b.lag > 0
+	if lag {
+		b.lag--
+	}
+	b.mu.Unlock()
+	count, head, err := b.Mem.Head(ctx, id)
+	if !lag || err != nil || count == 0 {
+		return count, head, err
+	}
+	entries, err := b.Mem.Read(ctx, id, 0, int(count-1))
+	head = chain.Hash{}
+	for _, e := range entries {
+		head = chain.Link(head, e)
+	}
+	return count - 1, head, err
+}
+
+// A write waits until the head counts its entry, and answers with what the
+// entry gave back: the entry is on the chain, and paid for.
+func TestAWriteWaitsForTheHeadThatCountsIt(t *testing.T) {
+	n := New(&behind{Mem: &chain.Mem{}}, app, chain.Address{1}, nil)
+	for i := range 3 {
+		data := []byte{byte(i)}
+		res, err := n.Write(t.Context(), state.EncodeBlobPut(data))
+		if sum := sha256.Sum256(data); err != nil || !bytes.Equal(res.Value, sum[:]) {
+			t.Fatalf("write %d: %x, %v", i, res.Value, err)
+		}
 	}
 }
 
