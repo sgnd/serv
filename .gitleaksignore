@@ -1,4 +1,4 @@
-# Findings of the secret scan (.github/workflows/ci.yml, job secret-scan) that are no secret,
+# Findings of the secret scan (.github/workflows/ci.yml, jobs secret-scan and secrets) that are no secret,
 # one exact fingerprint each (commit:file:rule:line), with the reason.
 #
 # internal/image/compose_test.go, TestTheKeyDoesNotGoToTheChain: a made-up 8-byte
