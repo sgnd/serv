@@ -496,8 +496,8 @@ func redisHCount(c *redisCall, w [][]byte) {
 		c.int(v)
 		is = strconv.AppendInt(nil, v, 10)
 	} else {
-		by, fine := c.count(w[2])
-		v, good := c.count(was)
+		by, fine := c.longDouble(w[2])
+		v, good := c.longDouble(was)
 		if !fine || !good {
 			c.noFloat()
 			return

@@ -735,10 +735,10 @@ func tenTo(n int) *big.Int {
 	return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
 }
 
-// count reads a number to count with, rounded once to the nearest there is,
+// longDouble reads a number to count with, rounded once to the nearest there is,
 // and the even one of two. What is no number, has no end, or is too small to
 // be told from 0 is refused.
-func (c *redisCall) count(text []byte) (*big.Float, bool) {
+func (c *redisCall) longDouble(text []byte) (*big.Float, bool) {
 	if len(text) >= countLong || bytes.ContainsAny(text, "xX_pPiInN") {
 		return nil, false
 	}
@@ -823,7 +823,7 @@ func (c *redisCall) counted(v, by *big.Float) (text []byte, ok bool) {
 
 func redisCountFloat(c *redisCall, w [][]byte) {
 	key := string(w[0])
-	by, ok := c.count(w[1])
+	by, ok := c.longDouble(w[1])
 	if !ok {
 		c.noFloat()
 		return
@@ -835,7 +835,7 @@ func redisCountFloat(c *redisCall, w [][]byte) {
 	if !there {
 		was = []byte("0")
 	}
-	v, ok := c.count(was)
+	v, ok := c.longDouble(was)
 	if !ok {
 		c.noFloat()
 		return
