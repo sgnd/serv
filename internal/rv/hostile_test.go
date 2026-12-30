@@ -474,6 +474,83 @@ func TestAProgramLargerThanTheRoom(t *testing.T) {
 	}
 }
 
+// The loader a program names is weighed against the room before it is read,
+// for the first program of a machine and for each container beside it.
+func TestALoaderLargerThanTheRoomIsNotRead(t *testing.T) {
+	c := &countedReads{cabinet: newCabinet(), reads: map[string]int{}}
+	c.sizes["lib/ld.so"] = MaxFile
+	c.shelf["lib/ld.so"] = elfImage(0x50, "") // what a read of it gives: a loader that starts
+	const room = 1000                         // pages: far less than the loader
+	program := elfImage(0x40, "/lib/ld.so")
+	if _, err := LoadELF(program, nil, nil, nil, c, room); err == nil {
+		t.Error("a program starts with a loader larger than the room")
+	}
+	if _, err := Start([]Program{{Code: elfImage(0x40, "")}, {Code: program}}, c, room); err == nil {
+		t.Error("a container starts with a loader larger than the room")
+	}
+	if n := c.reads["lib/ld.so"]; n != 0 {
+		t.Errorf("the loader was read whole %d times", n)
+	}
+}
+
+// countedReads counts the whole reads of each file.
+type countedReads struct {
+	*cabinet
+	reads map[string]int
+}
+
+func (c *countedReads) Read(name string) ([]byte, bool) {
+	c.reads[name]++
+	return c.cabinet.Read(name)
+}
+
+// A file that gets another name while it is open holds the blocks Files keeps
+// under the new name, and not a second copy, which nothing would count.
+func TestAnOpenFileThatGetsAnotherNameIsThereOnce(t *testing.T) {
+	c := removable{newCabinet()}
+	m := fileMachine(c)
+	fd := uint64(open(m, "a", 0x42))
+	m.write(0x9000, 1, 7)
+	for i := range uint64(8) {
+		if n := sys(m, 68, fd, 0x9000, 1, i*BlockSize+BlockSize-1); n != 1 {
+			t.Fatalf("writing block %d: %d", i, n)
+		}
+	}
+	if n := sys(m, 82, fd); n != 0 || c.sizes["a"] != 8*BlockSize {
+		t.Fatalf("keeping it: %d, %d bytes kept", n, c.sizes["a"])
+	}
+	before := m.OpenSize()
+	m.Load(0x3100, []byte("a\x00b\x00"))
+	if n := sys(m, 38, atHere, 0x3100, atHere, 0x3102); n != 0 {
+		t.Fatalf("renaming it: %d", n)
+	}
+	f := m.file(fd)
+	if f.name != "b" || f.parts == nil || len(f.parts.slots) != 8 {
+		t.Fatalf("the open file is %q", f.name)
+	}
+	for i, s := range f.parts.slots {
+		kept := c.blocks[c.key("b", i)]
+		if s.block == nil || len(kept) == 0 || &s.data[0] != &kept[0] {
+			t.Errorf("block %d of the open file is not the one kept under the new name", i)
+		}
+	}
+	if after := m.OpenSize(); after != before {
+		t.Errorf("it counts for %d bytes, and did for %d", after, before)
+	}
+}
+
+// removable is a cabinet whose files in blocks can be removed.
+type removable struct{ *cabinet }
+
+func (r removable) Remove(name string) bool {
+	size, had := r.sizes[name]
+	for i := range int((size + BlockSize - 1) / BlockSize) {
+		delete(r.blocks, r.key(name, i))
+	}
+	delete(r.sizes, name)
+	return r.shelf.Remove(name) || had
+}
+
 // A large file of the package is there once for all, also for who may write
 // to it: what changes of it counts, until it is kept and counts as its own.
 func TestALargeFileOfThePackageOpenToWrite(t *testing.T) {

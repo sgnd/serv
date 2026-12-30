@@ -58,12 +58,13 @@ const (
 // LoadELF starts a Linux program for RISC-V (64 bit) in Linux mode, with
 // these arguments, this environment and this input. A program that is not
 // statically linked names another one, its loader; files is where that is
-// found, and may be nil for a program that needs none.
-func LoadELF(program []byte, args, env []string, input []byte, files Files) (*Machine, error) {
+// found, and may be nil for a program that needs none. room is the Room of
+// the machine, which a loader larger than it is not read for.
+func LoadELF(program []byte, args, env []string, input []byte, files Files, room int) (*Machine, error) {
 	if len(input) > MaxIO {
 		return nil, fmt.Errorf("input above %d bytes", MaxIO)
 	}
-	m := &Machine{Linux: true, Files: files}
+	m := &Machine{Linux: true, Files: files, Room: room}
 	if err := m.begin(program, args, env); err != nil {
 		return nil, err
 	}

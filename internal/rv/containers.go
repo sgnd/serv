@@ -98,7 +98,7 @@ func Start(programs []Program, files Files, room int) (*Machine, error) {
 
 // add starts one more program beside those that are there.
 func (m *Machine) add(p Program) error {
-	next := &Machine{Linux: true, Files: m.Files}
+	next := &Machine{Linux: true, Files: m.Files, Room: m.Room} // for the loader it reads
 	next.self().root = p.Root
 	if err := next.begin(p.Code, p.Args, p.Env); err != nil {
 		return err

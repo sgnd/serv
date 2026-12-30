@@ -143,7 +143,7 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 		return nil, errors.New("the containers did not all start: none listened on the port requests go to")
 	}
 	p := k.pack.runs[0]
-	m, err := rv.LoadELF(p.program, p.args, p.environment(env), body, files)
+	m, err := rv.LoadELF(p.program, p.args, p.environment(env), body, files, k.pack.room(r.pages()))
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +155,6 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 	if limit == 0 {
 		limit = state.MaxRequestSteps
 	}
-	m.Room = k.pack.room(r.pages())
 	m.RunUntil(limit)
 	switch {
 	case m.FilesLost > 0:
