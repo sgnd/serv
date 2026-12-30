@@ -79,7 +79,8 @@ jobs:
 
       - name: Get the release before
         env:
-          GH_TOKEN: ${{ github.token }}
+          # Only a tag reads the previous release; a pull request gets no token.
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: |
           set -Eeuo pipefail
           mkdir -p "$RUNNER_TEMP/prev"

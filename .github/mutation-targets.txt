@@ -1,5 +1,5 @@
 # The code that decides who may read or write what: the targets of the
-# mutation run (.github/workflows/mutation.yml), one job a line.
+# mutation run (scripts/mutation.sh, run locally, never in CI), one target a line.
 # NAME|SOURCE FILE|GO PACKAGE|TEST FILES
 # A mutant is tested by the Test functions of the named test files only, so a
 # kill that lives in another test file shows up as a survivor: name that file

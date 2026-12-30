@@ -5,6 +5,10 @@
 #   scripts/walk.sh path/to/serv            needs anvil at $SERV_WALK_RPC
 #                                           (default http://127.0.0.1:8545), Go, curl and jq
 #
+# Linux only, as in CI: it reads file modes with GNU stat and hashes with
+# sha256sum. It uses the ports 7377 to 7384 of 127.0.0.1 and stops at once
+# when one of them already answers.
+#
 # Each step prints "walk: <flow>: ok" or stops the walk with the reason and the
 # end of the log of what failed. Every server it starts is stopped by its PID
 # at the end; its files stay in a folder of its own (mktemp), removed at the end.
@@ -22,6 +26,7 @@
 # published by Foundry. They hold nothing anywhere but a local chain.
 set -Eeuo pipefail
 
+[ "$(uname -s)" = Linux ] || { echo "walk: Linux only (GNU stat, sha256sum)" >&2; exit 2; }
 serv=${1:?usage: scripts/walk.sh path/to/serv}
 serv=$(cd "$(dirname "$serv")" && pwd)/$(basename "$serv")
 rpc=${SERV_WALK_RPC:-http://127.0.0.1:8545}
@@ -56,6 +61,18 @@ fail() {
   exit 1
 }
 ok() { echo "walk: $*: ok"; }
+# A command that fails where nothing checks it (curl that cannot connect,
+# a build) stops the walk with the line it is on.
+trap 'fail "line $LINENO: a command failed"' ERR
+
+# free <host:port>...: stops the walk when something answers there already,
+# so a leftover server is never walked in place of the one started.
+free() {
+  local a
+  for a in "$@"; do
+    if curl -s -o /dev/null --max-time 2 "http://$a/"; then fail "$a already answers: stop what runs there first"; fi
+  done
+}
 
 # same <what> <got> <want>
 same() { [ "$2" = "$3" ] || fail "$1: got '$2', want '$3'"; }
@@ -156,6 +173,7 @@ ok "serv run"
 (cd "$root/examples/guestbook" && GOOS=wasip1 GOARCH=wasm go build -trimpath -buildmode=c-shared -o "$work/guestbook.wasm" .)
 
 # --- serv dev, the services by hand, and serv deploy
+free 127.0.0.1:7377 127.0.0.1:7378
 start dev "$serv" dev -addr 127.0.0.1:7378 -services 127.0.0.1:7377
 dev=$started
 wait_http http://127.0.0.1:7377/_serv/status
@@ -181,6 +199,7 @@ same "an empty message" "$(req POST "$a/sign" '')" 400
 same "a call that fails" "$(req POST "$a/crash" x)" 422
 same "count after a failed call" "$(req GET "$a/count")" 200; same "count" "$(body)" 1
 stop "$dev"
+free 127.0.0.1:7377 127.0.0.1:7378
 start dev2 "$serv" dev -addr 127.0.0.1:7378 -services 127.0.0.1:7377
 dev=$started
 wait_http http://127.0.0.1:7377/_serv/status
@@ -189,6 +208,10 @@ stop "$dev"
 ok "serv dev, the services, serv deploy"
 
 # --- serv up in memory, as the README: cd examples/guestbook; serv up
+# It builds guestbook.wasm in the example folder; one that was there before stays.
+had_wasm=
+if [ -e "$root/examples/guestbook/guestbook.wasm" ]; then had_wasm=1; fi
+free 127.0.0.1:7378
 start up-memory bash -c "cd '$root/examples/guestbook' && exec '$serv' up"
 up=$started
 wait_http "$a/" 300
@@ -198,7 +221,7 @@ same "list" "$(req GET "$a/list")" 200; has "list" "$(body)" "from serv up"
 same "a first visit" "$(req GET "$a/visit")" 200; same "a first visit" "$(body)" welcome
 same "a second visit" "$(req GET "$a/visit" '' -H 'cookie: seen=1')" 200; same "a second visit" "$(body)" "welcome back"
 stop "$up"
-rm -f "$root/examples/guestbook/guestbook.wasm"
+[ -n "$had_wasm" ] || rm -f "$root/examples/guestbook/guestbook.wasm"
 ok "serv up in memory"
 
 # --- serv up on a chain, private, with a reader named
@@ -220,6 +243,7 @@ apps:
 EOF
 }
 write_conf ""
+free 127.0.0.1:7380
 start up-chain env SERV_KEY=$key0 XDG_CONFIG_HOME="$work/owner" HOME="$work/owner" "$serv" up -f "$chain/serv.yaml"
 up=$started
 wait_log "$last_log" 'new log contract at 0x[0-9a-fA-F]{40}'
@@ -233,6 +257,7 @@ stop "$up"
 
 # A second run with the address written in: the code is unchanged, the data is back.
 write_conf "$contract"
+free 127.0.0.1:7380
 start up-chain-2 env SERV_KEY=$key0 XDG_CONFIG_HOME="$work/owner" HOME="$work/owner" "$serv" up -f "$chain/serv.yaml"
 up=$started
 wait_http "$c/" 300
@@ -250,6 +275,7 @@ has "a node that does not name the owner" "$(cat "$work/out" "$work/err")" "belo
 expect_exit 1 env SERV_KEY=$key1 XDG_CONFIG_HOME="$work/stranger" HOME="$work/stranger" \
   "$serv" node -rpc "$rpc" -contract "$contract" -app guestbook -owner $account0 -addr 127.0.0.1:7381
 has "a node the owner did not name" "$(cat "$work/err")" 'replaying the log of "guestbook"'
+free 127.0.0.1:7381
 start node-friend env SERV_KEY=$key1 XDG_CONFIG_HOME="$work/friend" HOME="$work/friend" \
   "$serv" node -rpc "$rpc" -contract "$contract" -app guestbook -owner $account0 -addr 127.0.0.1:7381
 node=$started
@@ -261,6 +287,7 @@ ok "a second node"
 
 # --- serv host: many apps in one node, each at its own name
 printf 'guestbook\n' >"$work/apps.txt"
+free 127.0.0.1:7382
 start host env SERV_KEY=$key0 XDG_CONFIG_HOME="$work/owner" HOME="$work/owner" \
   "$serv" host -rpc "$rpc" -contract "$contract" -apps "$work/apps.txt" -addr 127.0.0.1:7382
 host=$started
@@ -301,12 +328,14 @@ has "rent pay names the owner first" "$(head -n 1 "$work/out")" "belongs to"
 has "rent pay" "$(cat "$work/out")" "paid 5000 for 2 hours"
 expect_exit 0 env SERV_KEY=$key0 "$serv" rent status -rpc "$rpc" -rent "$rent" -contract "$contract" -app guestbook
 has "rent status after a payment" "$(cat "$work/out")" "rent paid until"
+free 127.0.0.1:7383
 start node-rent env SERV_KEY=$key0 XDG_CONFIG_HOME="$work/owner" HOME="$work/owner" \
   "$serv" node -rpc "$rpc" -contract "$contract" -rent "$rent" -app guestbook -addr 127.0.0.1:7383
 node=$started
 wait_http http://127.0.0.1:7383/ 300
 same "a paid app" "$(req GET http://127.0.0.1:7383/count)" 200; same "count" "$(body)" 3
 stop "$node"
+free 127.0.0.1:7384
 start node-unpaid env SERV_KEY=$key0 XDG_CONFIG_HOME="$work/owner" HOME="$work/owner" \
   "$serv" node -rpc "$rpc" -contract "$contract" -rent "$rent" -app unpaid -addr 127.0.0.1:7384
 node=$started
