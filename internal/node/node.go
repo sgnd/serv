@@ -40,7 +40,18 @@ type Node struct {
 	sender chain.Address
 	seals  *seal.Log   // opens what was read and seals what is written
 	shut   atomic.Bool // the log got a key that this node has not: it cannot go on, and what it writes does nothing
-	begun  atomic.Bool // it has read the first entry of the log, which says whether the app is private, or saw that there is none
+	// What it applied hashed to the head of the chain once. Until then it
+	// knows nothing of the log it may go by, also not whether the app is
+	// private: it writes nothing.
+	checked atomic.Bool
+	// What it applied does not hash to the head of the chain: the state it
+	// built is not that of the log. It serves the app no more and writes
+	// nothing; started anew, it replays the log.
+	diverged atomic.Bool
+	// The most entries the chain counted in one answer, and whether it said
+	// that it now counts fewer: see counting.
+	counted atomic.Uint64
+	stalled atomic.Bool
 
 	// now is what questions are answered from. It is never changed, only
 	// replaced: whoever reads needs no lock.
@@ -186,7 +197,7 @@ func (n *Node) SetReaders(ctx context.Context, readers []seal.Public) (changed b
 	if err != nil || keys == nil {
 		return false, err
 	}
-	_, err = n.Write(ctx, keys)
+	_, err = n.send(ctx, keys)
 	return err == nil, err
 }
 
@@ -309,26 +320,51 @@ func (n *Node) Sync(ctx context.Context) error {
 // syncLog applies the entries of the chain up to its end, or until enough:
 // while others go on writing the end may never come. Several callers may
 // read the same entries at the same time; each is applied once.
-func (n *Node) syncLog(ctx context.Context, enough func() bool) error {
-	for began, tries := time.Now(), 0; ; tries++ {
-		from := n.now.Load().next
-		if err := n.readLog(ctx, enough); err != nil {
-			return err
+//
+// Each round asks the chain for its head first, and reads no entry that
+// head does not count: once the node has them all, what it applied must
+// hash to that head. Entries that are not those of the chain are found so,
+// also when more come than the head counts. A node that was never checked
+// (see Node.checked) goes on until it is, also while others write.
+func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
+	defer func() {
+		if errors.Is(err, ErrDiverged) {
+			n.diverged.Store(true)
 		}
+	}()
+	for began, tries := time.Now(), 0; ; tries++ {
+		before := n.counted.Load() // of answers that came before this one was asked for
 		count, head, err := n.chain.Head(ctx, n.app)
 		if err != nil {
 			return fmt.Errorf("reading the chain head: %w", err)
 		}
+		n.counting(before, count)
+		from := n.now.Load().next
+		if err := n.readLog(ctx, enough, count); err != nil {
+			return err
+		}
 		now := n.now.Load()
+		if now.next > from {
+			began = time.Now() // patience is for a node of the chain that shows nothing new
+		}
+		if count == now.next {
+			if head != now.head {
+				return ErrDiverged
+			}
+			n.checked.Store(true)
+			if enough == nil || enough() {
+				return nil
+			}
+			// What is waited for is not counted yet: a node of the chain
+			// may be a block behind the one that took the entry.
+		}
+		checked := n.checked.Load()
 		switch {
-		case count == now.next && head != now.head:
-			return ErrDiverged
-		case count <= now.next:
-			n.begun.Store(true)
+		case count < now.next && checked && enough == nil: // others applied more meanwhile, or this node of the chain is behind the one before
 			return nil
 		case enough != nil && enough():
 			return nil
-		case tries > 0 && now.next > from && enough == nil:
+		case tries > 0 && now.next > from && enough == nil && checked:
 			return nil // others go on writing
 		case tries > 0 && time.Since(began) > patience:
 			return fmt.Errorf("%w: %d of %d", ErrBehind, now.next, count)
@@ -342,23 +378,50 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) error {
 	}
 }
 
+// counting keeps the most entries the chain has counted. When the chain
+// counts fewer than an answer that came before (a node of the chain that is
+// behind, or says it is), the node does not move on, and says so once until
+// the chain counts as many again.
+func (n *Node) counting(before, count uint64) {
+	if count < before {
+		if !n.stalled.Swap(true) {
+			slog.Warn("the chain counts fewer entries of the app than it did before; this node does not move on until it counts them again",
+				"app", hex.EncodeToString(n.app[:]), "count", count, "before", before)
+		}
+		return
+	}
+	n.stalled.Store(false)
+	for {
+		was := n.counted.Load()
+		if count <= was || n.counted.CompareAndSwap(was, count) {
+			return
+		}
+	}
+}
+
 // patience is how long a node of the chain may take to show the entries it
 // counts.
 var patience = 3 * time.Second
 
-// readLog applies what the chain gives, until that is nothing or enough.
-func (n *Node) readLog(ctx context.Context, enough func() bool) error {
+// readLog applies what the chain gives before entry upto, until that is
+// nothing or enough.
+func (n *Node) readLog(ctx context.Context, enough func() bool, upto uint64) error {
 	for enough == nil || !enough() {
-		entries, err := n.chain.Read(ctx, n.app, n.now.Load().next, readBatch)
+		next := n.now.Load().next
+		if next >= upto {
+			return nil
+		}
+		entries, err := n.chain.Read(ctx, n.app, next, int(min(upto-next, readBatch)))
 		if err != nil {
 			return fmt.Errorf("reading the log: %w", err)
 		}
+		entries = before(entries, upto)
 		if len(entries) == 0 {
 			return nil
 		}
 		err = n.apply(entries)
 		if errors.Is(err, seal.ErrNoKey) { // it may have been named as a reader later
-			if err := n.findKeys(ctx); err != nil {
+			if err := n.findKeys(ctx, upto); err != nil {
 				return err
 			}
 			err = n.apply(entries)
@@ -370,15 +433,19 @@ func (n *Node) readLog(ctx context.Context, enough func() bool) error {
 	return nil
 }
 
-// findKeys reads on to the end of the log, for what it says about keys.
-func (n *Node) findKeys(ctx context.Context) error {
+// findKeys reads on, up to entry upto, for what the log says about keys.
+func (n *Node) findKeys(ctx context.Context, upto uint64) error {
 	for {
 		next := n.now.Load().next
 		from := n.seals.Seen(next)
-		entries, err := n.chain.Read(ctx, n.app, from, readBatch)
+		if from >= upto {
+			return nil
+		}
+		entries, err := n.chain.Read(ctx, n.app, from, int(min(upto-from, readBatch)))
 		if err != nil {
 			return fmt.Errorf("reading the log: %w", err)
 		}
+		entries = before(entries, upto)
 		if len(entries) == 0 {
 			return nil
 		}
@@ -387,6 +454,18 @@ func (n *Node) findKeys(ctx context.Context) error {
 			return fmt.Errorf("%w: asked for entry %d, got others", ErrDiverged, from)
 		}
 	}
+}
+
+// before is entries without those from entry upto on: a node of the chain
+// may give more than it is asked for, and no head that is checked counts
+// them.
+func before(entries []chain.Entry, upto uint64) []chain.Entry {
+	for i, e := range entries {
+		if e.Seq >= upto {
+			return entries[:i]
+		}
+	}
+	return entries
 }
 
 // apply applies entries that follow each other, without those another
@@ -433,7 +512,6 @@ func (n *Node) apply(entries []chain.Entry) error {
 		}
 		n.now.Store(now)
 		n.mu.Unlock()
-		n.begun.Store(true)
 		n.shut.Store(false)
 	}
 	return nil
@@ -494,8 +572,40 @@ func (n *Node) readRent(ctx context.Context) error {
 }
 
 // Write appends data to the app's log, applies the log up to that entry and
-// returns what the entry gave back.
+// returns what the entry gave back. Every entry is paid for: one that does
+// nothing on any node, whatever is in the log, is refused before it is sent.
+// That is one of a form no node takes (see state.Check), and a call to the
+// app while no code is the app.
 func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
+	if err := state.Check(data); err != nil {
+		return state.Result{}, err
+	}
+	if data[0] == state.OpCall {
+		if err := n.hasApp(ctx); err != nil {
+			return state.Result{}, err
+		}
+	}
+	return n.send(ctx, data)
+}
+
+// hasApp says state.ErrNoApp when no code is the app, also after the node
+// read what is new on the chain: another node may have deployed it.
+func (n *Node) hasApp(ctx context.Context) error {
+	if _, ok := n.AppHash(); ok {
+		return nil
+	}
+	if err := n.syncLog(ctx, nil); err != nil {
+		return err
+	}
+	if _, ok := n.AppHash(); !ok {
+		return state.ErrNoApp
+	}
+	return nil
+}
+
+// send is Write without the checks of state: for an entry that is not one
+// of state, such as the keys of a private app.
+func (n *Node) send(ctx context.Context, data []byte) (state.Result, error) {
 	res, err := n.append(ctx, data)
 	if errors.Is(err, seal.ErrOld) { // the app got a new key at that moment: the entry did nothing
 		res, err = n.append(ctx, data)
@@ -504,13 +614,16 @@ func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
 }
 
 func (n *Node) append(ctx context.Context, data []byte) (state.Result, error) {
-	if !n.begun.Load() { // it does not know yet whether the app is private: nothing may go out in the open
-		if err := n.syncLog(ctx, n.begun.Load); err != nil && !n.begun.Load() {
+	if n.diverged.Load() { // what it would be told back is of a state that is not the log's
+		return state.Result{}, ErrDiverged
+	}
+	if !n.checked.Load() { // it does not know yet whether the app is private: nothing may go out in the open
+		if err := n.syncLog(ctx, n.checked.Load); err != nil && !n.checked.Load() {
 			return state.Result{}, err
 		}
 	}
 	if n.shut.Load() { // what it seals does nothing and is paid for; maybe it was named again
-		if err := n.syncLog(ctx, func() bool { return !n.shut.Load() }); err != nil {
+		if err := n.syncLog(ctx, nil); err != nil {
 			return state.Result{}, err
 		}
 		if n.shut.Load() {
@@ -527,6 +640,9 @@ func (n *Node) append(ctx context.Context, data []byte) (state.Result, error) {
 		defer n.mu.Unlock()
 		delete(n.writers, w)
 	}()
+	if n.diverged.Load() { // another round found it meanwhile
+		return state.Result{}, ErrDiverged
+	}
 	data, err := n.seals.Seal(n.sender, data)
 	if err != nil {
 		return state.Result{}, err

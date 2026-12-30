@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sgnd/serv/internal/chain"
@@ -50,8 +51,11 @@ func TestNodesOnOneLogAgree(t *testing.T) {
 			data = state.EncodeQueuePop("q")
 		case 5:
 			data = state.EncodeBlobPut([]byte{byte(i % 5)})
-		case 6:
-			data = []byte{200, byte(i)} // garbage is part of a real log
+		case 6: // garbage is part of a real log; a node does not send it, others may
+			if _, err := c.Append(ctx, app, n.sender, []byte{200, byte(i)}); err != nil {
+				t.Fatalf("Append %d: %v", i, err)
+			}
+			continue
 		}
 		if _, err := n.Write(ctx, data); err != nil && !errors.Is(err, state.ErrBadEntry) {
 			t.Fatalf("Write %d: %v", i, err)
@@ -99,6 +103,217 @@ func TestSyncRejectsATamperedLog(t *testing.T) {
 	}
 	if err := New(tampered{c}, app, chain.Address{}, nil).Sync(ctx); !errors.Is(err, ErrDiverged) {
 		t.Fatalf("Sync error = %v, want ErrDiverged", err)
+	}
+}
+
+// A node whose log does not hash to the head of the chain serves nothing of
+// the state it built from it, to no client, and writes nothing more.
+func TestANodeThatDivergedServesNothing(t *testing.T) {
+	ctx := t.Context()
+	c := &chain.Mem{}
+	w := New(c, app, chain.Address{}, nil)
+	for _, v := range []string{"1", "2", "3"} {
+		if _, err := w.Write(ctx, state.EncodeKVSet("a", []byte(v))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := New(tampered{c}, app, chain.Address{}, nil)
+	if err := n.Sync(ctx); !errors.Is(err, ErrDiverged) {
+		t.Fatalf("Sync error = %v, want ErrDiverged", err)
+	}
+	for name, h := range map[string]http.Handler{"visitors": n.Handler(), "services": n.Services()} {
+		for _, path := range []string{"/", "/_serv/kv/a"} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("%s: GET %s = %d %q, want 503", name, path, rec.Code, rec.Body.String())
+			}
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_serv/status", nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"diverged":true`) {
+			t.Errorf("%s: the status = %d %q; want 200 that says it diverged", name, rec.Code, rec.Body.String())
+		}
+	}
+	if (served{n, ctx}).Unpaid() == "" {
+		t.Error("Redis and Postgres clients are served")
+	}
+	before, _, _ := c.Head(ctx, app)
+	if _, err := n.Write(ctx, state.EncodeKVSet("a", []byte("4"))); !errors.Is(err, ErrDiverged) {
+		t.Errorf("a write: %v, want ErrDiverged", err)
+	}
+	if after, _, _ := c.Head(ctx, app); after != before {
+		t.Error("it wrote to the chain")
+	}
+}
+
+// A chain that counts fewer entries than it did before does not take the
+// node back, and the node says so once while it lasts.
+func TestAChainThatCountsFewerIsSaidOnce(t *testing.T) {
+	out := logged(t)
+	ctx := t.Context()
+	c := &blind{Chain: &chain.Mem{}}
+	n := New(c, app, chain.Address{1}, nil)
+	for _, v := range []string{"1", "2"} {
+		if _, err := n.Write(ctx, state.EncodeKVSet("a", []byte(v))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.fewer = 1
+	for range 2 {
+		if err := n.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Count(out.String(), "counts fewer entries"); got != 1 {
+		t.Errorf("said %d times, want once:\n%s", got, out)
+	}
+	if n.Status().Applied != 2 {
+		t.Errorf("the node is at %d entries, want 2", n.Status().Applied)
+	}
+}
+
+// behind answers Head, the first two times after an entry was appended, as
+// nodes of a chain that agree do while one of them is a block behind the
+// one that took the entry: without that entry.
+type behind struct {
+	*chain.Mem
+	mu  sync.Mutex
+	lag int
+}
+
+func (b *behind) Append(ctx context.Context, id chain.AppID, sender chain.Address, data []byte) (chain.Entry, error) {
+	e, err := b.Mem.Append(ctx, id, sender, data)
+	b.mu.Lock()
+	b.lag = 2
+	b.mu.Unlock()
+	return e, err
+}
+
+func (b *behind) Head(ctx context.Context, id chain.AppID) (uint64, chain.Hash, error) {
+	b.mu.Lock()
+	lag := b.lag > 0
+	if lag {
+		b.lag--
+	}
+	b.mu.Unlock()
+	count, head, err := b.Mem.Head(ctx, id)
+	if !lag || err != nil || count == 0 {
+		return count, head, err
+	}
+	entries, err := b.Mem.Read(ctx, id, 0, int(count-1))
+	head = chain.Hash{}
+	for _, e := range entries {
+		head = chain.Link(head, e)
+	}
+	return count - 1, head, err
+}
+
+// A write waits until the head counts its entry, and answers with what the
+// entry gave back: the entry is on the chain, and paid for.
+func TestAWriteWaitsForTheHeadThatCountsIt(t *testing.T) {
+	n := New(&behind{Mem: &chain.Mem{}}, app, chain.Address{1}, nil)
+	for i := range 3 {
+		data := []byte{byte(i)}
+		res, err := n.Write(t.Context(), state.EncodeBlobPut(data))
+		if sum := sha256.Sum256(data); err != nil || !bytes.Equal(res.Value, sum[:]) {
+			t.Fatalf("write %d: %x, %v", i, res.Value, err)
+		}
+	}
+}
+
+// meanwhile answers Head the first time with what the chain held, after then
+// ran: as when other rounds of the node go on between that answer and the
+// write. The entries from seq from on are not those the chain hashed.
+type meanwhile struct {
+	chain.Chain
+	then  func()
+	asked bool
+	from  uint64
+}
+
+func (m *meanwhile) Head(ctx context.Context, id chain.AppID) (uint64, chain.Hash, error) {
+	count, head, err := m.Chain.Head(ctx, id)
+	if !m.asked {
+		m.asked = true
+		m.then()
+	}
+	return count, head, err
+}
+
+func (m *meanwhile) Read(ctx context.Context, id chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
+	entries, err := m.Chain.Read(ctx, id, from, limit)
+	for i := range entries {
+		if entries[i].Seq >= m.from {
+			entries[i].Data = state.EncodeKVSet("a", []byte("other"))
+		}
+	}
+	return entries, err
+}
+
+// A write that began before another round found that the log does not
+// match is not sent.
+func TestNothingIsSentOnceTheLogDidNotMatch(t *testing.T) {
+	ctx := t.Context()
+	mem := &chain.Mem{}
+	w := New(mem, app, chain.Address{1}, nil)
+	for _, v := range []string{"1", "2"} {
+		if _, err := w.Write(ctx, state.EncodeKVSet("a", []byte(v))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := &meanwhile{Chain: mem, from: 2}
+	n := New(c, app, chain.Address{2}, nil)
+	c.then = func() {
+		if err := n.Sync(ctx); err != nil { // entries 0 and 1 are the chain's
+			t.Error(err)
+		}
+		if _, err := w.Write(ctx, state.EncodeKVSet("a", []byte("3"))); err != nil {
+			t.Error(err)
+		}
+		if err := n.Sync(ctx); !errors.Is(err, ErrDiverged) {
+			t.Errorf("the round after: %v, want ErrDiverged", err)
+		}
+	}
+	if _, err := n.Write(ctx, state.EncodeKVSet("b", []byte("x"))); !errors.Is(err, ErrDiverged) {
+		t.Errorf("the write: %v, want ErrDiverged", err)
+	}
+	if count, _, _ := mem.Head(ctx, app); count != 3 {
+		t.Errorf("%d entries on the chain, want 3: it wrote", count)
+	}
+}
+
+// sending counts the entries sent to the chain.
+type sending struct {
+	chain.Chain
+	sent int
+}
+
+func (c *sending) Append(ctx context.Context, id chain.AppID, sender chain.Address, data []byte) (chain.Entry, error) {
+	c.sent++
+	return c.Chain.Append(ctx, id, sender, data)
+}
+
+// An entry that does nothing on any node is not sent: it would be paid for.
+func TestNothingIsSentThatDoesNothing(t *testing.T) {
+	ctx := t.Context()
+	c := &sending{Chain: &chain.Mem{}}
+	n := New(c, app, chain.Address{1}, nil)
+	for name, data := range map[string][]byte{
+		"a key too long":        state.EncodeKVSet(strings.Repeat("k", state.MaxKey+1), []byte("v")),
+		"an unknown operation":  {250, 1, 2},
+		"cut short":             state.EncodeKVSet("a", []byte("value"))[:5],
+		"a call without an app": state.EncodeCall([]byte("POST /\n"), nil),
+	} {
+		if _, err := n.Write(ctx, data); !errors.Is(err, state.ErrBadEntry) && !errors.Is(err, state.ErrNoApp) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if c.sent != 0 {
+		t.Errorf("%d entries were sent that do nothing", c.sent)
+	}
+	if _, err := n.Write(ctx, state.EncodeKVSet("a", []byte("v"))); err != nil || c.sent != 1 {
+		t.Errorf("a good entry: %v, %d sent", err, c.sent)
 	}
 }
 

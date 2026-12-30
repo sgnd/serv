@@ -32,11 +32,10 @@ type served struct {
 	ctx context.Context // of the message
 }
 
+// Unpaid says why the app is not served now (see refused), or nothing.
 func (n served) Unpaid() string {
-	if until, paid := n.Paid(); !paid {
-		return unpaid(until)
-	}
-	return ""
+	why, _ := n.refused()
+	return why
 }
 
 // Redis implements wire.Store. Commands that change nothing are answered

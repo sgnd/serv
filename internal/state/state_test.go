@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sgnd/serv/internal/chain"
@@ -130,6 +131,76 @@ func FuzzApplyNeverPanics(f *testing.F) {
 		var m Machine
 		_, _ = m.Apply(chain.Entry{Time: ^uint64(0) - 1, Data: data}) // only a panic fails this test
 		m.Root()
+	})
+}
+
+// validEntries holds one entry of each operation, as the encoders make them.
+func validEntries() map[string][]byte {
+	sum := sha256.Sum256([]byte("x"))
+	return map[string][]byte{
+		"kv set":     EncodeKVSet("a", []byte("1")),
+		"kv del":     EncodeKVDel("a"),
+		"cache set":  EncodeCacheSet("a", []byte("1"), 60),
+		"queue push": EncodeQueuePush("q", []byte("m")),
+		"queue pop":  EncodeQueuePop("q"),
+		"blob":       EncodeBlobPut([]byte("x")),
+		"code part":  EncodeAppChunk(sum, 0, []byte("x")),
+		"code":       EncodeAppCommit(sum, 1),
+		"call":       EncodeCall([]byte("POST /\n"), []byte("cookie: a=b\n")),
+		"site put":   EncodeSitePut("index.html", "text/html", [][32]byte{sum}),
+		"site del":   EncodeSiteDel("index.html"),
+		"sql":        EncodeSQL("SELECT 1", nil),
+		"redis":      EncodeRedis([][][]byte{{[]byte("SET"), []byte("k"), []byte("v")}}),
+	}
+}
+
+// Check takes what the encoders make, and refuses an entry that does
+// nothing on any node, whatever the state.
+func TestCheck(t *testing.T) {
+	for name, data := range validEntries() {
+		if err := Check(data); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	sum := sha256.Sum256([]byte("x"))
+	for name, data := range map[string][]byte{
+		"nothing":                      nil,
+		"an unknown operation":         {250, 1, 2},
+		"a key too long":               EncodeKVSet(strings.Repeat("k", MaxKey+1), []byte("v")),
+		"a name with NUL":              EncodeQueuePush("a\x00b", []byte("m")),
+		"bytes after the fields":       append(EncodeKVDel("a"), 0),
+		"cut short":                    EncodeKVSet("a", []byte("value"))[:5],
+		"an empty part of the code":    EncodeAppChunk(sum, 0, nil),
+		"hashes of a file of the site": field(field(field([]byte{OpSitePut}, []byte("p")), []byte("text/plain")), []byte{1, 2, 3}),
+		"headers a request cannot set": EncodeCall([]byte("POST /\n"), []byte("serv-sender: x\n")),
+		"a Redis command of no words":  {OpRedis, 1, 0},
+	} {
+		if err := Check(data); !errors.Is(err, ErrBadEntry) {
+			t.Errorf("%s: %v, want ErrBadEntry", name, err)
+		}
+	}
+}
+
+// Check refuses nothing that Apply takes, and what it refuses Apply takes
+// for a bad entry too: a node that checks before it sends leaves out only
+// entries that would have done nothing.
+func FuzzCheckAgreesWithApply(f *testing.F) {
+	for _, data := range validEntries() {
+		f.Add(data)
+		f.Add(slices.Clone(data[:len(data)-1]))
+		f.Add(append(slices.Clone(data), 0))
+	}
+	f.Add([]byte{OpRedis, 1, 0})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		checked := Check(data)
+		var m Machine
+		_, applied := m.Apply(chain.Entry{Time: 1, Data: data})
+		if applied == nil && checked != nil {
+			t.Fatalf("Apply takes %x, Check refuses it: %v", data, checked)
+		}
+		if checked != nil && !errors.Is(applied, ErrBadEntry) {
+			t.Fatalf("Check refuses %x (%v), Apply gives %v", data, checked, applied)
+		}
 	})
 }
 

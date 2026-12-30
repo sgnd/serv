@@ -28,7 +28,7 @@ func (n *Node) Handler() http.Handler {
 	mux.HandleFunc("GET /_serv/status", n.status)
 	mux.HandleFunc("/_serv/", http.NotFound)
 	mux.HandleFunc("/", n.serveApp)
-	return Guard(n.rented(mux))
+	return Guard(n.gate(mux))
 }
 
 // Services serves the services of the app over HTTP:
@@ -155,7 +155,7 @@ func (n *Node) Services() http.Handler {
 	})
 	mux.HandleFunc(strings.TrimSuffix(s3Root, "/"), n.serveS3) // the list of buckets, without the slash
 	mux.HandleFunc(s3Root, n.serveS3)
-	inner := n.rented(mux)
+	inner := n.gate(mux)
 	return Guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" || site == "same-site" {
 			http.Error(w, "another site gets nothing here", http.StatusForbidden)
@@ -177,6 +177,9 @@ func (n *Node) status(w http.ResponseWriter, _ *http.Request) {
 	}
 	if until, paid := n.Paid(); until != 0 || !paid {
 		status["paid_until"], status["paid"] = until, paid
+	}
+	if n.diverged.Load() {
+		status["diverged"] = true
 	}
 	_ = json.NewEncoder(w).Encode(status) // a failed write to the client has no one to report to
 }
@@ -304,16 +307,29 @@ func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// rented serves the app while its rent is paid. The status of the node is
-// always served: it is how one sees that the rent ran out.
-func (n *Node) rented(next http.Handler) http.Handler {
+// gate serves the app while the node may: see refused. The status of the
+// node is always served: it is how one sees why the app is not.
+func (n *Node) gate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if until, paid := n.Paid(); !paid && r.URL.Path != "/_serv/status" {
-			http.Error(w, unpaid(until), http.StatusPaymentRequired)
+		if why, code := n.refused(); why != "" && r.URL.Path != "/_serv/status" {
+			http.Error(w, why, code)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// refused says why the node does not serve its app now, and the HTTP status
+// that says so; nothing while it serves. It does not when what it read
+// does not hash to the head of the chain, and while the rent is not paid.
+func (n *Node) refused() (why string, code int) {
+	if n.diverged.Load() {
+		return "the log this node read is not the one on the chain; it serves this app again when it is started anew", http.StatusServiceUnavailable
+	}
+	if until, paid := n.Paid(); !paid {
+		return unpaid(until), http.StatusPaymentRequired
+	}
+	return "", 0
 }
 
 // unpaid says that the rent ran out, for whoever asked.

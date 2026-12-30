@@ -167,7 +167,13 @@ func TestAHostNamesTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SERV_READ_KEY", secret)
-	if _, _, err := openApp(ctx, theirs, "api", nil, &privacy{readers: []seal.Public{me.Public()}}, theirs.Address(), &out); err != nil {
+	api, _, err := openApp(ctx, theirs, "api", nil, &privacy{readers: []seal.Public{me.Public()}}, theirs.Address(), &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both apps have code: a request for an app without any does nothing on
+	// any node, and a node does not send it.
+	if _, err := api.Deploy(ctx, app()); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SERV_READ_KEY", "")
@@ -176,7 +182,11 @@ func TestAHostNamesTheOwner(t *testing.T) {
 	if err := theirs.Send(ctx, theirs.Contract(), allow); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := nodeFor(ctx, mine, "own", "", nil, privacy{}, chain.Address{}, &out); err != nil {
+	own, _, err := nodeFor(ctx, mine, "own", "", nil, privacy{}, chain.Address{}, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := own.Deploy(ctx, app()); err != nil {
 		t.Fatal(err)
 	}
 	written := func(t *testing.T, app string) int {

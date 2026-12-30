@@ -54,6 +54,23 @@ func (c *Client) ChainID() *big.Int { return new(big.Int).Set(c.chainID) }
 // ErrNoKey means a write was asked of a client that has no account.
 var ErrNoKey = errors.New("no private key: this client can only read")
 
+// ErrDisagree means that the nodes of the chain a client asks (see Agree)
+// do not give the same answer at the same block, or are too far apart for
+// one block to be asked about.
+var ErrDisagree = errors.New("the nodes of the chain that are asked do not agree")
+
+// MaxBlocksApart is how many blocks the nodes to agree with (see Agree)
+// may be apart. They are asked about the newest block all of them hold;
+// when one of them holds a block more than this many above it, nothing is
+// answered. So what they agree on is at most this many blocks old. Honest
+// nodes are a block or two apart while a block goes round.
+const MaxBlocksApart = 8
+
+// ErrMoved means that the block the head of an app was read at is not on
+// the chain any more: the entries just read are not used. The next head is
+// read at a block of the chain as it is now.
+var ErrMoved = errors.New("the chain moved to another branch while the log was read")
+
 var (
 	selCreate   = selector("create(bytes32)")
 	selAppend   = selector("append(bytes32,bytes)")
@@ -70,11 +87,38 @@ type Client struct {
 	chainID  *big.Int
 	maxCost  *big.Int // nil: no limit
 	contract chain.Address
+	others   []*Client // nodes of the same chain that must give the same owner and head; see Agree
 
 	send sync.Mutex // one transaction at a time, so nonces do not collide
 
 	mu      sync.Mutex
 	cursors map[chain.AppID]cursor
+	agreed  uint64                // the newest block the nodes to agree with were asked about: never an older one after it
+	pins    map[chain.AppID]block // the block the newest head of each app was read at; a read checks it is still on the chain
+}
+
+// block is one block of the chain.
+type block struct {
+	number uint64
+	hash   string // 0x and 64 hex characters
+}
+
+// blockAt asks the node of this client for the block at, a number in hex or
+// "latest".
+func (c *Client) blockAt(ctx context.Context, at string) (block, error) {
+	var b struct {
+		Number string `json:"number"`
+		Hash   string `json:"hash"`
+	}
+	if err := c.rpc(ctx, &b, "eth_getBlockByNumber", at, false); err != nil {
+		return block{}, err
+	}
+	number, err := parseQuantity(b.Number)
+	raw, err2 := hex.DecodeString(strings.TrimPrefix(b.Hash, "0x"))
+	if err != nil || !number.IsUint64() || err2 != nil || len(raw) != 32 {
+		return block{}, fmt.Errorf("eth_getBlockByNumber: block %s has no number or hash", at)
+	}
+	return block{number.Uint64(), "0x" + hex.EncodeToString(raw)}, nil
 }
 
 // cursor remembers in which block the entry before next was, so the next read
@@ -98,7 +142,13 @@ func Dial(ctx context.Context, url, keyHex string, contract chain.Address) (*Cli
 		if err != nil || len(raw) != 32 {
 			return nil, errors.New("private key must be 64 hex characters") // never echo the key
 		}
-		c.key = secp256k1.PrivKeyFromBytes(raw)
+		// Taken modulo the order, a larger key would sign as another
+		// account than the one written; zero signs as none.
+		var scalar secp256k1.ModNScalar
+		if overflow := scalar.SetByteSlice(raw); overflow || scalar.IsZero() {
+			return nil, errors.New("private key must be above 0 and below the order of secp256k1")
+		}
+		c.key = secp256k1.NewPrivateKey(&scalar)
 		copy(c.from[:], keccak(c.key.PubKey().SerializeUncompressed()[1:])[12:])
 	}
 	var err error
@@ -187,6 +237,7 @@ func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit i
 	limit = min(limit, maxReadBatch)
 	c.mu.Lock()
 	cur := c.cursors[app]
+	pin, pinned := c.pins[app]
 	c.mu.Unlock()
 	fromBlock := uint64(0)
 	if cur.next <= from {
@@ -205,6 +256,17 @@ func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit i
 	var logs []rpcLog
 	if err := c.rpc(ctx, &logs, "eth_getLogs", filter); err != nil {
 		return nil, err
+	}
+	// The entries a head counts are all at or below its block: while that
+	// block is on the chain, they are what the newest block holds too.
+	if pinned {
+		now, err := c.blockAt(ctx, "0x"+strconv.FormatUint(pin.number, 16))
+		if err != nil {
+			return nil, err
+		}
+		if now.hash != pin.hash {
+			return nil, fmt.Errorf("%w: block %d", ErrMoved, pin.number)
+		}
 	}
 	blocks := make(map[uint64]uint64, len(logs))
 	entries := make([]chain.Entry, 0, len(logs))
@@ -238,32 +300,153 @@ func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit i
 	return entries, nil
 }
 
-// Head implements chain.Chain.
+// Head implements chain.Chain. A read of app after it gives ErrMoved when
+// the block the head was read at is not on the chain any more: the entries
+// it read may not be those the head counts.
 func (c *Client) Head(ctx context.Context, app chain.AppID) (uint64, chain.Hash, error) {
-	_, count, head, err := c.app(ctx, app)
-	return count, head, err
+	raw, at, err := c.app(ctx, app, true)
+	if err != nil {
+		return 0, chain.Hash{}, err
+	}
+	c.mu.Lock()
+	if c.pins == nil {
+		c.pins = make(map[chain.AppID]block)
+	}
+	if old, ok := c.pins[app]; !ok || at.number >= old.number { // a head that comes later may have been read earlier
+		c.pins[app] = at
+	}
+	c.mu.Unlock()
+	return binary.BigEndian.Uint64(raw[56:64]), chain.Hash(raw[64:96]), nil
 }
 
 // Owner returns the account that created app; the zero address when nobody has.
 func (c *Client) Owner(ctx context.Context, app chain.AppID) (chain.Address, error) {
-	owner, _, _, err := c.app(ctx, app)
-	return owner, err
+	raw, _, err := c.app(ctx, app, false)
+	if err != nil {
+		return chain.Address{}, err
+	}
+	return chain.Address(raw[12:32]), nil
 }
 
-func (c *Client) app(ctx context.Context, app chain.AppID) (owner chain.Address, count uint64, head chain.Hash, err error) {
+// Agree has Owner and Head answer only what the nodes of the chain at urls
+// answer too, at a block all of them hold and agree on: a wrong answer of
+// one node about who owns an app, or about its log, is refused as long as
+// another answers right. Else they give ErrDisagree. Reads and
+// writes still go to the node of this client; a node of serv checks what
+// it reads against the head (see node.Sync). Agree is called before the
+// client is used. The block is the newest that all of them hold, at most
+// MaxBlocksApart below the newest one of them holds, and never older than
+// one asked about before: a node that is behind, or says it is, stops the
+// answers until it catches up.
+func (c *Client) Agree(ctx context.Context, urls ...string) error {
+	for _, url := range urls {
+		other, err := Dial(ctx, url, "", c.contract)
+		if err != nil {
+			return fmt.Errorf("a node of the chain to agree with: %w", err)
+		}
+		if other.chainID.Cmp(c.chainID) != 0 {
+			return fmt.Errorf("a node of the chain to agree with is of chain %s, not %s", other.chainID, c.chainID)
+		}
+		c.others = append(c.others, other)
+	}
+	return nil
+}
+
+// app asks apps(app) of the contract, and says at which block. With nodes
+// to agree with, all of them at the block they agree on. Alone, the node
+// of this client: at the newest block it holds, by its hash, when pin is
+// set; else at "latest", and the block is not known.
+func (c *Client) app(ctx context.Context, app chain.AppID, pin bool) (raw []byte, at block, err error) {
+	switch {
+	case len(c.others) > 0:
+		at, err = c.agreedBlock(ctx)
+	case pin:
+		at, err = c.blockAt(ctx, "latest")
+	}
+	if err != nil {
+		return nil, block{}, err
+	}
+	var tag any = "latest"
+	if at.hash != "" {
+		tag = map[string]string{"blockHash": at.hash} // EIP-1898
+	}
+	if raw, err = c.appsAt(ctx, c, app, tag); err != nil {
+		return nil, block{}, err
+	}
+	for _, other := range c.others {
+		theirs, err := c.appsAt(ctx, other, app, tag)
+		if err != nil {
+			return nil, block{}, fmt.Errorf("a node of the chain to agree with: %w", err)
+		}
+		if !bytes.Equal(theirs, raw) {
+			return nil, block{}, fmt.Errorf("%w: on who owns the app or its log", ErrDisagree)
+		}
+	}
+	return raw, at, nil
+}
+
+// appsAt asks the node of n for apps(app) of this client's contract, at the
+// block at.
+func (c *Client) appsAt(ctx context.Context, n *Client, app chain.AppID, at any) ([]byte, error) {
 	call := map[string]string{
 		"to":   c.contract.String(),
 		"data": "0x" + hex.EncodeToString(append(slices.Clone(selApps), app[:]...)),
 	}
 	var out string
-	if err := c.rpc(ctx, &out, "eth_call", call, "latest"); err != nil {
-		return owner, 0, head, err
+	if err := n.rpc(ctx, &out, "eth_call", call, at); err != nil {
+		return nil, err
 	}
 	raw, err := hex.DecodeString(strings.TrimPrefix(out, "0x"))
 	if err != nil || len(raw) != 96 {
-		return owner, 0, head, fmt.Errorf("apps() returned %d bytes, want 96: is %s a ServLog contract?", len(raw), c.contract)
+		return nil, fmt.Errorf("apps() returned %d bytes, want 96: is %s a ServLog contract?", len(raw), c.contract)
 	}
-	return chain.Address(raw[12:32]), binary.BigEndian.Uint64(raw[56:64]), chain.Hash(raw[64:96]), nil
+	return raw, nil
+}
+
+// agreedBlock is the block to ask the nodes to agree with about an app at:
+// the newest that the node of this client and all the others hold, whose
+// hash they must agree on (see Agree for its bounds).
+func (c *Client) agreedBlock(ctx context.Context) (block, error) {
+	nodes := append([]*Client{c}, c.others...)
+	lowest, highest := ^uint64(0), uint64(0)
+	for _, n := range nodes {
+		var number string
+		if err := n.rpc(ctx, &number, "eth_blockNumber"); err != nil {
+			return block{}, err
+		}
+		b, err := parseQuantity(number)
+		if err != nil || !b.IsUint64() {
+			return block{}, fmt.Errorf("eth_blockNumber: %q is not a block number", number)
+		}
+		lowest, highest = min(lowest, b.Uint64()), max(highest, b.Uint64())
+	}
+	if highest-lowest > MaxBlocksApart {
+		return block{}, fmt.Errorf("%w: their newest blocks are %d and %d, more than %d apart", ErrDisagree, lowest, highest, MaxBlocksApart)
+	}
+	c.mu.Lock()
+	before := c.agreed
+	c.mu.Unlock()
+	if lowest < before {
+		return block{}, fmt.Errorf("%w: one holds block %d, and block %d was asked about before", ErrDisagree, lowest, before)
+	}
+	var agreed block
+	for i, n := range nodes {
+		b, err := n.blockAt(ctx, "0x"+strconv.FormatUint(lowest, 16))
+		switch {
+		case err != nil:
+			return block{}, err
+		case b.number != lowest:
+			return block{}, fmt.Errorf("eth_getBlockByNumber: asked for block %d, given %d", lowest, b.number)
+		case i == 0:
+			agreed = b
+		case b.hash != agreed.hash:
+			return block{}, fmt.Errorf("%w: on block %d", ErrDisagree, lowest)
+		}
+	}
+	c.mu.Lock()
+	c.agreed = max(c.agreed, lowest)
+	c.mu.Unlock()
+	return agreed, nil
 }
 
 // entryOf decodes an Appended event of app from this client's contract.

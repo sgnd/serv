@@ -71,7 +71,7 @@ Docker builds the images for `linux/riscv64`, and is not needed after that. The 
 
 ```yaml
 x-serv:
-  rpc: https://...          # of an EVM chain
+  rpc: https://...          # of an EVM chain; several, separated by commas, must agree
   contract: "0x..."         # the log contract; absent: a new one
   front: web                # the service requests from outside go to, when several have ports
   readers: [node.pub]       # who else can read the app; see "Who can read an app"
@@ -97,7 +97,7 @@ The private key of the account that pays for writes is read from `SERV_KEY`:
 SERV_KEY=<private key> go run ../../cmd/serv up
 ```
 
-The first run puts the log contract on the chain and prints its address; write it into `contract`. A second node on another computer, with its own account, needs that address and the account the app belongs to:
+The first run puts the log contract on the chain and prints its address; write it into `contract`. `rpc` may name several nodes of the chain, separated by commas (`rpc: https://a...,https://b...`): the node reads and writes through the first. Who owns the app and the head of its log are asked of all of them about one block, the newest that all of them hold, by its hash. All must give the same answer; that block may be at most 8 blocks below the newest one of them holds, and is never older than a block asked about before. Else nothing is answered and the node waits. So the head a node goes by may be up to 8 blocks old, and one address in the list that is behind, or answers so, stops reads and writes until it catches up. A second node on another computer, with its own account, needs that address and the account the app belongs to:
 
 ```sh
 SERV_KEY=<another key> go run ./cmd/serv node -rpc http://127.0.0.1:8545 -contract <address> -app guestbook -owner <account of the first node> -addr 127.0.0.1:7379

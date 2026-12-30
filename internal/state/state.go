@@ -418,6 +418,62 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 	return Result{Found: true}, nil
 }
 
+// Check says whether data has a form that Apply takes. An entry that does
+// not does nothing on any node, and is still paid for: a node checks before
+// it sends one. What depends on the state, such as whether the blobs a file
+// of the site names are stored, is left to Apply. Check refuses nothing
+// that Apply takes (FuzzCheckAgreesWithApply).
+func Check(data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("%w: empty", ErrBadEntry)
+	}
+	r := reader{b: data[1:]}
+	switch data[0] {
+	case OpKVSet, OpQueuePush:
+		r.name()
+		r.value()
+	case OpKVDel, OpQueuePop, OpSiteDel:
+		r.name()
+	case OpCacheSet:
+		r.name()
+		r.value()
+		r.uvarint()
+	case OpBlobPut:
+		r.value()
+	case OpRedis:
+		decodeRedis(&r)
+	case OpSitePut:
+		r.name()
+		r.bytes(255, "content type")
+		if hashes := r.value(); r.done() && len(hashes)%32 != 0 {
+			return fmt.Errorf("%w: blob hashes are not a multiple of 32 bytes", ErrBadEntry)
+		}
+	case OpSQL:
+		r.value()
+		r.value()
+	case OpAppChunk:
+		r.hash()
+		r.uvarint()
+		if part := r.value(); r.done() && len(part) == 0 {
+			return fmt.Errorf("%w: a part of the app code is empty", ErrBadEntry)
+		}
+	case OpAppCommit:
+		r.hash()
+		r.uvarint()
+	case OpCall:
+		r.value()
+		if headers := r.value(); r.done() && !ValidRequestHeaders(headers) {
+			return fmt.Errorf("%w: headers are not lines of a name and a value, or name what a request cannot set", ErrBadEntry)
+		}
+	default:
+		return fmt.Errorf("%w: unknown operation %d", ErrBadEntry, data[0])
+	}
+	if !r.done() {
+		return r.fail()
+	}
+	return nil
+}
+
 // values is the flat map: that of a machine, or as one call sees it.
 type values interface {
 	get(key string) ([]byte, bool)

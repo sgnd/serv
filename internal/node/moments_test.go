@@ -165,7 +165,8 @@ func TestWritersAtTheSameTimeGetTheirOwnAnswers(t *testing.T) {
 				if err != nil || string(res.Value) != msg {
 					t.Errorf("popped %q (%v), want %q", res.Value, err, msg)
 				}
-				if _, err := at.Write(ctx, []byte{255}); !errors.Is(err, state.ErrBadEntry) {
+				// It does nothing for what the state holds: it is sent, and is bad.
+				if _, err := at.Write(ctx, state.EncodeSitePut("f", "text/plain", [][32]byte{{1}})); !errors.Is(err, state.ErrBadEntry) {
 					t.Errorf("a bad entry gave %v", err)
 				}
 			}

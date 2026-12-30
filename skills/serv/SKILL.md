@@ -28,6 +28,8 @@ Read what `serv up` prints: it names most parts of a compose file that do nothin
 
 With an empty `contract` every `serv up` puts a new log contract on the chain, which costs money. Write the address it prints into the file after the first run.
 
+`rpc:` may name several nodes of the chain, separated by commas (`serv node -rpc https://a...,https://b...` the same): serv reads and writes through the first, and all of them must give the same owner and head of an app at one block, else the node waits. When the user does not run a node of the chain of their own, suggest two or three providers there.
+
 An app on a chain is private: only its owner and the readers the owner names can read it. The first `serv up` makes a reading key on this computer and says in which file it is; tell the user to keep a copy of that file, since without it what the app holds can be lost for good. A node of somebody else runs the app only when it is named: they give what `serv key` prints, and it goes under `readers:`. `serv up`, `serv node` and `serv host` refuse an app that belongs to another account; `owner: "0x..."` under the app, `serv node -owner 0x...`, or the line `shop 0x...` in the list of `serv host` says that writing into it is meant. Every node that writes to a private app runs serv v0.21.0 or later.
 
 ## Ask the user first

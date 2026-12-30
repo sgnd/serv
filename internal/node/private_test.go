@@ -56,8 +56,8 @@ func TestAPrivateApp(t *testing.T) {
 	if _, err := a.DeploySite(ctx, map[string]File{"index.html": {ContentType: "text/html", Data: []byte("<h1>inside only</h1>")}}); err != nil {
 		t.Fatal(err)
 	}
-	// One that means nothing is as bad as it is in a public app.
-	if _, err := a.Write(ctx, []byte{255}); !errors.Is(err, state.ErrBadEntry) {
+	// One that does nothing is as bad as it is in a public app.
+	if _, err := a.Write(ctx, state.EncodeSitePut("f", "text/plain", [][32]byte{{1}})); !errors.Is(err, state.ErrBadEntry) {
 		t.Errorf("a bad entry: %v", err)
 	}
 	if _, err := a.Write(ctx, state.EncodeSQL("SELECT nonsense", nil)); !errors.Is(err, state.ErrSQL) {
@@ -243,6 +243,53 @@ func TestNothingGoesOutInTheOpenByMistake(t *testing.T) {
 	}
 	if _, err := b.Write(ctx, secret); err != nil {
 		t.Error(err)
+	}
+}
+
+// otherLog is a node of a chain that gives another log than the chain's,
+// of size entries, however many it is asked for. Its first entry says that
+// the app is public. What it counts, and the head, are those of the chain:
+// as when they come from nodes of the chain that agree (see
+// evm.Client.Agree).
+type otherLog struct {
+	chain.Chain
+	size uint64
+}
+
+func (l *otherLog) Read(_ context.Context, _ chain.AppID, from uint64, _ int) ([]chain.Entry, error) {
+	var entries []chain.Entry
+	for seq := from; seq < l.size; seq++ {
+		entries = append(entries, chain.Entry{Seq: seq, Time: 1, Sender: chain.Address{1}, Data: state.EncodeKVSet("made", []byte{byte(seq)})})
+	}
+	return entries, nil
+}
+
+// A node that starts anew goes by nothing it read until that hashes to the
+// head of the chain, also when it is given more entries than the head
+// counts: until then it writes nothing.
+func TestANodeThatStartsAnewDoesNotGoByALog(t *testing.T) {
+	ctx := t.Context()
+	owner, second, id := chain.Address{1}, chain.Address{2}, chain.AppID{7}
+	mem := &chain.Mem{}
+	a := New(mem, id, owner, nil)
+	mine := readingKey(t)
+	a.Read(owner, mine)
+	if _, err := a.SetReaders(ctx, []seal.Public{mine.Public()}); err != nil {
+		t.Fatal(err)
+	}
+	count, _, _ := mem.Head(ctx, id)
+	for _, more := range []uint64{0, 3} {
+		b := New(&otherLog{Chain: mem, size: count + more}, id, second, nil)
+		b.Read(owner, readingKey(t))
+		if _, err := b.Write(ctx, state.EncodeKVSet("k", []byte("a secret"))); !errors.Is(err, ErrDiverged) {
+			t.Errorf("%d more entries than counted: the write gave %v, want ErrDiverged", more, err)
+		}
+		if after, _, _ := mem.Head(ctx, id); after != count {
+			t.Errorf("%d more entries than counted: it wrote to the chain", more)
+		}
+		if err := b.Sync(ctx); !errors.Is(err, ErrDiverged) {
+			t.Errorf("%d more entries than counted: Sync gave %v, want ErrDiverged", more, err)
+		}
 	}
 }
 

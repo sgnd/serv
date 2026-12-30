@@ -17,7 +17,9 @@ Usage:
         does not exist yet is created with this account as its owner, and is
         private unless -public is given: see serv key. An app of another
         account is run, and written into, only when -owner names that
-        account.
+        account. -rpc may name several nodes of the chain, separated by
+        commas: the first is read from and written to, and all must give
+        the same owner and head of the app's log, else the node waits.
 
   serv host   -rpc url -contract 0x... -apps file [-rent 0x...] [-addr host:port]
         Run one node for many apps that are on the chain already: one app on
@@ -25,7 +27,7 @@ Usage:
         when that is not this one ("shop 0x..."). An app of another account
         than the line says is not served; the others are. App shop is served
         at shop.localhost and the port. Change the file, and apps start and
-        stop; the others go on.
+        stop; the others go on. -rpc may name several nodes, as for node.
 
   serv up     [-f serv.yaml | docker-compose.yml]
         Bring up everything one file describes: for each app, build it, start
