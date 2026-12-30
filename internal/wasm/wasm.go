@@ -523,7 +523,9 @@ func hostSender(ctx context.Context, m api.Module, ptr uint32) {
 
 // give ends a host call that looked for the value of a key of klen bytes. It
 // costs a look at a stored value besides the bytes of the key and those it
-// copies, which are known only once it looked.
+// copies, which are known only once it looked. v may be the value as the state
+// holds it: the app gets a copy of what fits into its buffer, and nothing here
+// changes it.
 func (c *call) give(m api.Module, v []byte, ok bool, klen, ptr, size uint32) int64 {
 	c.charge(moved(int(klen)+copied(v, size)) + state.ValueSteps)
 	if !ok {
@@ -534,7 +536,11 @@ func (c *call) give(m api.Module, v []byte, ok bool, klen, ptr, size uint32) int
 
 func hostKVGet(ctx context.Context, m api.Module, kptr, klen, ptr, size uint32) int64 {
 	c := current(ctx)
-	v, ok := c.store.Get(string(read(m, kptr, klen)))
+	get := c.store.Get
+	if s, can := c.store.(state.Services); can {
+		get = s.Shared
+	}
+	v, ok := get(string(read(m, kptr, klen)))
 	return c.give(m, v, ok, klen, ptr, size)
 }
 

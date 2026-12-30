@@ -257,8 +257,7 @@ func (o *overlay) QueuePop(name string, room int) ([]byte, bool, error) {
 
 // BlobGet implements Services.
 func (o *overlay) BlobGet(sum [32]byte) ([]byte, bool) {
-	v, ok := o.get(pBlob + string(sum[:]))
-	return bytes.Clone(v), ok
+	return o.get(pBlob + string(sum[:]))
 }
 
 // BlobPut implements Services.
@@ -277,7 +276,7 @@ func (o *overlay) Get(key string) ([]byte, bool) {
 	return o.m.KV(key)
 }
 
-// Shared is Get for who does not change the value: it is not copied.
+// Shared implements Services.
 func (o *overlay) Shared(key string) ([]byte, bool) {
 	if v, ok := o.writes[pKV+key]; ok {
 		return v, v != nil

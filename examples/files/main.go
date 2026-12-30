@@ -9,6 +9,9 @@
 //	GET  /files?after=<name>  the names of the next 100 files, one per line
 //	GET  /latest              the name of the last file, for a minute
 //	POST /next                takes the name of the next new file, first in, first out
+//
+// A name is kept as it stands in the path. In after it is encoded as any value
+// of a query is: a % in a listed name is written %25 there, and a + %2B.
 package main
 
 import (

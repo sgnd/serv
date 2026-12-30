@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -301,6 +302,80 @@ func TestWhatTheServicesLeave(t *testing.T) {
 	}
 }
 
+// reads are the calls that give a value by its name. stores are the entries
+// that keep value under each of the names, and data is the memory the names are
+// in. The arguments of a call are its names, the buffer and its size.
+func reads(value []byte) (data string, stores [][]byte, calls []valueRead) {
+	sum := sha256.Sum256(value)
+	return "k" + string(sum[:]),
+		[][]byte{state.EncodeKVSet("k", value), state.EncodeCacheSet("k", value, 1000), state.EncodeBlobPut(value)},
+		[]valueRead{
+			{"kv_get", kvGet, [][]byte{i32c(0), i32c(1)}},
+			{"cache_get", cacheGet, [][]byte{i32c(0), i32c(1)}},
+			{"blob_get", blobGet, [][]byte{i32c(1)}},
+		}
+}
+
+type valueRead struct {
+	name  string
+	f     imported
+	names [][]byte
+}
+
+// A value is handed to an app as it is held: the host makes no copy of its own.
+// With an empty buffer the app gets the length alone, and the bytes that 500
+// calls allocate stay far below those of 500 values.
+func TestAValueIsHandedWithoutACopy(t *testing.T) {
+	const calls, most = 500, 4 << 20 // 500 values of 48 KiB are 24 MB
+	data, stores, all := reads(make([]byte, state.MaxValue))
+	for _, c := range all {
+		t.Run(c.name, func(t *testing.T) {
+			body, _ := callOnce(c.f, append(slices.Clone(c.names), i32c(1024), i32c(0))...)
+			m, _ := holding(t, app([]imported{c.f}, []byte(data), bytes.Repeat(body, calls)...), stores...)
+			ask := func() {
+				if _, err := m.Query([]byte("GET /\n"), nil, 200); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ask() // compiles the code
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			ask()
+			runtime.ReadMemStats(&after)
+			if got := after.TotalAlloc - before.TotalAlloc; got > most {
+				t.Errorf("%d calls allocated %d bytes, want at most %d", calls, got, most)
+			}
+		})
+	}
+}
+
+// What an app does with its buffer does not reach the value it was filled
+// from: neither the state nor the next read sees it.
+func TestAnAppCannotChangeAValueInItsBuffer(t *testing.T) {
+	data, stores, all := reads([]byte("value"))
+	for _, c := range all {
+		t.Run(c.name, func(t *testing.T) {
+			into := func(ptr int64) []byte {
+				body, _ := callOnce(c.f, append(slices.Clone(c.names), i32c(ptr), i32c(64))...)
+				return body
+			}
+			code := app([]imported{c.f, respond}, []byte(data), cat(
+				into(1024), i32c(1024), i32c('X'), []byte{0x3a, 0, 0}, // i32.store8 over the first byte
+				into(2048), i32c(2048), i32c(5), []byte{0x10, 1},
+			)...)
+			m, _ := holding(t, code, stores...)
+			before := m.Root()
+			out, err := callAt(m, 200)
+			if err != nil || string(out) != "value" {
+				t.Errorf("read again: %q, %v", out, err)
+			}
+			if m.Root() != before {
+				t.Error("the state changed")
+			}
+		})
+	}
+}
+
 // BenchmarkPriceOfServices tells what a step of each call of a service takes,
 // in ns, with short and with long values, beside 10,000 stored ones. A step is
 // about 10 ns; no work may take more than twice that. Run it on a quiet machine
@@ -316,7 +391,7 @@ func BenchmarkPriceOfServices(b *testing.B) {
 	}
 	defer func() { _ = rt.Close(context.Background()) }() // nothing to do about a failed close in a benchmark
 	sum := sha256.Sum256(make([]byte, long))
-	entries := [][]byte{state.EncodeCacheSet("k", make([]byte, long), 1000), state.EncodeBlobPut(make([]byte, long))}
+	entries := [][]byte{state.EncodeKVSet("s", make([]byte, long)), state.EncodeCacheSet("k", make([]byte, long), 1000), state.EncodeBlobPut(make([]byte, long))}
 	for i := range 10_000 {
 		entries = append(entries, state.EncodeKVSet(fmt.Sprintf("k%06d", i), nil))
 	}
@@ -330,6 +405,9 @@ func BenchmarkPriceOfServices(b *testing.B) {
 		args [][]byte
 	}{
 		{"kv_list", kvList, [][]byte{i32c(0), i32c(1), i32c(0), i32c(0), i32c(1024), i32c(60_000)}},
+		{"kv_get long into no buffer", kvGet, [][]byte{i32c(1), i32c(1), i32c(1024), i32c(0)}},
+		{"cache_get long into no buffer", cacheGet, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(0)}},
+		{"blob_get long into no buffer", blobGet, [][]byte{i32c(2), i32c(1024), i32c(0)}},
 		{"cache_get long", cacheGet, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(long)}},
 		{"cache_get of nothing", cacheGet, [][]byte{i32c(1), i32c(1), i32c(1024), i32c(long)}},
 		{"cache_set long", cacheSet, [][]byte{i32c(0), i32c(1), i32c(1024), i32c(long), i64c(60)}},

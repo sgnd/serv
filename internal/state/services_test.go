@@ -293,22 +293,47 @@ func TestACallFindsBlobsByTheirHash(t *testing.T) {
 	}
 }
 
+// Who reads a machine from outside gets a copy of a cached value and of a blob:
+// a change of it does not change the state.
+func TestReadsFromOutsideAreCopies(t *testing.T) {
+	m := &Machine{}
+	apply(t, m, 1, EncodeCacheSet("k", []byte("value"), 60))
+	sum := [32]byte(apply(t, m, 1, EncodeBlobPut([]byte("value"))).Value)
+	before := m.Root()
+	cached, _ := m.Cache("k", 2)
+	blob, _ := m.Blob(sum)
+	cached[0], blob[0] = 'X', 'X'
+	if m.Root() != before {
+		t.Error("the state changed through what a read gave")
+	}
+}
+
 // BenchmarkList tells what a step of a listing takes, in ns, over keys of the
 // machine and over writes of the call, which are put in order each time. A
 // step is about 10 ns; no work may take more than twice that. Run it on a quiet
 // machine before a release, with BenchmarkPriceOfServices of internal/wasm.
 func BenchmarkList(b *testing.B) {
-	const keys = 100_000
-	key := func(i int) string { return fmt.Sprintf("file/%08d", i*7919%keys) }
-	stored, wrote := callOn(&Machine{}, 1), callOn(&Machine{}, 1)
-	for i := range keys {
-		stored.m.set(pKV+key(i), []byte("v"))
-		if err := wrote.Set(key(i), []byte("v")); err != nil {
-			b.Fatal(err)
-		}
-	}
-	for name, o := range map[string]*overlay{"stored": stored, "written": wrote} {
-		b.Run(name, func(b *testing.B) {
+	for _, c := range []struct {
+		name    string
+		written bool // by the call itself
+		keys    int
+		form    string // of a key
+	}{
+		{"stored", false, 100_000, "file/%08d"},
+		{"written", true, 100_000, "file/%08d"},
+		{"twice as many written", true, 200_000, "file/%08d"},
+		{"long ones written that differ at the end", true, 100_000, "file/%0251d"}, // MaxKey bytes
+	} {
+		b.Run(strings.ReplaceAll(c.name, " ", "_"), func(b *testing.B) {
+			o := callOn(&Machine{}, 1)
+			for i := range c.keys {
+				key := fmt.Sprintf(c.form, i*7919%c.keys)
+				if !c.written {
+					o.m.set(pKV+key, []byte("v"))
+				} else if err := o.Set(key, []byte("v")); err != nil {
+					b.Fatal(err)
+				}
+			}
 			steps := 0
 			for b.Loop() {
 				n := 0
