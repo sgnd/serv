@@ -1,0 +1,14 @@
+# The secret scan of CI (.github/workflows/ci.yml, job secrets): the rules of
+# gitleaks, and one exception. The tests and scripts/walk.sh use the private
+# keys of the first two accounts of every anvil chain; Foundry publishes them,
+# and they hold nothing anywhere but a local chain. Single findings that are no
+# secret are let through by exact fingerprint, with the reason, in .gitleaksignore.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "the published keys of the first two anvil accounts"
+regexes = [
+  '''ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80''',
+  '''59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d''',
+]
