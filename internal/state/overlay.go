@@ -175,6 +175,45 @@ func (o *overlay) Keys(prefix string) ([]string, int) {
 	return keys, o.m.data.len + len(o.writes)
 }
 
+// List implements Services. It looks at every write of the call, which are in
+// no order, and of the machine only at the keys it passes.
+func (o *overlay) List(prefix, after string, yield func(key string) bool) (looked int) {
+	start := prefix
+	if after >= prefix {
+		start = after + "\x00" // the first key there can be after it
+	}
+	prefix, start = pKV+prefix, pKV+start
+	var written []string
+	for k, v := range o.writes {
+		if v != nil && k >= start && strings.HasPrefix(k, prefix) {
+			written = append(written, k)
+		}
+	}
+	slices.Sort(written)
+	looked = len(o.writes)
+	for k := range o.m.data.since(start) {
+		if !strings.HasPrefix(k, prefix) {
+			break
+		}
+		looked++
+		for len(written) > 0 && written[0] < k {
+			if !yield(written[0][len(pKV):]) {
+				return looked
+			}
+			written = written[1:]
+		}
+		if _, changed := o.writes[k]; !changed && !yield(k[len(pKV):]) {
+			return looked
+		}
+	}
+	for _, k := range written {
+		if !yield(k[len(pKV):]) {
+			break
+		}
+	}
+	return looked
+}
+
 func (o *overlay) Get(key string) ([]byte, bool) {
 	if v, ok := o.writes[pKV+key]; ok {
 		return bytes.Clone(v), v != nil

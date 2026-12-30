@@ -119,6 +119,17 @@ type Lister interface {
 	Keys(prefix string) (keys []string, looked int)
 }
 
+// Services is a Store with the other services an app of WebAssembly reaches.
+// The Store of a call is one. What is written takes effect only when the call
+// succeeds, and the time is that of the call.
+type Services interface {
+	Store
+	// List calls yield with the keys that start with prefix and come after
+	// the key after, in order, until it returns false. It returns how many
+	// keys were looked at for that, the same on every node.
+	List(prefix, after string, yield func(key string) bool) (looked int)
+}
+
 // SQLStore is the SQL service as an app sees it during one call. The Store
 // of a call is one; on a machine without a SQL service every statement
 // fails. What Exec writes

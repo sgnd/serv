@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"runtime"
@@ -25,6 +26,7 @@ import (
 const (
 	memoryPages = 2048    // 128 MiB per call, as a Linux server has
 	maxResponse = 4 << 20 // bytes an app may answer with
+	maxKeys     = 1000    // keys one kv_list gives
 	notFound    = -1      // kv_get: no such key
 )
 
@@ -148,6 +150,7 @@ func newEngine(ctx context.Context) (wazero.Runtime, error) {
 	b.NewFunctionBuilder().WithFunc(hostKVGet).Export("kv_get")
 	b.NewFunctionBuilder().WithFunc(hostKVSet).Export("kv_set")
 	b.NewFunctionBuilder().WithFunc(hostKVDel).Export("kv_del")
+	b.NewFunctionBuilder().WithFunc(hostKVList).Export("kv_list")
 	b.NewFunctionBuilder().WithFunc(hostSQL).Export("sql")
 	b.NewFunctionBuilder().WithFunc(hostSQLResult).Export("sql_result")
 	if _, err := b.Instantiate(ctx); err != nil {
@@ -538,6 +541,45 @@ func hostKVDel(ctx context.Context, m api.Module, kptr, klen uint32) {
 	if err := c.store.Del(string(read(m, kptr, klen))); err != nil {
 		panic(err.Error())
 	}
+}
+
+// services is the store of the call with the services beside the stored values.
+func (c *call) services() state.Services {
+	s, ok := c.store.(state.Services)
+	if !ok {
+		panic("this app has no services but its stored values")
+	}
+	return s
+}
+
+// hostKVList gives the keys that start with a prefix and come after the key
+// after (empty: from the first), in order: each as its length in 2 bytes, the
+// lower first, and the key. It gives as many as fit into the buffer, which has
+// room for the longest key, and at most maxKeys, and returns how many bytes
+// they take: 0 when there are no more. It costs a look at a stored value, and
+// state.KeySteps for each key it looked at, which is known only afterwards;
+// what the call wrote itself is looked at each time.
+func hostKVList(ctx context.Context, m api.Module, pptr, plen, aptr, alen, ptr, size uint32) int64 {
+	c := current(ctx)
+	c.charge(moved(int(plen)+int(alen)) + state.ValueSteps)
+	if plen > state.MaxKey || alen > state.MaxKey {
+		panic(fmt.Sprintf("a prefix and a key are at most %d bytes", state.MaxKey))
+	}
+	if size < 2+state.MaxKey {
+		panic(fmt.Sprintf("a buffer for keys is at least %d bytes", 2+state.MaxKey))
+	}
+	var out []byte
+	keys := 0
+	looked := c.services().List(string(read(m, pptr, plen)), string(read(m, aptr, alen)), func(key string) bool {
+		if len(out)+2+len(key) > int(size) {
+			return false
+		}
+		out = append(binary.LittleEndian.AppendUint16(out, uint16(len(key))), key...)
+		keys++
+		return keys < maxKeys
+	})
+	c.charge(uint64(looked)*state.KeySteps + uint64(len(out))/rv.BytesAStep)
+	return fill(m, ptr, size, out)
 }
 
 // hostSQL runs one SQL request of the app: statements that write (write is

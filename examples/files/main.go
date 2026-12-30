@@ -1,0 +1,68 @@
+//go:build wasip1
+
+// Files is a small app for serv that keeps files with the services of serv.
+//
+//	POST /files/<name>        the body is the file
+//	GET  /files/<name>        the file
+//	GET  /files?after=<name>  the names of the next 100 files, one per line
+package main
+
+import (
+	"net/url"
+	"strings"
+
+	"github.com/sgnd/serv/sdk/go/serv"
+)
+
+//go:wasmexport serv_call
+func call() { serv.ServeHTTP(handle) }
+
+func main() {}
+
+const pageSize = 100
+
+func handle(r serv.Request) serv.Response {
+	name, one := strings.CutPrefix(r.Path, "/files/")
+	switch {
+	case r.Method == "GET" && r.Path == "/files":
+		return list(r.Query)
+	case !one:
+		return serv.Text(404, "not found\n")
+	case name == "" || len(name) > 200:
+		return serv.Text(400, "a name is 1 to 200 bytes\n")
+	case r.Method == "POST":
+		serv.Set("file/"+name, r.Body)
+		return serv.Text(201, "kept\n")
+	case r.Method == "GET":
+		data, ok := serv.Get("file/" + name)
+		if !ok {
+			return serv.Text(404, "no such file\n")
+		}
+		return serv.Response{Status: 200, Type: "application/octet-stream", Body: data}
+	}
+	return serv.Text(405, "not a method of this app\n")
+}
+
+// list gives a page of names. The last name on it is the after of the next.
+func list(query string) serv.Response {
+	q, err := url.ParseQuery(query)
+	if err != nil {
+		return serv.Text(400, "the query cannot be read\n")
+	}
+	after := ""
+	if name := q.Get("after"); name != "" {
+		after = "file/" + name
+	}
+	if len(after) > 205 {
+		return serv.Text(400, "a name is 1 to 200 bytes\n")
+	}
+	var names strings.Builder
+	n := 0
+	for key := range serv.Keys("file/", after) {
+		names.WriteString(strings.TrimPrefix(key, "file/") + "\n")
+		if n++; n == pageSize {
+			break
+		}
+	}
+	return serv.Text(200, names.String())
+}

@@ -1,0 +1,204 @@
+package wasm
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	logchain "github.com/sgnd/serv/internal/chain" // chain is a helper of price_test.go
+	"github.com/sgnd/serv/internal/state"
+)
+
+// The imports of the services beside the stored values.
+var (
+	kvList = imported{"serv", "kv_list", tI32 + tI32 + tI32 + tI32 + tI32 + tI32, tI64}
+)
+
+// counting is a state.Runner that keeps the units of its last call.
+type counting struct {
+	*Runtime
+	used int64
+}
+
+func (c *counting) Run(hash [32]byte, code []byte, req state.Request, store state.Store) (out []byte, err error) {
+	out, c.used, err = c.run(hash, code, req, store)
+	return out, err
+}
+
+// deployTime is the time of every entry before the call of a test.
+const deployTime = 100
+
+// holding is a machine whose app is code, after the entries given.
+func holding(t *testing.T, code []byte, entries ...[]byte) (*state.Machine, *counting) {
+	t.Helper()
+	r := &counting{Runtime: newTestRuntime(t)}
+	m := &state.Machine{Runner: r}
+	for _, e := range slices.Concat(state.EncodeApp(code), entries) {
+		if _, err := m.Apply(logchain.Entry{Time: deployTime, Data: e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return m, r
+}
+
+// callAt is an entry that calls the app at the second now.
+func callAt(m *state.Machine, now uint64) ([]byte, error) {
+	res, err := m.Apply(logchain.Entry{Time: now, Data: state.EncodeCall([]byte("POST /\n"), nil)})
+	return res.Value, err
+}
+
+// rootOf is the root of a state that holds exactly these values: SHA-256 over
+// each key and value in the order of the keys, each after its length.
+func rootOf(values map[string]string) logchain.Hash {
+	var b []byte
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		b = append(binary.AppendUvarint(b, uint64(len(k))), k...)
+		b = append(binary.AppendUvarint(b, uint64(len(values[k]))), values[k]...)
+	}
+	return sha256.Sum256(b)
+}
+
+// withApp is values with what a deploy of code keeps.
+func withApp(code []byte, values map[string]string) map[string]string {
+	sum := sha256.Sum256(code)
+	all := maps.Clone(values)
+	all["a\x00code"], all["a\x00hash"] = string(code), string(sum[:])
+	return all
+}
+
+// An app that knows only the calls from before the services leaves the state
+// it always left: here every value of it, written out.
+func TestAnAppFromBeforeTheServicesIsUnchanged(t *testing.T) {
+	// kv_set("a", "value"), kv_set("b", "value"), kv_del("a"), respond("value")
+	code := app([]imported{kvSet, kvDel, respond}, []byte("abvalue"), cat(
+		i32c(0), i32c(1), i32c(2), i32c(5), []byte{0x10, 0},
+		i32c(1), i32c(1), i32c(2), i32c(5), []byte{0x10, 0},
+		i32c(0), i32c(1), []byte{0x10, 1},
+		i32c(2), i32c(5), []byte{0x10, 2},
+	)...)
+	m, _ := holding(t, code)
+	out, err := callAt(m, 200)
+	if err != nil || string(out) != "value" {
+		t.Fatalf("answered %q, %v", out, err)
+	}
+	if want := rootOf(withApp(code, map[string]string{"k\x00b": "value"})); m.Root() != want {
+		t.Errorf("the state is %x, want %x", m.Root(), want)
+	}
+}
+
+// Each call of a service costs a call, its bytes and the values it looks at or
+// writes, also when it finds nothing. The steps are written out.
+func TestAServiceIsCharged(t *testing.T) {
+	first, second := "a/"+strings.Repeat("x", 98), "a/"+strings.Repeat("y", 98)
+	for _, tc := range []struct {
+		name    string
+		f       imported
+		data    string
+		args    [][]byte
+		entries [][]byte
+		steps   int64
+	}{
+		{"kv_list of two keys", kvList, first, [][]byte{i32c(0), i32c(2), i32c(0), i32c(0), i32c(1024), i32c(512)},
+			[][]byte{state.EncodeKVSet(first, nil), state.EncodeKVSet(second, nil), state.EncodeKVSet("b", nil)}, 50 + 300 + 2*50 + 204/16},
+		{"kv_list after the first", kvList, first, [][]byte{i32c(0), i32c(2), i32c(0), i32c(100), i32c(1024), i32c(512)},
+			[][]byte{state.EncodeKVSet(first, nil), state.EncodeKVSet(second, nil)}, 50 + 102/16 + 300 + 50 + 102/16},
+		{"kv_list of nothing", kvList, first, [][]byte{i32c(0), i32c(2), i32c(0), i32c(0), i32c(1024), i32c(512)}, nil, 50 + 300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, units := callOnce(tc.f, tc.args...)
+			m, r := holding(t, app([]imported{tc.f}, []byte(tc.data), body...), tc.entries...)
+			if _, err := callAt(m, 200); err != nil {
+				t.Fatal(err)
+			}
+			if want := startUnits([]byte(tc.data)) + units + tc.steps*64; r.used != want {
+				t.Errorf("used %d units, want %d: %d steps for the call of the host, want %d", r.used, want, (r.used-startUnits([]byte(tc.data))-units)/64, tc.steps)
+			}
+		})
+	}
+}
+
+// A call of a service that is refused fails the call of the app with the
+// reason, on an entry as on a question, and what the app wrote before it is
+// dropped. The steps are taken before the sizes are looked at.
+func TestARefusedServiceFailsTheCall(t *testing.T) {
+	const outOfSteps = "the app did not finish in 500000000 steps"
+	for _, tc := range []struct {
+		name string
+		f    imported
+		args [][]byte
+		want string
+	}{
+		{"kv_list of a prefix too long", kvList, [][]byte{i32c(0), i32c(257), i32c(0), i32c(0), i32c(1024), i32c(512)}, "at most 256 bytes"},
+		{"kv_list after a key too long", kvList, [][]byte{i32c(0), i32c(0), i32c(0), i32c(257), i32c(1024), i32c(512)}, "at most 256 bytes"},
+		{"kv_list into a buffer a key may not fit", kvList, [][]byte{i32c(0), i32c(0), i32c(0), i32c(0), i32c(1024), i32c(257)}, "at least 258 bytes"},
+		{"kv_list of a prefix outside of the memory", kvList, [][]byte{i32c(65530), i32c(10), i32c(0), i32c(0), i32c(1024), i32c(512)}, "out of range"},
+		{"kv_list into a buffer outside of the memory", kvList, [][]byte{i32c(0), i32c(0), i32c(0), i32c(0), i32c(65535), i32c(512)}, "out of range"},
+		{"kv_list of sizes that cost more than a request has", kvList, [][]byte{i32c(0), i32c(-1), i32c(0), i32c(-1), i32c(1024), i32c(512)}, outOfSteps},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// kv_set("k", "k"), then the call
+			body := cat(i32c(0), i32c(1), i32c(0), i32c(1), []byte{0x10, 0}, cat(tc.args...), []byte{0x10, 1})
+			if tc.f.results != "" {
+				body = append(body, 0x1a)
+			}
+			m, _ := holding(t, app([]imported{kvSet, tc.f}, []byte("k\x00"), body...), state.EncodeKVSet("there", nil))
+			before := m.Root()
+			_, err := callAt(m, 200)
+			_, asked := m.Query([]byte("GET /\n"), nil, 200)
+			for _, err := range []error{err, asked} {
+				if !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("ended with %v, want %q", err, tc.want)
+				}
+			}
+			if m.Root() != before {
+				t.Error("the call changed the state")
+			}
+		})
+	}
+}
+
+// One kv_list gives at most 1000 keys, however many there are and however
+// large the buffer, and at most what fits; the last key goes on from there.
+func TestAListIsBounded(t *testing.T) {
+	var entries [][]byte
+	for i := range 1002 {
+		entries = append(entries, state.EncodeKVSet(fmt.Sprintf("k%04d", i), nil))
+	}
+	for _, tc := range []struct {
+		name        string
+		after       string
+		size        int64
+		keys        int
+		first, last string
+	}{
+		{"a large buffer", "", 60_000, 1000, "k0000", "k0999"},
+		{"the rest", "k0999", 60_000, 2, "k1000", "k1001"},
+		{"a small buffer", "", 258, 36, "k0000", "k0035"}, // 7 bytes each
+		{"nothing left", "k1001", 60_000, 0, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// respond(1024, kv_list("k", after, 1024, size))
+			code := app([]imported{kvList, respond}, []byte("k"+tc.after), cat(
+				i32c(1024), i32c(0), i32c(1), i32c(1), i32c(int64(len(tc.after))), i32c(1024), i32c(tc.size),
+				[]byte{0x10, 0, 0xa7, 0x10, 1})...)
+			m, _ := holding(t, code, entries...)
+			out, err := callAt(m, 200)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var keys []string
+			for len(out) > 0 {
+				end := 2 + int(binary.LittleEndian.Uint16(out))
+				keys, out = append(keys, string(out[2:end])), out[end:]
+			}
+			if len(keys) != tc.keys || len(keys) > 0 && (keys[0] != tc.first || keys[len(keys)-1] != tc.last) {
+				t.Errorf("%d keys, the first of them %q; want %d from %q to %q", len(keys), keys[:min(3, len(keys))], tc.keys, tc.first, tc.last)
+			}
+		})
+	}
+}

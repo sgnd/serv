@@ -28,8 +28,10 @@ package serv
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"iter"
 	"strconv"
 	"strings"
 	"unsafe"
@@ -58,6 +60,9 @@ func hostKVSet(kptr unsafe.Pointer, klen uint32, vptr unsafe.Pointer, vlen uint3
 
 //go:wasmimport serv kv_del
 func hostKVDel(kptr unsafe.Pointer, klen uint32)
+
+//go:wasmimport serv kv_list
+func hostKVList(pptr unsafe.Pointer, plen uint32, aptr unsafe.Pointer, alen uint32, ptr unsafe.Pointer, size uint32) int64
 
 //go:wasmimport serv sql
 func hostSQL(write uint32, sptr unsafe.Pointer, slen uint32, aptr unsafe.Pointer, alen uint32) int64
@@ -169,6 +174,33 @@ func Set(key string, value []byte) {
 func Del(key string) {
 	k := []byte(key)
 	hostKVDel(ptr(k), uint32(len(k)))
+}
+
+// Keys gives the keys that start with prefix and come after the key after, in
+// the order of their bytes; an empty after starts at the first. To go on in
+// another request, give the last key of this one as after. The keys are read
+// in parts as the loop goes on, so a loop that ends early does not pay for the
+// rest. Each part costs steps for every key and every write of this call
+// before it: list first, then write, where you can.
+func Keys(prefix, after string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		p, last := []byte(prefix), []byte(after)
+		buf := make([]byte, 4096)
+		for {
+			n := hostKVList(ptr(p), uint32(len(p)), ptr(last), uint32(len(last)), ptr(buf), uint32(len(buf)))
+			if n == 0 {
+				return
+			}
+			for part := buf[:n]; len(part) > 0; {
+				end := 2 + int(binary.LittleEndian.Uint16(part))
+				last = append(last[:0], part[2:end]...)
+				part = part[end:]
+				if !yield(string(last)) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // Exec runs SQL that writes to the app's database: one statement with
