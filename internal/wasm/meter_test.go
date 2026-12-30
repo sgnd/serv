@@ -907,9 +907,14 @@ func TestTheExamplesAreRewritten(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := newTestRuntime(t)
+			rt, err := newEngine(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = rt.Close(context.Background()) })
 			compile := func(code []byte) time.Duration {
 				start := time.Now()
-				c, err := r.rt.CompileModule(context.Background(), code)
+				c, err := rt.CompileModule(context.Background(), code)
 				if err != nil {
 					t.Fatal(err)
 				}

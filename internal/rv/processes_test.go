@@ -19,7 +19,7 @@ func TestAProgramAndWhatItStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	load := func() *Machine {
-		m, err := LoadELF(code, []string{"family", "parent", "/family"}, nil, nil, shelf{"family": code})
+		m, err := LoadELF(code, []string{"family", "parent", "/family"}, nil, nil, shelf{"family": code}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

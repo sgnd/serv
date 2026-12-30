@@ -288,7 +288,10 @@ func done(db *sqlite3.Conn, stopped any, work uint64, err error) (uint64, error)
 			return work, ErrDeep
 		}
 		if _, system := stopped.(syscall.Errno); system || fmt.Sprint(stopped) != "sqlite3: out of memory" {
-			panic(stopped) // of this computer or a mistake in here: not the same everywhere
+			// Of this computer or a mistake in here: not the same everywhere.
+			// The caller may go on, so the memory of the database goes first.
+			_ = db.Close()
+			panic(stopped)
 		}
 		err = errMemory
 	}

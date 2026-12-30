@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -60,11 +61,23 @@ func (h hookedRuntime) CompileModule(_ context.Context, code []byte) (wazero.Com
 // begins, with the code as meter rewrote it, may wait, and is followed by the
 // real compile. Call it before any call runs.
 func hook(r *Runtime, before func(code []byte)) {
-	inner := r.rt
-	r.rt = hookedRuntime{inner, func(code []byte) (wazero.CompiledModule, error) {
+	hookCompile(r, func(inner wazero.Runtime, code []byte) (wazero.CompiledModule, error) {
 		before(code)
 		return inner.CompileModule(context.Background(), code)
-	}}
+	})
+}
+
+// hookCompile lets compile stand in for the compile of every module, in the
+// wazero runtime that the module gets.
+func hookCompile(r *Runtime, compile func(inner wazero.Runtime, code []byte) (wazero.CompiledModule, error)) {
+	engine := r.engine
+	r.engine = func(ctx context.Context) (wazero.Runtime, error) {
+		inner, err := engine(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return hookedRuntime{inner, func(code []byte) (wazero.CompiledModule, error) { return compile(inner, code) }}, nil
+	}
 }
 
 // waitFor returns when cond holds. It spins on the condition, not on the clock.
@@ -390,7 +403,7 @@ func TestOldCodeIsForgotten(t *testing.T) {
 			}
 			if mine {
 				stand[i] = &standIn{}
-				r.end([32]byte{i}, m, stand[i], 0, nil)
+				r.end([32]byte{i}, m, stand[i], nil, 0, nil)
 			}
 			return m
 		}
@@ -438,10 +451,158 @@ func TestOldCodeIsForgotten(t *testing.T) {
 	})
 }
 
-// standIn is a compiled module that does nothing but note that it was closed.
+// A runtime that cannot be made is a failure of this computer, not of the app:
+// the call that compiles panics with it, as every call that waits for that
+// compile does, so that the node stops.
+func TestNoRuntimeForACompileStopsTheCall(t *testing.T) {
+	r := newTestRuntime(t)
+	r.engine = func(context.Context) (wazero.Runtime, error) { return nil, errors.New("no maps left") }
+	p := func() (p any) {
+		defer func() { p = recover() }()
+		_ = run(r, nothing)
+		return nil
+	}()
+	if failed, ok := p.(error); !ok || !errors.Is(failed, state.ErrThisComputer) {
+		t.Errorf("the call ended with %v, not with a failure of this computer", p)
+	}
+	r.mu.Lock()
+	n := len(r.compiled)
+	r.mu.Unlock()
+	if n != 0 {
+		t.Errorf("it left %d apps", n)
+	}
+}
+
+// A compile that fails, and one that ends after the runtime of apps closed,
+// close the wazero runtime they got.
+func TestACompileThatKeepsNothingClosesItsRuntime(t *testing.T) {
+	t.Run("it fails", func(t *testing.T) {
+		r := newTestRuntime(t)
+		closed := noteRuntimes(r)
+		bad := wasm(sec(secType, functype("", tI32)), sec(secFunction, leb(0)), sec(secCode, code(noLocals(), 0x0b)))
+		if err := run(r, bad); err == nil {
+			t.Fatal("code that does not compile ran")
+		}
+		if got := closed(); !slices.Equal(got, []bool{true}) {
+			t.Errorf("of the runtimes made, closed: %v", got)
+		}
+	})
+	t.Run("it ends after Close", func(t *testing.T) {
+		r := newTestRuntime(t)
+		closed := noteRuntimes(r)
+		began, release := make(chan struct{}), make(chan struct{})
+		hook(r, func([]byte) {
+			close(began)
+			<-release
+		})
+		done := make(chan error, 1)
+		go func() { done <- run(r, nothing) }()
+		within(t, began, "the compile to begin")
+		err := r.Close(t.Context())
+		close(release)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := within(t, done, "the call"); err == nil {
+			t.Error("a call ran after the runtime of apps closed")
+		}
+		if got := closed(); !slices.Equal(got, []bool{true}) {
+			t.Errorf("of the runtimes made, closed: %v", got)
+		}
+	})
+}
+
+// noteRuntimes has each wazero runtime r makes note when it is closed. Call it
+// before any call runs; it tells, for each runtime made, whether it was.
+func noteRuntimes(r *Runtime) func() []bool {
+	var mu sync.Mutex
+	var made []*atomic.Bool
+	engine := r.engine
+	r.engine = func(ctx context.Context) (wazero.Runtime, error) {
+		rt, err := engine(ctx)
+		if err != nil {
+			return nil, err
+		}
+		closed := new(atomic.Bool)
+		mu.Lock()
+		made = append(made, closed)
+		mu.Unlock()
+		return notedRuntime{rt, closed}, nil
+	}
+	return func() []bool {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([]bool, len(made))
+		for i, c := range made {
+			out[i] = c.Load()
+		}
+		return out
+	}
+}
+
+// notedRuntime is a wazero runtime that notes that it was closed.
+type notedRuntime struct {
+	wazero.Runtime
+	closed *atomic.Bool
+}
+
+func (n notedRuntime) Close(ctx context.Context) error {
+	n.closed.Store(true)
+	return n.Runtime.Close(ctx)
+}
+
+// What wazero keeps of the code of an app, its function types too, goes when
+// the code is forgotten. Each module here declares as many types as it may,
+// each of as many values, and none that another declares. Once as many modules
+// as are kept have been forgotten, the heap does not grow with more.
+func TestForgottenCodeLeavesNoTypes(t *testing.T) {
+	r := newTestRuntime(t)
+	kinds := []byte{0x7f, 0x7e, 0x7d, 0x7c} // i32, i64, f32, f64
+	module := func(k int) []byte {
+		types := make([][]byte, maxTypes)
+		for j := range types { // the parameters spell k*maxTypes+j in base 4
+			params := bytes.Repeat(kinds[:1], maxTypeValues)
+			for i, n := 0, k*maxTypes+j; n > 0; i, n = i+1, n/4 {
+				params[i] = kinds[n%4]
+			}
+			types[j] = functype(string(params), "")
+		}
+		return wasm(sec(secType, types...))
+	}
+	compile := func(from, to int) {
+		t.Helper()
+		for k := from; k < to; k++ {
+			code := module(k)
+			m, err := r.compile(sha256.Sum256(code), code)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.leave(m)
+		}
+	}
+	heap := func() uint64 {
+		runtime.GC()
+		var s runtime.MemStats
+		runtime.ReadMemStats(&s)
+		return s.HeapAlloc
+	}
+	compile(0, 2*maxCompiled)
+	before := heap()
+	compile(2*maxCompiled, 5*maxCompiled)
+	after := heap()
+	// The text of the types of one module is about 400 KiB: of the modules
+	// compiled between, all kept would be more than 70 MiB.
+	const allowed = 16 << 20
+	if after > before+allowed {
+		t.Errorf("the heap grew by %d MiB over %d modules that were forgotten", (after-before)>>20, 3*maxCompiled)
+	}
+}
+
+// standIn is the runtime of a module that does nothing but note that it was
+// closed.
 type standIn struct {
-	wazero.CompiledModule // nil: nothing else is called
-	closed                bool
+	wazero.Runtime // nil: nothing else is called
+	closed         bool
 }
 
 func (s *standIn) Close(context.Context) error { s.closed = true; return nil }

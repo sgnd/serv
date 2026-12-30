@@ -247,33 +247,36 @@ func TestRenameAndRemove(t *testing.T) {
 	}
 }
 
+// elfImage is a program of one segment that starts at entry, and names a
+// loader when loader is not empty.
+func elfImage(entry uint64, loader string) []byte {
+	le := binary.LittleEndian
+	b := make([]byte, 64+2*56)
+	copy(b, "\x7fELF\x02\x01")
+	le.PutUint16(b[16:], 3)
+	le.PutUint16(b[18:], 243)
+	le.PutUint64(b[24:], entry)
+	le.PutUint64(b[32:], 64)
+	le.PutUint16(b[54:], 56)
+	le.PutUint16(b[56:], 1)
+	if loader != "" {
+		le.PutUint16(b[56:], 2)
+		le.PutUint32(b[64+56:], 3)
+		le.PutUint64(b[64+56+8:], uint64(len(b)))
+		le.PutUint64(b[64+56+32:], uint64(len(loader)+1))
+		b = append(b, loader+"\x00"...)
+	}
+	le.PutUint32(b[64:], 1)
+	le.PutUint64(b[64+32:], uint64(len(b)))
+	le.PutUint64(b[64+40:], uint64(len(b)))
+	return b
+}
+
 // A program that is not linked yet is started through its loader, which is
 // told where the program is.
 func TestAProgramIsStartedThroughItsLoader(t *testing.T) {
-	image := func(entry uint64, loader string) []byte {
-		le := binary.LittleEndian
-		b := make([]byte, 64+2*56)
-		copy(b, "\x7fELF\x02\x01")
-		le.PutUint16(b[16:], 3)
-		le.PutUint16(b[18:], 243)
-		le.PutUint64(b[24:], entry)
-		le.PutUint64(b[32:], 64)
-		le.PutUint16(b[54:], 56)
-		le.PutUint16(b[56:], 1)
-		if loader != "" {
-			le.PutUint16(b[56:], 2)
-			le.PutUint32(b[64+56:], 3)
-			le.PutUint64(b[64+56+8:], uint64(len(b)))
-			le.PutUint64(b[64+56+32:], uint64(len(loader)+1))
-			b = append(b, loader+"\x00"...)
-		}
-		le.PutUint32(b[64:], 1)
-		le.PutUint64(b[64+32:], uint64(len(b)))
-		le.PutUint64(b[64+40:], uint64(len(b)))
-		return b
-	}
-	program := image(0x40, "/lib/ld.so")
-	m, err := LoadELF(program, []string{"app"}, nil, nil, shelf{"lib/ld.so": image(0x50, "")})
+	program := elfImage(0x40, "/lib/ld.so")
+	m, err := LoadELF(program, []string{"app"}, nil, nil, shelf{"lib/ld.so": elfImage(0x50, "")}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +295,7 @@ func TestAProgramIsStartedThroughItsLoader(t *testing.T) {
 		t.Errorf("the loader is told %#x", told)
 	}
 	for name, files := range map[string]Files{"no files": nil, "no loader": shelf{}, "a loader that needs one": shelf{"lib/ld.so": program}} {
-		if _, err := LoadELF(program, nil, nil, nil, files); err == nil || !strings.Contains(err.Error(), "ld.so") {
+		if _, err := LoadELF(program, nil, nil, nil, files, 0); err == nil || !strings.Contains(err.Error(), "ld.so") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

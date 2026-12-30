@@ -3,8 +3,11 @@ package sqldb
 import (
 	"bytes"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/ncruces/go-sqlite3"
 )
 
 func exec(t *testing.T, image []byte, now uint64, sql, args string) ([]byte, string) {
@@ -62,6 +65,64 @@ func TestWhatDiffersBetweenNodesIsRefused(t *testing.T) {
 		if _, _, _, err := (Engine{}).Exec(img, 1, sql, nil); err == nil {
 			t.Errorf("%s was accepted", sql)
 		}
+	}
+}
+
+// The table functions of PRAGMA are PRAGMA too: SQLite prepares the PRAGMA
+// that one stands for when it is read, and the rules refuse it there. So an app
+// reads none of them, in a question, a write or a view.
+func TestThePragmaTablesAreRefused(t *testing.T) {
+	img, _ := exec(t, nil, 1, `CREATE TABLE t (x)`, "")
+	for _, table := range []string{"pragma_table_info('t')", "pragma_table_xinfo('t')", "pragma_index_list('t')",
+		"pragma_function_list", "pragma_compile_options", "pragma_database_list", "pragma_page_count", "pragma_data_version"} {
+		read := "SELECT * FROM " + table
+		if out, _, err := (Engine{}).Query(img, 1, read, nil); err == nil {
+			t.Errorf("%s: %s", read, out)
+		}
+		if _, out, _, err := (Engine{}).Exec(img, 1, "CREATE TABLE c AS "+read, nil); err == nil {
+			t.Errorf("a write that reads %s: %s", table, out)
+		}
+		if _, out, _, err := (Engine{}).Exec(img, 1, "INSERT INTO t SELECT 1 FROM "+table+" RETURNING *", nil); err == nil {
+			t.Errorf("a write that returns from %s: %s", table, out)
+		}
+		if view, _, _, err := (Engine{}).Exec(img, 1, "CREATE VIEW v AS "+read, nil); err == nil {
+			if out, _, err := (Engine{}).Query(view, 1, "SELECT * FROM v", nil); err == nil {
+				t.Errorf("a view of %s: %s", table, out)
+			}
+		}
+	}
+}
+
+// A panic that is not SQLite's own, from inside a statement, goes on to the
+// caller, and the database does not keep its memory: its module is gone.
+func TestAPanicOfNoKnownKindClosesTheDatabase(t *testing.T) {
+	db, _, err := open(nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const mistake = "a mistake of no known kind"
+	err = db.CreateFunction("mistake", 0, 0, func(sqlite3.Context, ...sqlite3.Value) { panic(mistake) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := func() (p any) {
+		defer func() { p = recover() }()
+		defer func() { _, _ = done(db, recover(), 0, nil) }() // as the engine does
+		_ = db.Exec("SELECT mistake()")
+		return nil
+	}()
+	if got != mistake {
+		t.Fatalf("the statement panicked with %v, not with the mistake", got)
+	}
+	// A closed connection has no module left: a call into it fails on that,
+	// where one that was left open, even in the middle of a statement, answers.
+	asked := func() (p any) {
+		defer func() { p = recover() }()
+		db.GetAutocommit()
+		return nil
+	}()
+	if _, gone := asked.(runtime.Error); !gone {
+		t.Errorf("the connection is open still, with its memory: a call into it ended with %v", asked)
 	}
 }
 
