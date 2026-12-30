@@ -58,14 +58,16 @@ jobs:
       - run: go test -race -timeout 50m ./cmd/... ./internal/node ./internal/seal ./internal/evm ./internal/wasm ./internal/state ./internal/wire
 
   # The commands of Redis, drawn by lot, to serv and to a real one: the
-  # answers are the same. It runs on x86-64, since INCRBYFLOAT of Redis has
-  # other digits on other processors. The seed is fixed, so a run can be
-  # repeated: it is one that showed a difference.
+  # answers are the same. It is Redis 8.10, whose answers serv gives
+  # (docs/compatibility.md), not Valkey: Valkey 8 drops a transaction after a
+  # MULTI inside it, Redis refuses that MULTI and goes on. It runs on x86-64,
+  # since INCRBYFLOAT of Redis has other digits on other processors. The seed
+  # is fixed, so a run can be repeated: it is one that showed a difference.
   redis:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      VALKEY: valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0
+      REDIS: redis:8.10.5@sha256:256d9cfd93d2dd3a200fce6c2b71937d7024548aae5902bf8a6d9c543f70e2a1
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -75,9 +77,9 @@ jobs:
           go-version-file: go.mod
       - name: A real Redis
         run: |
-          docker run -d --rm --name redis -p 127.0.0.1:6390:6379 "$VALKEY" valkey-server --save ""
+          docker run -d --rm --name redis -p 127.0.0.1:6390:6379 "$REDIS" redis-server --save ""
           for _ in $(seq 30); do
-            [ "$(docker exec redis valkey-cli ping)" = PONG ] && exit 0
+            [ "$(docker exec redis redis-cli ping)" = PONG ] && exit 0
             sleep 1
           done
           exit 1
