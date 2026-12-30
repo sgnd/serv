@@ -186,6 +186,7 @@ func TestTheWaitForAReceiptEnds(t *testing.T) {
 	if !errors.Is(err, ErrNoReceipt) || !strings.Contains(err.Error(), "0x"+strings.Repeat("ab", 32)) {
 		t.Errorf("no block takes the transaction: %v; want ErrNoReceipt and the hash of the transaction", err)
 	}
+	receiptWait = time.Minute
 	taken.Store(true)
 	if err := c.Send(ctx, to35, nil); err != nil {
 		t.Errorf("the transaction after it: %v", err)
@@ -193,7 +194,6 @@ func TestTheWaitForAReceiptEnds(t *testing.T) {
 
 	// Who asked went away: that is another error.
 	taken.Store(false)
-	receiptWait = time.Minute
 	gone, leave := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer leave()
 	if err := c.Send(gone, to35, nil); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNoReceipt) {

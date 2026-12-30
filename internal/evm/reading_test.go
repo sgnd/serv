@@ -333,7 +333,7 @@ func TestAWriteWaitsForItsConfirmations(t *testing.T) {
 	}
 	s.mu.Unlock()
 
-	receiptWait = 50 * time.Millisecond
+	receiptWait = time.Second
 	seen, grown := false, uint64(9)
 	for name, s := range map[string]*sent{
 		"the chain does not grow": {newest: func() any { return quantity(10) }, receipt: func() any { return in(10, 5) }},

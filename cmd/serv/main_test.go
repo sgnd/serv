@@ -110,12 +110,59 @@ func TestSeveralNodesOfTheChain(t *testing.T) {
 	t.Setenv("SERV_KEY", accountKey)
 	ctx := t.Context()
 	contract := chain.Address{9}.String()
-	if _, err := dialEVM(ctx, fakeChain(t, chain.Address{2})+",", contract, io.Discard); err == nil {
+	if _, err := dialEVM(ctx, fakeChain(t, chain.Address{2})+",", contract, evm.Reading{}, io.Discard); err == nil {
 		t.Error("an empty address was taken")
 	}
 	both := fakeChain(t, chain.Address{2}) + ", " + fakeChain(t, chain.Address{2})
-	if _, err := dialEVM(ctx, both, contract, io.Discard); err != nil {
+	if _, err := dialEVM(ctx, both, contract, evm.Reading{}, io.Discard); err != nil {
 		t.Error(err)
+	}
+}
+
+// The confirmations and the first block reach the client from the flags of
+// serv node and from the file of serv up: with confirmations the first
+// question about an app is which block is the newest. Without them, it is who
+// owns the app.
+func TestConfirmationsReachTheChain(t *testing.T) {
+	alone(t)
+	t.Setenv("SERV_KEY", accountKey)
+	contract := chain.Address{9}.String()
+	for _, c := range []struct {
+		name string
+		args func(t *testing.T, url string) []string
+		want string
+	}{
+		{"node", func(_ *testing.T, url string) []string {
+			return []string{"node", "-rpc", url, "-contract", contract, "-confirmations", "5", "-from-block", "7"}
+		}, "eth_blockNumber"},
+		{"node without", func(_ *testing.T, url string) []string {
+			return []string{"node", "-rpc", url, "-contract", contract}
+		}, "eth_call"},
+		{"up", func(t *testing.T, url string) []string {
+			file := filepath.Join(t.TempDir(), "serv.yaml")
+			yaml := fmt.Sprintf("chain:\n  rpc: %s\n  contract: %q\n  confirmations: 5\n  from_block: 7\napps:\n  a:\n    listen: 127.0.0.1:0\n", url, contract)
+			if err := os.WriteFile(file, []byte(yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"up", "-f", file}
+		}, "eth_blockNumber"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			url, asked := askedChain(t, chain.Address{2}) // the app of somebody else: the command ends
+			if err := run(t.Context(), c.args(t, url), io.Discard, io.Discard); err == nil {
+				t.Fatal("the command did not end with an error")
+			}
+			if got := asked(); len(got) < 2 || got[0] != "eth_chainId" || got[1] != c.want {
+				t.Errorf("asked %v, want eth_chainId and then %s", got, c.want)
+			}
+		})
+	}
+	client, err := dialEVM(t.Context(), fakeChain(t, chain.Address{2}), contract, evm.Reading{FromBlock: 7}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := client.FromBlock(); got != 7 {
+		t.Errorf("the log is read from block %d, want 7", got)
 	}
 }
 

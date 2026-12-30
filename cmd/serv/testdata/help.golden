@@ -10,7 +10,7 @@ Usage:
 
   serv node   -rpc url [-contract 0x...] [-rent 0x...] [-app name] [-addr host:port]
               [-services host:port] [-redis host:port] [-postgres host:port] [-public]
-              [-owner 0x...]
+              [-owner 0x...] [-confirmations n] [-from-block n]
         Run one node on an EVM chain. The account's private key is read from
         the environment variable SERV_KEY. Without -contract a new log
         contract is put on the chain and its address is printed. An app that
@@ -20,14 +20,20 @@ Usage:
         account. -rpc may name several nodes of the chain, separated by
         commas: the first is read from and written to, and all must give
         the same owner and head of the app's log, else the node waits.
+        A write counts when its block has -confirmations blocks on top
+        (0, the default: at once), for a chain that may take back its
+        newest blocks; each write waits for them. -from-block is the block
+        of the log contract: older ones are not searched.
 
   serv host   -rpc url -contract 0x... -apps file [-rent 0x...] [-addr host:port]
+              [-confirmations n] [-from-block n]
         Run one node for many apps that are on the chain already: one app on
         a line of the file, its name, and after it the account it belongs to
         when that is not this one ("shop 0x..."). An app of another account
         than the line says is not served; the others are. App shop is served
         at shop.localhost and the port. Change the file, and apps start and
-        stop; the others go on. -rpc may name several nodes, as for node.
+        stop; the others go on. -rpc may name several nodes, and
+        -confirmations and -from-block do the same, as for node.
 
   serv up     [-f serv.yaml | docker-compose.yml]
         Bring up everything one file describes: for each app, build it, start
@@ -35,8 +41,8 @@ Usage:
         The services of a compose file become one app; docker builds them.
         The code of every app is checked first, as every node checks it
         before the first call: what fails is refused with the reason, and
-        nothing is written. Run it again after a change: only
-        what changed is written. An app of another account is written into only when the
+        nothing is written. Run it again after a change: only what changed
+        is written. An app of another account is written into only when the
         file names it under "owner".
 
   serv run [-input file] [-limit steps] program [arguments]
