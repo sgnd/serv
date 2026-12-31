@@ -66,6 +66,8 @@ func (p *played) answer(said []byte) []byte {
 		case kind == 'S':
 			out, failed = append(out, message('Z', open)...), false
 		case failed:
+		case kind == 'P' && strings.Contains(string(body), "\x00wrong\x00"):
+			fail("42601")
 		case kind == 'P':
 			made[name] = true
 			out = append(out, message('1', "")...)
@@ -218,6 +220,43 @@ func TestPreparedStatementsAreSaidAgain(t *testing.T) {
 	}
 	if got, _ := told(t, o, p, use); got != "2 C ZI" {
 		t.Errorf("used after that: %s", got)
+	}
+}
+
+// The statement without a name lasts until the next one or a simple query,
+// as in Postgres itself.
+func TestTheStatementWithoutAName(t *testing.T) {
+	p := &played{}
+	o := ownGreeted(t, p)
+	sync := message('S', "")
+	parse := func(sql string) []byte { return message('P', "\x00"+sql+"\x00\x00\x00") }
+	use := slicesOf(message('B', "\x00\x00\x00\x00\x00\x00\x00\x00"), message('E', "\x00\x00\x00\x00\x00"), sync)
+	for _, c := range []struct {
+		name string
+		sent []byte
+		want string
+	}{
+		{"none yet", use, "E26000 ZI"},
+		{"made", slicesOf(parse("INSERT"), message('D', "S\x00"), sync), "1 n ZI"},
+		{"used", use, "2 C ZI"},
+		{"a portal is closed", slicesOf(message('C', "P\x00"), sync), "3 ZI"},
+		{"used again", use, "2 C ZI"},
+		{"made and used at once", slicesOf(parse("INSERT"), use), "1 2 C ZI"},
+		{"another is refused", slicesOf(parse("wrong"), sync), "E42601 ZI"},
+		{"the one before is gone", use, "E26000 ZI"},
+		{"made again", slicesOf(parse("INSERT"), sync), "1 ZI"},
+		{"a simple query", message('Q', "INSERT 1\x00"), "C ZI"},
+		{"gone after it", use, "E26000 ZI"},
+		{"made once more", slicesOf(parse("INSERT"), sync), "1 ZI"},
+		{"closed", slicesOf(message('C', "S\x00"), sync), "3 ZI"},
+		{"gone after that", use, "E26000 ZI"},
+	} {
+		if got, _ := told(t, o, p, c.sent); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+	if o.size != 0 || len(o.named) != 0 {
+		t.Errorf("%d statements of %d bytes stay", len(o.named), o.size)
 	}
 }
 

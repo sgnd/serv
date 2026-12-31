@@ -64,8 +64,9 @@ type Own struct {
 // step is a message that makes a statement, or closes one or a portal. The
 // database answers each with one message, in their order.
 type step struct {
-	name  string // of the statement; empty: there is nothing to remember
-	makes []byte // the message, when it makes one
+	name   string // of the statement; empty is a name too
+	makes  []byte // the message, when it makes one
+	portal bool   // it closes a portal: there is nothing to remember
 }
 
 // NewOwn is a connection that was just made, to the database in a container.
@@ -151,7 +152,7 @@ func (o *Own) message(ctx context.Context, s OwnStore, out Writer, m []byte) (la
 		return false
 	case 'P':
 		name, _, _ := bytes.Cut(body, []byte{0})
-		o.steps = append(o.steps, step{string(name), bytes.Clone(m)})
+		o.steps = append(o.steps, step{name: string(name), makes: bytes.Clone(m)})
 	case 'B':
 		if _, rest, ok := bytes.Cut(body, []byte{0}); ok {
 			o.use(rest)
@@ -161,10 +162,10 @@ func (o *Own) message(ctx context.Context, s OwnStore, out Writer, m []byte) (la
 			o.use(body[1:])
 		}
 	case 'C':
-		closes := step{}
+		closes := step{portal: true}
 		if len(body) > 0 && body[0] == 'S' {
 			name, _, _ := bytes.Cut(body[1:], []byte{0})
-			closes.name = string(name)
+			closes = step{name: string(name)}
 		}
 		o.steps = append(o.steps, closes)
 	case 'E':
@@ -172,7 +173,9 @@ func (o *Own) message(ctx context.Context, s OwnStore, out Writer, m []byte) (la
 	case 'Q':
 		o.runs = true
 		o.batch = append(o.batch, m...)
-		return o.send(ctx, s, out)
+		last = o.send(ctx, s, out)
+		o.keep(step{}) // a simple query ends the statement without a name
+		return last
 	case 'S':
 		if len(o.batch) == 0 {
 			frameTo(out, 'Z', []byte{'I'})
@@ -196,7 +199,7 @@ func (o *Own) message(ctx context.Context, s OwnStore, out Writer, m []byte) (la
 func (o *Own) use(text []byte) {
 	raw, _, _ := bytes.Cut(text, []byte{0})
 	name := string(raw)
-	made := slices.ContainsFunc(o.steps, func(s step) bool { return s.name == name })
+	made := slices.ContainsFunc(o.steps, func(s step) bool { return s.name == name && !s.portal })
 	if o.named[name] != nil && !made && !slices.Contains(o.uses, name) {
 		o.uses = append(o.uses, name)
 	}
@@ -212,6 +215,9 @@ func (o *Own) send(ctx context.Context, s OwnStore, out Writer) (last bool) {
 	said = slices.Concat(said, o.batch, ownEnd)
 	again, steps, runs := len(o.uses), o.steps, o.runs
 	o.batch, o.uses, o.steps, o.runs = nil, nil, nil, false
+	if slices.ContainsFunc(steps, func(s step) bool { return s.name == "" && s.makes != nil }) {
+		o.keep(step{}) // the one before is gone, also when the new one is refused
+	}
 
 	answer, code, err := o.ask(ctx, s, said, runs)
 	if err != nil {
@@ -287,7 +293,7 @@ func (o *Own) ask(ctx context.Context, s OwnStore, said []byte, runs bool) (answ
 // What is too much is not remembered: the database says then that there is
 // no such statement.
 func (o *Own) keep(s step) {
-	if s.name == "" {
+	if s.portal {
 		return
 	}
 	o.size -= len(o.named[s.name])
