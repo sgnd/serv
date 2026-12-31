@@ -177,7 +177,7 @@ func composeEnv(root *os.Root, stdout io.Writer) (env func(string) (string, bool
 // container builds or fetches the image of a service with docker, and reads
 // what is mounted in it.
 func container(ctx context.Context, root *os.Root, project string, s compose.Service, stdout, stderr io.Writer) (image.Container, error) {
-	c := image.Container{Name: s.Name, Names: s.Names, Entrypoint: s.Entrypoint, Command: s.Command, Env: s.Env, Folder: s.Dir, After: s.After, Ready: s.Ready, Database: s.Kind == compose.Postgres}
+	c := image.Container{Name: s.Name, Names: s.Names, Entrypoint: s.Entrypoint, Command: s.Command, Env: s.Env, Folder: s.Dir, After: s.After, Ready: s.Ready, Needs: s.Needs, Database: s.Kind == compose.Postgres}
 	if len(s.Ports) > 0 {
 		c.Front = s.Ports[0].Container
 	}

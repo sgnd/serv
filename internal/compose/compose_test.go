@@ -73,7 +73,7 @@ volumes: {pg: {}, media: {}}
 	want := `myshop [admin: left out, it is only for a profile db: its ports are for the other services only worker: "mem_limit" does nothing here web: "restart" does nothing here, a program that ends stays ended web: it starts when db listens; the health check is not run]
 web 0 "" {"." "" "" []} [] ["gunicorn" "my app" "-b" "0.0.0.0:8000"] ["DATABASE_URL=postgres://u:p@db/shop" "DEBUG=false" "PORT=8000" "MODE=prod" "QUOTED=a b" "BARE=1"] [{80 8000}] [{media  srv/media false} { conf/app.ini etc/app.ini false} {  srv/node_modules false}] [migrate] [db]
 cache 2 "redis:7" {"" "" "" []} [] [] [] [] [] [] []
-db 1 "postgres:16-alpine" {"" "" "" []} [] ["postgres" "-c" "shared_buffers=8MB" "-c" "max_connections=50"] ["POSTGRES_INITDB_ARGS=--wal-segsize=1"] [{5432 5432}] [{pg  var/lib/postgresql/data false}] [] []
+db 1 "postgres:16-alpine" {"" "" "" []} [] [] [] [{5432 5432}] [{pg  var/lib/postgresql/data false}] [] []
 migrate 0 "" {"." "Dockerfile.dev" "tools" ["V=3"]} ["python" "manage.py"] ["migrate"] ["A=b=c" "FROM_HERE=yes"] [] [] [] []
 worker 0 "example.com/worker:3" {"" "" "" []} [] [] [] [] [] [] []
 `

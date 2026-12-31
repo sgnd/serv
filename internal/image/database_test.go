@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,8 +17,8 @@ import (
 	"github.com/sgnd/serv/internal/state"
 )
 
-// keeper is the image of testdata/keeper.
-func keeper(t *testing.T) []byte {
+// keeperProgram is testdata/keeper, built for the machine.
+func keeperProgram(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds a program: skipped in short mode")
@@ -32,8 +33,14 @@ func keeper(t *testing.T) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return string(code)
+}
+
+// keeper is the image of testdata/keeper.
+func keeper(t *testing.T) []byte {
+	t.Helper()
 	return saved(t, `{"architecture":"riscv64","config":{"Entrypoint":["/keeper"],"Volumes":{"/data":{}},"StopSignal":"SIGINT"}}`,
-		archive(t, entry{name: "keeper", data: string(code)}, entry{name: "usr/lib/libLLVM.so", data: "not needed"}, entry{name: "lost", data: "not in a volume"}))
+		archive(t, entry{name: "keeper", data: keeperProgram(t)}, entry{name: "usr/lib/libLLVM.so", data: "not needed"}, entry{name: "lost", data: "not in a volume"}))
 }
 
 // app is one app on a chain of its own.
@@ -97,6 +104,83 @@ func TestADatabaseOfAnApp(t *testing.T) {
 			a.says("", "two made,tea false false true")
 			a.says("milk", "two made,tea,milk false false true")
 		})
+	}
+}
+
+// An image somebody built from that of Postgres is a database by what it
+// says: nobody named it one, and whoever needs it waits for it all the same.
+func TestADatabaseByItsImage(t *testing.T) {
+	db := saved(t, `{"architecture":"riscv64","config":{"Entrypoint":["postgres"],"Env":["PATH=/usr/local/bin","PGDATA=/data"],"Volumes":{"/data":{}},"StopSignal":"SIGINT"}}`,
+		archive(t, entry{name: "usr/local/bin/postgres", data: keeperProgram(t)}, entry{name: "usr/local/bin/initdb", data: "it makes the files"}))
+	containers := func(version string) []Container {
+		return []Container{
+			{Name: "web", Archive: keeper(t), Front: 80, Env: []string{"ROLE=web", "VERSION=" + version}, Needs: []string{"db"}},
+			{Name: "db", Archive: db, Env: []string{"ROLE=db"}},
+		}
+	}
+	a := &app{t: t}
+	a.deploy(containers("one"))
+	a.says("tea", "one made,tea false false true") // it was started before
+	a.deploy(containers("two"))
+	a.says("", "two made,tea false false true")
+
+	front := containers("three")[1:]
+	if _, err := Compose(context.Background(), front, nil, nil, sqldb.Engine{}, io.Discard); err == nil || !strings.Contains(err.Error(), "its image is a database") {
+		t.Errorf("a database that gets the requests from outside: %v", err)
+	}
+}
+
+func TestWhichImagesArePostgres(t *testing.T) {
+	const script, data = "/usr/local/bin/docker-entrypoint.sh", "PGDATA=/var/lib/postgresql/data"
+	official := []string{"usr/local/bin/postgres", "usr/local/bin/initdb"}
+	debian := []string{"usr/lib/postgresql/17/bin/postgres", "usr/lib/postgresql/17/bin/initdb"}
+	for name, c := range map[string]struct {
+		files, entrypoint, command, env []string // of the image
+		file                            Container
+		want                            bool
+	}{
+		"the official one":       {official, []string{"docker-entrypoint.sh"}, []string{"postgres"}, []string{data}, Container{}, true},
+		"that of Debian":         {debian, []string{"docker-entrypoint.sh"}, []string{"postgres"}, []string{data}, Container{}, true},
+		"with options":           {official, []string{script}, []string{"postgres"}, []string{data}, Container{Command: []string{"-c", "work_mem=1MB"}}, true},
+		"a script of its own":    {official, []string{"/start.sh"}, []string{"postgres", "-c", "x=1"}, []string{data}, Container{}, true},
+		"the server alone":       {official, nil, []string{"/usr/local/bin/postgres"}, []string{data}, Container{}, true},
+		"only a client":          {official, []string{script}, []string{"psql", "-U", "postgres"}, []string{data}, Container{}, false},
+		"a client by the file":   {official, []string{script}, []string{"postgres"}, []string{data}, Container{Command: []string{"pg_dump", "postgres"}}, false},
+		"another entrypoint":     {official, []string{script}, []string{"postgres"}, []string{data}, Container{Entrypoint: []string{"sleep", "9"}}, false},
+		"no place for its data":  {official, []string{script}, []string{"postgres"}, nil, Container{}, false},
+		"only the client's half": {[]string{"usr/local/bin/psql", "usr/local/bin/postgres"}, []string{script}, []string{"postgres"}, []string{data}, Container{}, false},
+		"apart":                  {[]string{"a/postgres", "b/initdb"}, []string{script}, []string{"postgres"}, []string{data}, Container{}, false},
+		"nothing to start":       {official, nil, nil, []string{data}, Container{}, false},
+	} {
+		files := map[string]node{}
+		for _, f := range c.files {
+			files[f] = node{}
+		}
+		c.file.image = &opened{files, said{entrypoint: c.entrypoint, command: c.command, env: c.env}}
+		if got := c.file.postgres(); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// What makes a database small gives way to what the file and the image say.
+func TestADatabaseIsKeptSmall(t *testing.T) {
+	small := []string{"postgres", "-c", "shared_buffers=8MB", "-c", "max_connections=50"}
+	const args = "POSTGRES_INITDB_ARGS=--wal-segsize=1"
+	for name, c := range map[string]struct {
+		file         Container
+		image        said
+		command, env []string
+	}{
+		"nothing said":        {Container{}, said{command: []string{"postgres"}}, small, []string{args}},
+		"the file":            {Container{Command: []string{"-p", "5433"}, Env: []string{"POSTGRES_INITDB_ARGS=x"}}, said{command: []string{"postgres"}}, []string{"-p", "5433"}, []string{"POSTGRES_INITDB_ARGS=x"}},
+		"the image":           {Container{}, said{command: []string{"postgres", "-c", "x=1"}, env: []string{"POSTGRES_INITDB_ARGS=y"}}, nil, nil},
+		"an entrypoint alone": {Container{Entrypoint: []string{"e"}}, said{command: []string{"postgres"}}, nil, []string{args}},
+	} {
+		c.file.image = &opened{nil, c.image}
+		if c.file.small(); !slices.Equal(c.file.Command, c.command) || !slices.Equal(c.file.Env, c.env) {
+			t.Errorf("%s: %q with %q, want %q with %q", name, c.file.Command, c.file.Env, c.command, c.env)
+		}
 	}
 }
 

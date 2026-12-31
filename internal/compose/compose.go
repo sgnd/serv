@@ -61,7 +61,7 @@ type Service struct {
 	Mounts     []Mount
 	After      []string // the services that have to end well before it starts
 	Ready      []string // those that have to listen before it starts
-	needs      []string // all it names in "depends_on"
+	Needs      []string // all it names in "depends_on"
 	optional   []string // those of After that may be left out of the file
 }
 
@@ -201,7 +201,7 @@ func (p *Project) check() error {
 			fronts = append(fronts, i)
 		}
 		for _, o := range p.Services {
-			if o.Kind == Postgres && slices.Contains(s.needs, o.Name) && !slices.Contains(s.Ready, o.Name) { // whoever needs a database needs it ready
+			if o.Kind == Postgres && slices.Contains(s.Needs, o.Name) && !slices.Contains(s.Ready, o.Name) { // whoever needs a database needs it ready
 				s.Ready = append(s.Ready, o.Name)
 			}
 		}
@@ -389,13 +389,12 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 		s.Mounts = append(s.Mounts, m)
 	}
 	if s.Kind == Postgres {
-		s.postgres()
 		if len(s.Ports) > 0 {
 			notes = append(notes, "its ports are for the other services only")
 		}
 	}
 	if in.DependsOn.Kind == yaml.SequenceNode {
-		if err := in.DependsOn.Decode(&s.needs); err != nil {
+		if err := in.DependsOn.Decode(&s.Needs); err != nil {
 			return s, nil, fmt.Errorf("depends_on: %w", err)
 		}
 	}
@@ -408,7 +407,7 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 			return s, nil, fmt.Errorf("depends_on: %w", err)
 		}
 		for _, other := range slices.Sorted(maps.Keys(on)) {
-			s.needs = append(s.needs, other)
+			s.Needs = append(s.Needs, other)
 			if on[other].Condition == "service_completed_successfully" {
 				s.After = append(s.After, other)
 				if r := on[other].Required; r != nil && !*r {
@@ -420,18 +419,6 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 		}
 	}
 	return s, notes, nil
-}
-
-// postgres fills in what makes a Postgres small, where the file says nothing
-// about it: every request pays for the memory the app has.
-func (s *Service) postgres() {
-	if s.Command == nil && s.Entrypoint == nil {
-		s.Command = []string{"postgres", "-c", "shared_buffers=8MB", "-c", "max_connections=50"}
-	}
-	const how = "POSTGRES_INITDB_ARGS="
-	if !slices.ContainsFunc(s.Env, func(e string) bool { return strings.HasPrefix(e, how) }) {
-		s.Env = append(s.Env, how+"--wal-segsize=1")
-	}
 }
 
 func clean(name string) string {

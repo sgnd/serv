@@ -60,7 +60,7 @@ Two deploys of one app at the same time do not mix their code: the deploy that b
 
 ### A compose file
 
-`serv up` also takes an ordinary `docker-compose.yml`, unchanged. All its services become one app: each is a container with its own files and ports, they reach each other by name. `postgres` is the official image, run as it is; `redis` is the one Serv has itself.
+`serv up` also takes an ordinary `docker-compose.yml`, unchanged. All its services become one app: each is a container with its own files and ports, they reach each other by name. `postgres` is the official image, or one you built from it, run as it is; `redis` is the one Serv has itself.
 
 ```sh
 cd examples/compose
