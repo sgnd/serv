@@ -45,11 +45,12 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := noneEmpty(fs); err != nil {
+		return err
+	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	switch {
-	case given["chain"] && *chainName == "": // such as a variable of the shell that is not set
-		return errors.New("-chain is empty: give the name of a chain in serv.yaml, or " + defaultChain)
 	case given["chain"] && given["node"]:
 		return errors.New("-node has a running node write the code, and -chain writes it without one: give one of them")
 	case !given["chain"] && (given["f"] || given["app"]):
@@ -62,6 +63,21 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	err := giveNode(ctx, *nodeURL, fs.Arg(0), stdout)
 	if !given["node"] {
 		err = tellOfChain(err)
+	}
+	return err
+}
+
+// noneEmpty refuses a flag or a file that is given and is empty, such as a
+// variable of the shell that is not set: it would do what is done without it.
+func noneEmpty(fs *flag.FlagSet) error {
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		if err == nil && f.Value.String() == "" {
+			err = fmt.Errorf("-%s is given and is empty: say what is meant, or leave it out", f.Name)
+		}
+	})
+	if err == nil && slices.Contains(fs.Args(), "") {
+		err = errors.New("the name of the file is given and is empty: say which one is meant, or leave it out")
 	}
 	return err
 }

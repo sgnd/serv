@@ -111,6 +111,9 @@ func manifestCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := noneEmpty(fs); err != nil {
+		return err
+	}
 	if fs.NArg() > 1 {
 		return errors.New("give one file: the code of an app, or the archive of an image")
 	}

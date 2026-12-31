@@ -326,6 +326,36 @@ func TestAnAppIsCreatedLast(t *testing.T) {
 	}
 }
 
+// A file or an app that is given and empty, such as a variable of the shell
+// that is not set, does not stand for what serv.yaml names.
+func TestAnEmptyNameIsNotTheDefault(t *testing.T) {
+	alone(t)
+	t.Setenv("SERV_KEY", accountKey)
+	url, asked := askedChain(t, chain.Address{})
+	t.Chdir(folderWith(t, map[string]string{
+		"serv.yaml": fmt.Sprintf("chain: {rpc: %q, contract: %q}\napps: {shop: {code: app.wasm}}\n", url, chain.Address{9}),
+		"app.wasm":  string(app()),
+	}))
+	for _, args := range [][]string{
+		{"deploy", "-chain", "default", ""},
+		{"deploy", "-chain", "default", "-app", ""},
+		{"deploy", "-chain", "default", "-f", ""},
+		{"deploy", "-chain", "", "app.wasm"},
+		{"deploy", ""},
+		{"manifest", ""},
+		{"manifest", "-app", ""},
+		{"manifest", "-f", "", "-app", "shop"},
+	} {
+		var out bytes.Buffer
+		if err := run(t.Context(), args, &out, io.Discard); err == nil || !strings.Contains(err.Error(), "is given and is empty") || out.Len() > 0 {
+			t.Errorf("serv %q: %v, it printed %q", args, err, out.String())
+		}
+	}
+	if got := asked(); len(got) > 0 {
+		t.Errorf("the chain was asked %v", got)
+	}
+}
+
 // Without the address of a log contract nothing is sent: a new contract, and
 // all of the app in it, would be paid for at each run.
 func TestADeployNeedsTheContract(t *testing.T) {
