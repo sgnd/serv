@@ -43,7 +43,7 @@ type served struct {
 // Unpaid.
 func (n served) Write(_ context.Context, entry []byte) (state.Result, error) {
 	if why, _ := n.refused(false); why != "" {
-		return state.Result{}, errors.New(why)
+		return state.Result{}, wire.Refused(why)
 	}
 	return n.Node.Write(n.conn, entry)
 }

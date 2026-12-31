@@ -701,9 +701,9 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return errors.Join(errs...)
 }
 
-// nodeFor returns a node for the app: on the client's chain, and while its
-// rent is paid when rent names the contract for that; without a client on a
-// chain in memory. It writes into an app of another account only when owner
+// nodeFor returns a node for the app: on the client's chain, where it goes by
+// the rent when rent names the contract for that; without a client on a chain
+// in memory. It writes into an app of another account only when owner
 // names that account.
 func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state.Runner, want privacy, owner chain.Address, stdout io.Writer) (*node.Node, string, error) {
 	if client == nil {

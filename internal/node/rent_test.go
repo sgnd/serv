@@ -424,7 +424,7 @@ func TestAPostgresClientReadsAStoppedApp(t *testing.T) {
 	if got := p.query("SELECT body FROM notes"); !strings.Contains(got, "D(buy milk)") {
 		t.Errorf("a question: %s", got)
 	}
-	if got := p.query("DELETE FROM notes"); !strings.Contains(got, "E(ERROR") || !strings.Contains(got, "ran out at ") || n.Status().Applied != applied {
+	if got := p.query("DELETE FROM notes"); !strings.Contains(got, "E(ERROR 53400 the rent of this app ran out at ") || n.Status().Applied != applied {
 		t.Errorf("a write: %s", got)
 	}
 }
