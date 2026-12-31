@@ -275,6 +275,7 @@ func TestWhatEndsOrFailsAMessage(t *testing.T) {
 		last bool
 	}{
 		"the app failed":   {fmt.Errorf("%w: x", state.ErrAppFailed), query, "E58000 ZI", false},
+		"it is stopped":    {Refused("pay"), query, "E53400 ZI", false},
 		"not known":        {chain.ErrSent, query, "E08007 ZI", false},
 		"a flush":          {nil, message('H', ""), "E0A000", true},
 		"too long":         {nil, []byte{'Q', 0xff, 0, 0, 0}, "E08P01", true},

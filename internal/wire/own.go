@@ -264,7 +264,10 @@ func (o *Own) ask(ctx context.Context, s OwnStore, said []byte, runs bool) (answ
 		return answer, "58000", err
 	}
 	res, err := s.Write(ctx, state.EncodeDatabase(said))
+	var refused Refused
 	switch {
+	case errors.As(err, &refused): // the app is stopped: a question of SQL is an entry too
+		return nil, "53400", refused
 	case err == nil:
 		return res.Value, "", nil
 	case errors.Is(err, state.ErrAppFailed):
