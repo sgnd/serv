@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgnd/serv/internal/chain"
 )
@@ -35,5 +36,24 @@ func TestRentPayNamesTheOwner(t *testing.T) {
 	err = rentCommand(t.Context(), args(fakeChain(t, chain.Address{})), &out, &out)
 	if err == nil || !strings.Contains(err.Error(), `there is no app "shop"`) || strings.Contains(out.String(), "belongs to") {
 		t.Errorf("an app that is not there: %v, %q", err, out.String())
+	}
+}
+
+// What serv rent status says of the paid hours, and of what follows them.
+func TestWhatIsSaidOfARent(t *testing.T) {
+	const end = 1_700_000_000 // 2023-11-14T22:13:20Z
+	for _, c := range []struct {
+		until uint64
+		now   int64
+		want  string
+	}{
+		{0, end, "rent never paid"},
+		{end, end - 1, "rent paid until 2023-11-14T22:13:20Z"},
+		{end, end, "rent ran out at 2023-11-14T22:13:20Z; in grace, served until 2023-11-17T22:13:20Z"},
+		{end, end + 3*86_400, "rent ran out at 2023-11-14T22:13:20Z; stopped until it is paid"},
+	} {
+		if got := paidText(c.until, time.Unix(c.now, 0)); got != c.want {
+			t.Errorf("paid until %d, now %d: %q, want %q", c.until, c.now, got, c.want)
+		}
 	}
 }

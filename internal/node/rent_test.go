@@ -132,8 +132,8 @@ func TestANodeServesWhileTheRentIsPaid(t *testing.T) {
 	}
 	broken.Store(false)
 
-	// Ran out a second ago.
-	until.Store(uint64(time.Now().Unix()) - 1)
+	// Ran out more than three days ago.
+	until.Store(uint64(time.Now().Unix()) - 3*86_400 - 1)
 	if err := n.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,15 @@ func TestTheRentRunsOutByTheTimeOfTheChain(t *testing.T) {
 	now.clock = soon // an entry of that second was applied
 	n.now.Store(&now)
 	if _, paid := n.Paid(); paid {
-		t.Error("served at the second the rent ran out")
+		t.Error("paid at the second the rent ran out")
+	}
+	if why, _ := n.refused(); why != "" {
+		t.Errorf("refused in the days of grace: %s", why)
+	}
+	now.clock = soon + 3*86_400
+	n.now.Store(&now)
+	if why, _ := n.refused(); why == "" {
+		t.Error("served when the grace was over by the time of the chain")
 	}
 }
 
@@ -209,7 +217,9 @@ func TestTheStagesOfTheRent(t *testing.T) {
 		{end, end - 86_401, RentThreeDays},
 		{end, end - 86_400, RentDay},
 		{end, end - 1, RentDay},
-		{end, end, RentOver},
+		{end, end, RentGrace},
+		{end, end + 259_199, RentGrace},
+		{end, end + 259_200, RentStopped},
 		{math.MaxUint64, end, RentPaid},
 	} {
 		if got := RentAt(c.until, c.now); got != c.want {
@@ -273,5 +283,45 @@ func TestTheEndOfTheRentIsSaidBefore(t *testing.T) {
 		if got := strings.Count(out.String(), "ends in 3 days or less"); got != 2 {
 			t.Errorf("after a payment the warning is said %d times, want 2: %s", got, out)
 		}
+	})
+}
+
+// For three days after the paid hours the app answers and takes writes as
+// before, and the log and the status say that it is in grace.
+func TestTheAppGoesOnInGrace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out := logged(t)
+		var until atomic.Uint64
+		until.Store(uint64(time.Now().Unix()) + 3600)
+		n := rented(t, &until)
+		h := both(n)
+		at := func(code int, stage, line string) {
+			t.Helper()
+			for range 2 {
+				if err := n.Sync(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, body := ask(h, http.MethodPut, "/_serv/kv/a", stage); got != code {
+				t.Errorf("a write in stage %s: %d %q, want %d", stage, got, body, code)
+			}
+			status := statusOf(t, n)
+			if status["rent"] != stage || status["served_until"] != float64(until.Load()+3*86_400) {
+				t.Errorf("the status says %v, want stage %s", status, stage)
+			}
+			if strings.Count(out.String(), line) != 1 {
+				t.Errorf("%q is not said once: %s", line, out)
+			}
+		}
+		at(http.StatusOK, "ending", "ends in a day or less")
+		time.Sleep(time.Hour)
+		at(http.StatusOK, "grace", "3 days of grace")
+		if status := statusOf(t, n); status["paid"] != false {
+			t.Errorf("in grace the status says it is paid: %v", status)
+		}
+		time.Sleep(3*24*time.Hour - time.Second)
+		at(http.StatusOK, "grace", "3 days of grace")
+		time.Sleep(time.Second)
+		at(http.StatusPaymentRequired, "stopped", "the app is stopped")
 	})
 }

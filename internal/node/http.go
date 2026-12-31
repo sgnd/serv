@@ -400,12 +400,13 @@ func (n *Node) gate(next http.Handler) http.Handler {
 
 // refused says why the node does not serve its app now, and the HTTP status
 // that says so; nothing while it serves. It does not when what it read
-// does not hash to the head of the chain, and while the rent is not paid.
+// does not hash to the head of the chain, when the rent was never paid, and
+// when the grace after the paid hours is over.
 func (n *Node) refused() (why string, code int) {
 	if n.diverged.Load() {
 		return "the log this node read is not the one on the chain; it serves this app again when it is started anew", http.StatusServiceUnavailable
 	}
-	if until, paid := n.Paid(); !paid {
+	if until, stage, asked := n.rentNow(); asked && !stage.served() {
 		return unpaid(until), http.StatusPaymentRequired
 	}
 	return "", 0

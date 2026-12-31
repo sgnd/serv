@@ -142,8 +142,8 @@ func (n *Node) SetCheck(check Check) {
 	n.check = check
 }
 
-// SetRent makes the node serve its app only while the rent is paid. It
-// reads the rent once; Sync reads it again.
+// SetRent makes the node serve its app only while the rent is paid, and for
+// the days of grace after that. It reads the rent once; Sync reads it again.
 func (n *Node) SetRent(ctx context.Context, rent Rent) error {
 	until, err := rent(ctx)
 	if err != nil {
@@ -155,8 +155,9 @@ func (n *Node) SetRent(ctx context.Context, rent Rent) error {
 	return nil
 }
 
-// Paid reports whether the node serves its app now, and the second up to
-// which the rent is paid (0 for a node that asks no rent).
+// Paid reports whether the rent of the app is paid now, and the second up to
+// which it is (0 for a node that asks no rent). For some days after that
+// second the app is still served: see RentGrace.
 func (n *Node) Paid() (until uint64, paid bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()

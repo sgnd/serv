@@ -3,6 +3,7 @@ package node
 import (
 	"encoding/hex"
 	"log/slog"
+	"math"
 	"time"
 )
 
@@ -19,10 +20,27 @@ const (
 	RentWeek                       // it ends in 7 days or less
 	RentThreeDays                  // in 3 days or less
 	RentDay                        // in a day or less
-	RentOver                       // the paid hours are over
+	RentGrace                      // the paid hours are over, and the app goes on
+	RentStopped                    // the grace is over too
 )
 
-const day = 24 * 60 * 60 // in seconds
+const (
+	day   = 24 * 60 * 60 // in seconds
+	grace = 3 * day      // after the paid hours, in which the app is served
+)
+
+// ServedUntil is the second up to which an app is served whose rent is paid
+// up to until: that of the end of its grace.
+func ServedUntil(until uint64) uint64 { return later(until, grace) }
+
+// later is a second so many seconds after another. A rent contract may say
+// any number: the last second there is stays the last.
+func later(second, seconds uint64) uint64 {
+	if second > math.MaxUint64-seconds {
+		return math.MaxUint64
+	}
+	return second + seconds
+}
 
 // RentAt is the stage at the second now of an app whose rent is paid up to
 // the second until; 0 when it was never paid.
@@ -30,8 +48,10 @@ func RentAt(until, now uint64) RentStage {
 	switch {
 	case until == 0:
 		return RentNever
+	case until <= now && now-until < grace:
+		return RentGrace
 	case until <= now:
-		return RentOver
+		return RentStopped
 	}
 	switch left := until - now; {
 	case left <= day:
@@ -53,8 +73,10 @@ func (s RentStage) String() string {
 		return "paid"
 	case RentWeek, RentThreeDays, RentDay:
 		return "ending"
+	case RentGrace:
+		return "grace"
 	}
-	return "over"
+	return "stopped"
 }
 
 // Warning is the number of days of the newest warning before the end: 7, 3
@@ -71,6 +93,9 @@ func (s RentStage) Warning() int {
 	return 0
 }
 
+// served reports whether a node serves an app at this stage.
+func (s RentStage) served() bool { return s > RentNever && s < RentStopped }
+
 // rentNow is the second up to which the rent is paid, and its stage now.
 // asked is false for a node that asks no rent.
 func (n *Node) rentNow() (until uint64, stage RentStage, asked bool) {
@@ -85,8 +110,11 @@ func (n *Node) rentStatus(status map[string]any) {
 	if !asked {
 		return
 	}
-	status["paid_until"], status["paid"] = until, stage > RentNever && stage < RentOver
+	status["paid_until"], status["paid"] = until, stage > RentNever && stage < RentGrace
 	status["rent"] = stage.String()
+	if stage != RentNever {
+		status["served_until"] = ServedUntil(until)
+	}
 	if days := stage.Warning(); days != 0 {
 		status["rent_warning_days"] = days
 	}
@@ -108,7 +136,7 @@ func (n *Node) sayRent() {
 	}
 	n.rentSaidFor = until
 	n.mu.Unlock()
-	attrs := []any{"app", hex.EncodeToString(n.app[:]), "paid_until", inUTC(until)}
+	attrs := []any{"app", hex.EncodeToString(n.app[:]), "paid_until", inUTC(until), "served_until", inUTC(ServedUntil(until))}
 	if stage <= was {
 		return
 	}
@@ -119,8 +147,10 @@ func (n *Node) sayRent() {
 		slog.Warn("the rent of the app ends in 3 days or less; pay it with: serv rent pay", attrs...)
 	case RentDay:
 		slog.Warn("the rent of the app ends in a day or less; pay it with: serv rent pay", attrs...)
-	case RentOver:
-		slog.Warn("the rent of the app ran out; pay it with: serv rent pay", attrs...)
+	case RentGrace:
+		slog.Warn("the rent of the app ran out; the app goes on for 3 days of grace; pay it with: serv rent pay", attrs...)
+	case RentStopped:
+		slog.Warn("the rent of the app ran out and its grace is over: the app is stopped; pay it with: serv rent pay", attrs...)
 	}
 }
 
