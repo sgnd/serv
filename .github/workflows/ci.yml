@@ -40,8 +40,8 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test -timeout 80m ./...
-      # Not run here: the tests that want a chain (see the job for it), and
-      # those that compare with a real Redis.
+      # Not run here: the tests that want a chain or a real Redis (see the
+      # jobs for them).
 
   race:
     runs-on: ubuntu-24.04
@@ -56,6 +56,38 @@ jobs:
       # The full run with the race detector takes about an hour: it belongs to
       # a release. Here the packages where things happen at the same time.
       - run: go test -race -timeout 50m ./cmd/... ./internal/node ./internal/seal ./internal/evm ./internal/wasm ./internal/state ./internal/wire
+
+  # The commands of Redis, drawn by lot, to serv and to a real one: the
+  # answers are the same. It is Redis 8.10, whose answers serv gives
+  # (docs/compatibility.md), not Valkey: Valkey 8 drops a transaction after a
+  # MULTI inside it, Redis refuses that MULTI and goes on. It runs on x86-64,
+  # since INCRBYFLOAT of Redis has other digits on other processors. The seed
+  # is fixed, so a run can be repeated: it is one that showed a difference.
+  redis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      REDIS: redis:8.10.5@sha256:256d9cfd93d2dd3a200fce6c2b71937d7024548aae5902bf8a6d9c543f70e2a1
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: A real Redis
+        run: |
+          docker run -d --rm --name redis -p 127.0.0.1:6390:6379 "$REDIS" redis-server --save ""
+          for _ in $(seq 30); do
+            [ "$(docker exec redis redis-cli ping)" = PONG ] && exit 0
+            sleep 1
+          done
+          exit 1
+      - name: Compare with it
+        run: go test -v -run '^TestRedisAnswersLikeRedis$' ./internal/node
+        env:
+          SERV_TEST_REDIS: 127.0.0.1:6390
+          SERV_TEST_SEED: "71171"
 
   # Known vulnerabilities in the Go release of go.mod and in the modules, in
   # the code that serv calls. The scanner is pinned; its list is read anew at
