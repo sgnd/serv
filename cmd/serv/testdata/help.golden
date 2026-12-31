@@ -104,8 +104,11 @@ Usage:
   serv manifest [-f serv.yaml] [-app name] [file]
         Print the manifest of the code of an app: its hash, its kind, how it
         starts, and the memory and the services it may use. The same code has
-        the same manifest. Of variables it has the names, not the values. With
-        -f or -app, or without file, the code is that of serv.yaml.
+        the same manifest. Of variables it has the names, not the values;
+        arguments are printed whole. Give the manifest of a private app only
+        to those who may read the app: its hash lets others test a guess of
+        a value. With -f or -app, or without file, the code is that of
+        serv.yaml.
 
   serv verify -rpc url -contract 0x... -app name [-confirmations n]
               [-from-block n] file

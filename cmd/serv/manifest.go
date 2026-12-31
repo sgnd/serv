@@ -52,7 +52,7 @@ func manifest(code []byte) ([]byte, error) {
 	}
 	fmt.Fprintf(&out, "kind linux\nmemory %d\n", memory)
 	for i := range starts {
-		var names []string // a value may be a password, and a manifest is given to others
+		var names []string // a value may be a password; the hash still lets a guess of it be tested
 		for _, e := range starts[i].Env {
 			if name, _, ok := strings.Cut(e, "="); ok && name != "" && !slices.Contains(names, name) {
 				names = append(names, name)

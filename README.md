@@ -182,7 +182,7 @@ What the answer holds for:
 - It says what is in the log of the app, not which node keeps to it.
 - It goes by the newest block, which a chain can take back. `-confirmations` has it go by an older one.
 
-A manifest has the hash of the code, its kind, the memory and services it may use, and how it starts: every argument, and of variables the names only. The same code has the same manifest. For an app with `files:`, `serv manifest -app shop` in the folder of `serv.yaml` makes it of the package that goes to the chain. Each line is described in "A deploy without a node" in [`docs/design.md`](docs/design.md).
+A manifest has the hash of the code, its kind, the memory and services it may use, and how it starts: every argument, whole, and of variables the names only. Give the manifest of a private app only to those who may read the app: who can make the rest of the package can test a guess of a value, such as a short password, against the hash. The same code has the same manifest. For an app with `files:`, `serv manifest -app shop` in the folder of `serv.yaml` makes it of the package that goes to the chain. Each line is described in "A deploy without a node" in [`docs/design.md`](docs/design.md).
 
 ### Many apps in one node
 

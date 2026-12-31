@@ -297,8 +297,8 @@ in this order:
 | `container` | once for each container, when there are several | Only `linux`, as all that follow: the name of the container the lines after it are about. Requests from outside go to the first |
 | `after`, `ready` | any number | A container that has to end well, or to listen, before this one starts |
 | `front` | at most once | The port requests from outside go to; without it, the port the program listens on |
-| `arg` | at least once | The program, and then each of its arguments |
-| `env` | any number | The name of a variable that is set. Its value is not told: it may be a password |
+| `arg` | at least once | The program, and then each of its arguments, whole: a password in one is printed |
+| `env` | any number | The name of a variable that is set. Its value is not printed. The hash covers it all the same: who can make the rest of the package can test a guess of it. So the manifest of a private app is for those who may read the app |
 | `folder` | once for each container | Where the program is started; empty is the top |
 
 The lines from `container` on are those of the file `.serv/start` of a package,
