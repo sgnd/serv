@@ -194,12 +194,22 @@ jobs:
 
   # The official image of Postgres for riscv64, unchanged, as the database of
   # an app: deployed, asked, deployed again in the middle, asked again.
+  # Then psql asks it from outside, through a node, and a second node that
+  # reads the same log has the same state.
   postgres:
+    strategy:
+      fail-fast: false
+      matrix: # the manifests for linux/riscv64
+        include:
+          - version: 17 # postgres:17-alpine (17.12-alpine3.25)
+            image: postgres@sha256:e088b536bc7a5d5603613028182e43ea08a875aab57584859559254bcfd1da8d
+          - version: 18 # postgres:18-alpine (18.7-alpine3.25)
+            image: postgres@sha256:f722ce7e0592c7867871efb7b0b95b482caebe676ac97a5b23da6786697faed3
+    name: postgres ${{ matrix.version }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      # postgres:17-alpine (17.12-alpine3.25), the manifest for linux/riscv64
-      POSTGRES: postgres@sha256:e088b536bc7a5d5603613028182e43ea08a875aab57584859559254bcfd1da8d
+      POSTGRES: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -223,9 +233,11 @@ jobs:
       - name: Run it
         run: |
           set -o pipefail
-          SERV_TEST_POSTGRES="$RUNNER_TEMP/postgres.tar" go test -v -timeout 17m -run '^TestPostgresItself$' ./internal/image | tee "$RUNNER_TEMP/test.log"
+          psql --version # it comes with the runner
+          SERV_TEST_PSQL=psql SERV_TEST_POSTGRES="$RUNNER_TEMP/postgres.tar" go test -v -timeout 17m -run '^TestPostgresItself$' ./internal/image | tee "$RUNNER_TEMP/test.log"
           # A test that was skipped or has another name ends well too.
           grep -q '^--- PASS: TestPostgresItself ' "$RUNNER_TEMP/test.log"
+          grep -q '^    --- PASS: TestPostgresItself/psql ' "$RUNNER_TEMP/test.log"
 
   # Images of Python and Node.js for riscv64, unchanged, each with a small web
   # server: it answers, and two nodes that read the same log have the same
@@ -318,6 +330,58 @@ jobs:
           else
             scripts/budgets.sh "$RUNNER_TEMP/head/serv"
           fi
+
+  # Apps in Rust: the SDK and the guestbook, built with the Rust that
+  # rust-toolchain.toml pins and without a crate from outside, run on the built
+  # binary and compared with the guestbook in Go (scripts/rust.sh says what).
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FOUNDRY: ghcr.io/foundry-rs/foundry@sha256:043752653d5be351c71709091b3db97c4421c907eb40ea294195e7f532aadf46
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      # The runner has rustup. It checks what it fetches against the SHA-256 in
+      # the manifest of the release.
+      - name: The pinned Rust
+        run: |
+          rustup toolchain install
+          rustc --version
+      - name: Format
+        run: |
+          (cd sdk/rust/serv && cargo fmt --check)
+          (cd examples/guestbook-rust && cargo fmt --check)
+      - name: A local chain
+        run: |
+          docker run -d --rm -p 127.0.0.1:8545:8545 --entrypoint anvil "$FOUNDRY" --host 0.0.0.0
+          for _ in $(seq 30); do
+            curl -sf -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' http://127.0.0.1:8545 && exit 0
+            sleep 1
+          done
+          exit 1
+      - name: Build
+        run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/serv" ./cmd/serv
+      - name: Run and compare
+        run: |
+          set -o pipefail
+          scripts/rust.sh "$RUNNER_TEMP/serv" | tee "$RUNNER_TEMP/rust.log"
+          # A script that ends early, or leaves a part out, ends well too.
+          grep -qx 'rust: serv up in examples/guestbook-rust: ok' "$RUNNER_TEMP/rust.log"
+          for app in guestbook-go guestbook-rust calls; do
+            grep -qxE "rust: $app on two nodes, state [0-9a-f]{64}: ok" "$RUNNER_TEMP/rust.log"
+          done
+          grep -qx 'rust: the guestbook in Rust answers as the one in Go: ok' "$RUNNER_TEMP/rust.log"
+          grep -qx 'rust: every call of the SDK: ok' "$RUNNER_TEMP/rust.log"
+          grep -qx 'rust: all passed' "$RUNNER_TEMP/rust.log"
+        env:
+          SERV_WALK_RPC: http://127.0.0.1:8545
+          CARGO_NET_OFFLINE: "true"
 
   # Kind 5, the walk: the built binary through each workflow the README and
   # the agent skill teach, on a local chain (scripts/walk.sh says what it

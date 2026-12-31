@@ -122,6 +122,10 @@ func privacyFrom(app string, public bool, list []string, read func(string) ([]by
 	if err != nil {
 		return privacy{}, fmt.Errorf("%s: %w", app, err)
 	}
+	// The account that makes the app private is a reader too.
+	if len(readers) >= seal.MaxReaders {
+		return privacy{}, fmt.Errorf("%s: %d readers: an app has at most %d beside its owner", app, len(readers), seal.MaxReaders-1)
+	}
 	return privacy{public: public, readers: readers}, nil
 }
 

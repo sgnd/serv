@@ -475,6 +475,25 @@ func TestASecretKeyAmongTheReaders(t *testing.T) {
 	}
 }
 
+// What the first entries of an app would refuse is said before anything is
+// written: more readers than fit beside the owner, and code above the limit.
+func TestTheLimitsOfAnAppAreCheckedFirst(t *testing.T) {
+	key, err := seal.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := slices.Repeat([]string{key.Public().String()}, seal.MaxReaders)
+	if _, err := privacyFrom("shop", false, list[1:], nil); err != nil {
+		t.Errorf("%d readers beside the owner: %v", len(list)-1, err)
+	}
+	if _, err := privacyFrom("shop", false, list, nil); err == nil || !strings.Contains(err.Error(), "beside its owner") {
+		t.Errorf("%d readers beside the owner: %v", len(list), err)
+	}
+	if err := checkCode(make([]byte, state.MaxApp+1)); err == nil || !strings.Contains(err.Error(), "an app has at most") {
+		t.Errorf("code above the limit: %v", err)
+	}
+}
+
 func TestAReadingKeyThatLeadsNowhere(t *testing.T) {
 	alone(t)
 	dir, err := os.UserConfigDir()

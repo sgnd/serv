@@ -770,7 +770,7 @@ func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
 	if err := state.Check(data); err != nil {
 		return state.Result{}, err
 	}
-	if data[0] == state.OpCall {
+	if data[0] == state.OpCall || data[0] == state.OpDatabase {
 		if err := n.hasApp(ctx); err != nil {
 			return state.Result{}, err
 		}

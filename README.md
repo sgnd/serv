@@ -61,7 +61,7 @@ Two deploys of one app at the same time do not mix their code: the deploy that b
 
 ### A compose file
 
-`serv up` also takes an ordinary `docker-compose.yml`, unchanged. All its services become one app: each is a container with its own files and ports, they reach each other by name. `postgres` is the official image, run as it is; `redis` is the one Serv has itself.
+`serv up` also takes an ordinary `docker-compose.yml`, unchanged. All its services become one app: each is a container with its own files and ports, they reach each other by name. `postgres` is the official image, or one you built from it, run as it is; `redis` is the one Serv has itself.
 
 ```sh
 cd examples/compose
@@ -79,7 +79,7 @@ x-serv:
   front: web                # the service requests from outside go to, when several have ports
   readers: [node.pub]       # who else can read the app; see "Who can read an app"
   owner: "0x..."            # the account the app belongs to, when it is not yours
-  public: true              # everybody can read it, the images and all variables too
+  # public: true            # instead of readers: everybody can read it, the images and all variables too
 ```
 
 What of a compose file works is in [`docs/compatibility.md`](docs/compatibility.md).
@@ -245,6 +245,16 @@ The S3 API is at `/_serv/s3` of the same address, in path style: `/_serv/s3/<buc
 ### Writing an app
 
 An app is a WebAssembly module. In Go it uses [the SDK](sdk/go/serv/serv.go): a `GET` is a question the node answers from its state; every other method is written to the chain first, then run by every node. See [the guestbook](examples/guestbook/main.go), and [files](examples/files/main.go) for the services: `serv.Keys` lists the stored keys that start with a prefix, `serv.CacheGet` and `serv.CacheSet` keep values that run out, `serv.QueuePush` and `serv.QueuePop` are a queue, and `serv.BlobPut` and `serv.BlobGet` keep data under its hash. They are the services of the section above: what an app keeps there is read by hand too, and the other way round.
+
+In Rust it uses [the SDK for Rust](sdk/rust/serv/src/lib.rs), which has the same calls under the names of Rust (`serv::cache_get`, `serv::queue_push`) and no dependency. [The guestbook in Rust](examples/guestbook-rust/src/lib.rs) does what the one in Go does:
+
+```sh
+rustup target add wasm32-wasip1    # once
+cd examples/guestbook-rust
+go run ../../cmd/serv up
+```
+
+An app of your own is a library of the crate type `cdylib` that has the folder `sdk/rust/serv` as a path dependency, as [its `Cargo.toml`](examples/guestbook-rust/Cargo.toml) shows. CI builds the SDK and this example with the Rust that [`rust-toolchain.toml`](rust-toolchain.toml) names, compares the answers of the two guestbooks and tries every call of the SDK (`scripts/rust.sh path/to/serv`, on Linux, with `anvil` running). There is no SDK for TypeScript.
 
 A request may take 500 million steps, the same count as for a Linux program, though a step is not the same work in both. A step of WebAssembly is 64 plain instructions, about 10 ns, so a request has about five seconds; a host call, SQL and random bytes cost steps too. An app that runs longer, or calls deeper than it may, fails on every node at the same point and changes nothing. The time an app reads is that of its request, its random bytes come from the request, and a NaN it stores is always the same one, so every node gets the same result. How it is counted: "WebAssembly apps" in [`docs/design.md`](docs/design.md).
 
@@ -451,7 +461,9 @@ redis-cli set greeting hello
 psql "host=127.0.0.1 port=5432 sslmode=disable" -c "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"
 ```
 
-The Postgres protocol is in front of the SQL service, so the SQL is SQLite's, and for a client of a node there are no transactions over more than one statement (a program inside an app has them). What each one can and cannot do is in [the list of what works](docs/compatibility.md).
+The Postgres protocol is in front of the SQL service, so the SQL is SQLite's, and for a client of a node there are no transactions over more than one statement (a program inside an app has them). A Postgres the app brought itself, as a container, is another thing: `-database 127.0.0.1:5433` (`database:` in `serv.yaml`, the port for 5432 in a compose file) lets clients reach that one. There the SQL is that of Postgres, every message is a paid entry of the log, and a transaction has to be one message.
+
+What each one can and cannot do is in [the list of what works](docs/compatibility.md).
 
 ## Layout
 
@@ -466,7 +478,9 @@ The Postgres protocol is in front of the SQL service, so the SQL is SQLite's, an
 | `internal/wire` | The protocols of Redis and Postgres |
 | `internal/image`, `internal/compose` | Container images and compose files, made into one package |
 | `sdk/go/serv` | What an app written in Go imports |
+| `sdk/rust/serv` | What an app written in Rust uses |
 | `examples/guestbook` | A small app: static page, dynamic site, `serv.yaml` |
+| `examples/guestbook-rust` | The same app in Rust |
 | `examples/files` | A small app that keeps files with the services |
 | `examples/compose` | Three containers in a `docker-compose.yml` |
 | `contracts/` | The contracts (the log, the court, the rent) and their tests |

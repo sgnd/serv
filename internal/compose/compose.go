@@ -29,6 +29,16 @@ type Project struct {
 	Services []Service // in the order of their names; the front is first
 	Chain    *Chain    // where the app lives; nil: a chain in memory
 	Notes    []string  // what is in the file and does nothing here
+	// Databases are the services with a Postgres of their own that clients
+	// outside the app reach.
+	Databases []Database
+}
+
+// Database is a service, and the port of this computer that leads to its
+// port 5432.
+type Database struct {
+	Service string
+	Port    int
 }
 
 // Chain is the part "x-serv" of the file.
@@ -61,7 +71,7 @@ type Service struct {
 	Mounts     []Mount
 	After      []string // the services that have to end well before it starts
 	Ready      []string // those that have to listen before it starts
-	needs      []string // all it names in "depends_on"
+	Needs      []string // all it names in "depends_on"
 	optional   []string // those of After that may be left out of the file
 }
 
@@ -197,11 +207,11 @@ func (p *Project) check() error {
 	count := map[Kind]int{}
 	for i, s := range p.Services {
 		count[s.Kind]++
-		if s.Kind == App && len(s.Ports) > 0 {
+		if s.Kind == App && len(s.Ports) > 0 && s.database() == 0 {
 			fronts = append(fronts, i)
 		}
 		for _, o := range p.Services {
-			if o.Kind == Postgres && slices.Contains(s.needs, o.Name) && !slices.Contains(s.Ready, o.Name) { // whoever needs a database needs it ready
+			if o.Kind == Postgres && slices.Contains(s.Needs, o.Name) && !slices.Contains(s.Ready, o.Name) { // whoever needs a database needs it ready
 				s.Ready = append(s.Ready, o.Name)
 			}
 		}
@@ -261,9 +271,14 @@ func (p *Project) check() error {
 		}
 		return fmt.Errorf("the services %s all have \"ports\", and requests from outside go to one: name it at the top of the file as \"x-serv: {front: %s}\"", strings.Join(names, ", "), names[0])
 	}
-	for _, i := range fronts {
-		if i != at {
-			p.Notes = append(p.Notes, p.Services[i].Name+": its ports are for the other services only")
+	for i, s := range p.Services {
+		switch {
+		case i == at || s.Kind == Redis || len(s.Ports) == 0:
+		case s.database() != 0:
+			p.Databases = append(p.Databases, Database{s.Name, s.database()})
+			p.Notes = append(p.Notes, fmt.Sprintf("%s: clients of Postgres reach it at 127.0.0.1:%d without a password, also when the file sets one; each message of theirs is an entry of the log and is paid for, also one that only reads", s.Name, s.database()))
+		default:
+			p.Notes = append(p.Notes, s.Name+": its ports are for the other services only")
 		}
 	}
 	if len(p.Services[at].Ports) > 1 {
@@ -272,6 +287,17 @@ func (p *Project) check() error {
 	front := p.Services[at]
 	p.Services = slices.Insert(slices.Delete(p.Services, at, at+1), 0, front)
 	return nil
+}
+
+// database is the port of this computer the file gives to port 5432 of the
+// service, that of Postgres, or 0.
+func (s *Service) database() int {
+	for _, p := range s.Ports {
+		if p.Container == 5432 {
+			return p.Host
+		}
+	}
+	return 0
 }
 
 // circle reports whether name is among what these wait for.
@@ -388,14 +414,8 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 		}
 		s.Mounts = append(s.Mounts, m)
 	}
-	if s.Kind == Postgres {
-		s.postgres()
-		if len(s.Ports) > 0 {
-			notes = append(notes, "its ports are for the other services only")
-		}
-	}
 	if in.DependsOn.Kind == yaml.SequenceNode {
-		if err := in.DependsOn.Decode(&s.needs); err != nil {
+		if err := in.DependsOn.Decode(&s.Needs); err != nil {
 			return s, nil, fmt.Errorf("depends_on: %w", err)
 		}
 	}
@@ -408,7 +428,7 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 			return s, nil, fmt.Errorf("depends_on: %w", err)
 		}
 		for _, other := range slices.Sorted(maps.Keys(on)) {
-			s.needs = append(s.needs, other)
+			s.Needs = append(s.Needs, other)
 			if on[other].Condition == "service_completed_successfully" {
 				s.After = append(s.After, other)
 				if r := on[other].Required; r != nil && !*r {
@@ -420,18 +440,6 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 		}
 	}
 	return s, notes, nil
-}
-
-// postgres fills in what makes a Postgres small, where the file says nothing
-// about it: every request pays for the memory the app has.
-func (s *Service) postgres() {
-	if s.Command == nil && s.Entrypoint == nil {
-		s.Command = []string{"postgres", "-c", "shared_buffers=8MB", "-c", "max_connections=50"}
-	}
-	const how = "POSTGRES_INITDB_ARGS="
-	if !slices.ContainsFunc(s.Env, func(e string) bool { return strings.HasPrefix(e, how) }) {
-		s.Env = append(s.Env, how+"--wal-segsize=1")
-	}
 }
 
 func clean(name string) string {

@@ -30,9 +30,11 @@ type Container struct {
 	Front      int      // of the first: the port requests from outside go to
 	After      []string
 	Ready      []string // those that have to listen before it starts
+	Needs      []string // those it asks for; one that is a database has to listen before it starts
 	Mounts     []Mount
 	// Database: it is started once before the app is deployed, and what it
-	// makes in the volumes of its image comes with the app.
+	// makes in the volumes of its image comes with the app. Compose sets it
+	// too, for an image that says it is one: see postgres.
 	Database bool
 
 	image *opened // what Archive holds, when it was read before
@@ -59,6 +61,10 @@ type Mount struct {
 // are texts that must not be in the package, in small letters or capitals. The app is
 // started here once: one that does not come to listen is not worth paying for.
 func Compose(ctx context.Context, containers []Container, inside []string, secrets []string, engine state.SQLEngine, log io.Writer) ([]byte, error) {
+	containers, err := recognized(ctx, containers, log)
+	if err != nil {
+		return nil, err
+	}
 	files, variables, err := together(ctx, containers, inside, log)
 	if err != nil {
 		return nil, err

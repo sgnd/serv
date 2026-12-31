@@ -70,10 +70,10 @@ volumes: {pg: {}, media: {}}
 		}
 		fmt.Fprintf(&got, "%s %d %q %q %q %q %q %v %v %v %v\n", s.Name, s.Kind, s.Image, b, s.Entrypoint, s.Command, s.Env, s.Ports, s.Mounts, s.After, s.Ready)
 	}
-	want := `myshop [admin: left out, it is only for a profile db: its ports are for the other services only worker: "mem_limit" does nothing here web: "restart" does nothing here, a program that ends stays ended web: it starts when db listens; the health check is not run]
+	want := `myshop [admin: left out, it is only for a profile worker: "mem_limit" does nothing here web: "restart" does nothing here, a program that ends stays ended web: it starts when db listens; the health check is not run db: clients of Postgres reach it at 127.0.0.1:5432 without a password, also when the file sets one; each message of theirs is an entry of the log and is paid for, also one that only reads]
 web 0 "" {"." "" "" []} [] ["gunicorn" "my app" "-b" "0.0.0.0:8000"] ["DATABASE_URL=postgres://u:p@db/shop" "DEBUG=false" "PORT=8000" "MODE=prod" "QUOTED=a b" "BARE=1"] [{80 8000}] [{media  srv/media false} { conf/app.ini etc/app.ini false} {  srv/node_modules false}] [migrate] [db]
 cache 2 "redis:7" {"" "" "" []} [] [] [] [] [] [] []
-db 1 "postgres:16-alpine" {"" "" "" []} [] ["postgres" "-c" "shared_buffers=8MB" "-c" "max_connections=50"] ["POSTGRES_INITDB_ARGS=--wal-segsize=1"] [{5432 5432}] [{pg  var/lib/postgresql/data false}] [] []
+db 1 "postgres:16-alpine" {"" "" "" []} [] [] [] [{5432 5432}] [{pg  var/lib/postgresql/data false}] [] []
 migrate 0 "" {"." "Dockerfile.dev" "tools" ["V=3"]} ["python" "manage.py"] ["migrate"] ["A=b=c" "FROM_HERE=yes"] [] [] [] []
 worker 0 "example.com/worker:3" {"" "" "" []} [] [] [] [] [] [] []
 `
@@ -150,6 +150,27 @@ a: it starts when b listens; the health check is not run
 a: it starts when d listens; the health check is not run`
 	if got := strings.Join(p.Notes, "\n"); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Port 5432 is for clients of Postgres, whatever the service is called, and
+// leads to the service that has it: a database without one stays closed.
+func TestThePortOfADatabase(t *testing.T) {
+	p, err := read(t, `services:
+  a: {image: postgres}
+  b: {build: ./db, ports: ["7000:5432"]}
+  c: {image: postgres, ports: ["7001:5432"]}
+  d: {image: postgres, ports: ["7002:9000"]}
+  web: {image: x, ports: ["80:80"]}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Services[0].Name != "web" || !slices.Equal(p.Databases, []Database{{"b", 7000}, {"c", 7001}}) {
+		t.Errorf("requests go to %s, clients of Postgres to %v", p.Services[0].Name, p.Databases)
+	}
+	if got := strings.Join(p.Notes, "\n"); !strings.Contains(got, "d: its ports are for the other services only") {
+		t.Errorf("notes: %s", got)
 	}
 }
 

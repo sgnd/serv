@@ -90,6 +90,9 @@ func (m *Machine) close(p *process, fd uint64) bool {
 			n.file.unlock(p, 0, ^uint64(0))
 			m.wakeAll()
 		}
+		if n.file.shared != 0 && n.file.refs == 0 {
+			m.closedMemory(n.file.shared)
+		}
 		return m.flush(n.file)
 	case n.sock != nil:
 		if n.sock.refs--; n.sock.refs == 0 {

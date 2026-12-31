@@ -150,6 +150,7 @@ func validEntries() map[string][]byte {
 		"site put":   EncodeSitePut("index.html", "text/html", [][32]byte{sum}),
 		"site del":   EncodeSiteDel("index.html"),
 		"sql":        EncodeSQL("SELECT 1", nil),
+		"database":   EncodeDatabase("db", []byte("said")),
 		"redis":      EncodeRedis([][][]byte{{[]byte("SET"), []byte("k"), []byte("v")}}),
 	}
 }
@@ -347,5 +348,21 @@ func TestAPartGoesWhereItSays(t *testing.T) {
 				t.Errorf("the deploy that was begun does not go on: %v", err)
 			}
 		})
+	}
+}
+
+// A runner that knows no database of an app refuses the entry, and nothing
+// else happens.
+func TestARunnerWithoutDatabases(t *testing.T) {
+	m := &Machine{Runner: broken{}}
+	for _, e := range EncodeApp([]byte("code")) {
+		apply(t, m, 1, e)
+	}
+	before := m.Root()
+	if _, err := m.Apply(chain.Entry{Time: 1, Data: EncodeDatabase("db", []byte("said"))}); !errors.Is(err, ErrAppFailed) || !strings.Contains(err.Error(), "no database of its own") {
+		t.Errorf("%v", err)
+	}
+	if m.Root() != before {
+		t.Error("it changed the state")
 	}
 }
