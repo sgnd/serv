@@ -229,13 +229,19 @@ func TestWritesInLineEndTogether(t *testing.T) {
 	<-first // it is sent, and waits for its block
 	go send()
 	go send()
-	if err := <-ended; !errors.Is(err, ErrNoReceipt) {
-		t.Errorf("the first: %v, want ErrNoReceipt", err)
-	}
-	for range 2 {
-		if err := <-ended; !errors.Is(err, ErrStalled) || errors.Is(err, chain.ErrSent) {
-			t.Errorf("one in line: %v, want ErrStalled, and not that it was sent", err)
+	var sent, inLine int // they may end in any order
+	for range 3 {
+		switch err := <-ended; {
+		case errors.Is(err, ErrNoReceipt) && errors.Is(err, chain.ErrSent):
+			sent++
+		case errors.Is(err, ErrStalled) && !errors.Is(err, chain.ErrSent):
+			inLine++
+		default:
+			t.Errorf("a write ended with %v", err)
 		}
+	}
+	if sent != 1 || inLine != 2 {
+		t.Errorf("%d were sent and %d were not, want 1 and 2", sent, inLine)
 	}
 }
 
