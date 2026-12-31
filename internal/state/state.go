@@ -600,12 +600,22 @@ func (m *Machine) deploying() (deploying, bool) {
 
 // PartsOf tells how many of the first entries of EncodeApp(code) need not be
 // written: the deploy that began last is of this code, and broke off after
-// them. It is 0 when there is no such deploy.
+// them. It is 0 when there is no such deploy, or a part is not that of code.
 func (m *Machine) PartsOf(code []byte) int {
 	d, ok := m.deploying()
 	size := uint64(len(code))
 	if !ok || d.sum != sha256.Sum256(code) || d.many > (size+MaxValue-1)/MaxValue || d.size != min(d.many*MaxValue, size) {
 		return 0
+	}
+	i := uint64(0)
+	for part := range slices.Chunk(code, MaxValue) {
+		if i == d.many {
+			break
+		}
+		if !bytes.Equal(m.data.at(partKey(i)), part) {
+			return 0
+		}
+		i++
 	}
 	return int(d.many)
 }

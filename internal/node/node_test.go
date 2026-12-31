@@ -734,6 +734,21 @@ func TestADeployGoesOnFromWhereItStopped(t *testing.T) {
 	}
 }
 
+// A deploy goes on only after parts that are those of its code.
+func TestADeployComparesTheParts(t *testing.T) {
+	c := &chain.Mem{}
+	part := bytes.Repeat([]byte{'z'}, state.MaxValue)
+	if _, err := c.Append(t.Context(), app, chain.Address{0xb}, state.EncodeAppChunk(sha256.Sum256(codeOf('a')), 0, part)); err != nil {
+		t.Fatal(err)
+	}
+	n := New(c, app, chain.Address{0xa}, nil)
+	n.SetCheck(anyCode)
+	if _, err := n.Deploy(t.Context(), codeOf('a')); err != nil {
+		t.Fatal(err)
+	}
+	deploysAgree(t, c, codeOf('a'), n)
+}
+
 // The commit of a deploy was sent, and nobody knew that it arrived. The same
 // code again finds it, and sends nothing.
 func TestADeployWhoseCommitWasNotSeen(t *testing.T) {
