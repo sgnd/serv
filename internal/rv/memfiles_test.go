@@ -236,6 +236,27 @@ func TestWhatAFileInMemoryRefuses(t *testing.T) {
 	}
 }
 
+// A process that has no number left makes no file.
+func TestAFileInMemoryNeedsANumber(t *testing.T) {
+	m := fileMachine(shelf{})
+	open(m, "/dev/shm/there", oCreate|2)
+	for i := 0; ; i++ {
+		fd := open(m, "/dev/shm/there", 2)
+		if fd == -eMFILE {
+			break
+		}
+		if fd < 0 || i > maxNumbers {
+			t.Fatalf("open %d: %d", i, fd)
+		}
+	}
+	if got := open(m, "/dev/shm/new", oCreate|2); got != -eMFILE {
+		t.Errorf("one more: %d", got)
+	}
+	if got, _ := m.list("dev/shm"); len(got) != 1 || len(m.common.pieces) != 1 {
+		t.Errorf("the folder holds %q", got)
+	}
+}
+
 // Memory in files is counted as memory, and costs what a page costs.
 func TestFilesInMemoryTakeRoom(t *testing.T) {
 	m := fileMachine(shelf{})

@@ -90,7 +90,8 @@ func (m *Machine) openMemory(name string, flags uint64) uint64 {
 	case p != nil && flags&create != 0 && flags&exclusive != 0:
 		return failed(eEXIST)
 	}
-	if p == nil {
+	fresh := p == nil
+	if fresh {
 		if _, ok := m.list(path.Dir(name)); !ok {
 			return failed(eNOENT)
 		}
@@ -105,7 +106,10 @@ func (m *Machine) openMemory(name string, flags uint64) uint64 {
 		kept = &stored{name: name, shared: p.id}
 	}
 	fd := m.addFile(&openFile{stored: kept, write: flags&accessMask != 0, append: flags&appendFlag != 0}, flags)
-	if int64(fd) < 0 {
+	if int64(fd) < 0 { // no number is free: then no file was made either
+		if fresh {
+			m.removeMemory(name)
+		}
 		return fd
 	}
 	p.opens++
