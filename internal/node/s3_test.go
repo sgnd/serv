@@ -286,6 +286,10 @@ func TestS3AfterTheSeventhRead(t *testing.T) {
 
 	// A site that is refused writes nothing.
 	before = entries(n)
+	long := map[string]File{"a": {Data: []byte("a")}, strings.Repeat("n", 257): {}}
+	if written, err := n.DeploySite(context.Background(), long); err == nil || written != 0 {
+		t.Errorf("a site with a name that is too long: %d entries written, %v", written, err)
+	}
 	if _, err := n.DeploySite(context.Background(), map[string]File{".a": {Data: []byte("a")}, ".s3/q/x": {Data: []byte("x")}}); err == nil {
 		t.Error("a site file among the objects was accepted")
 	}

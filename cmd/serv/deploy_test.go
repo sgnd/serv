@@ -263,6 +263,69 @@ func TestDeployNamesItsTarget(t *testing.T) {
 	}
 }
 
+// What a file says wrong is found before anything is sent: an app would stay
+// on the chain half written.
+func TestTheFileIsCheckedBeforeTheChain(t *testing.T) {
+	alone(t)
+	t.Setenv("SERV_KEY", accountKey)
+	for _, c := range []struct{ name, chain, app, says string }{
+		{"no site", "", "site: sote", "sote"},
+		{"a site with a name that is too long", "", "site: long", "too long"},
+		{"a reader that is no key", "", "readers: [nobody.pub]", "nobody.pub"},
+		{"public, and readers", "", "public: true, readers: [nobody.pub]", `"readers" says nothing`},
+		{"an owner that is no address", "", "owner: me", "owner"},
+		{"a rent contract that is no address", ", rent: \"0x12\"", "site: site", "the address of the rent contract"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			url, asked := askedChain(t, chain.Address{})
+			t.Chdir(folderWith(t, map[string]string{
+				"serv.yaml": fmt.Sprintf("chain: {rpc: %q, contract: %q%s}\napps: {shop: {listen: \"127.0.0.1:0\", code: app.wasm, %s}}\n", url, chain.Address{9}, c.chain, c.app),
+				"app.wasm":  string(app()), "site/index.html": "<h1>",
+				"long/" + strings.Repeat("d", 200) + "/" + strings.Repeat("f", 200): "a page",
+			}))
+			for _, args := range [][]string{{"deploy", "-chain", "default"}, {"up"}} {
+				if err := run(t.Context(), args, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), c.says) {
+					t.Errorf("serv %v: %v; want %q", args, err, c.says)
+				}
+			}
+			if got := asked(); len(got) > 0 {
+				t.Errorf("the chain was asked %v", got)
+			}
+		})
+	}
+}
+
+// What only the chain or this computer can tell is asked before the app is
+// created: whether there is a rent contract, and whether there is a place for
+// the reading key.
+func TestAnAppIsCreatedLast(t *testing.T) {
+	for _, c := range []struct{ name, rent, home, says string }{
+		{"no rent contract", chain.Address{8}.String(), t.TempDir(), "no rent contract"},
+		{"no place for the reading key", "", "", "no folder for the reading key"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("SERV_KEY", accountKey)
+			t.Setenv("SERV_READ_KEY", "")
+			for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "AppData"} {
+				t.Setenv(name, c.home)
+			}
+			url, asked := askedChain(t, chain.Address{})
+			dir := folderWith(t, map[string]string{
+				"serv.yaml": fmt.Sprintf("chain: {rpc: %q, contract: %q, rent: %q}\napps: {shop: {listen: \"127.0.0.1:0\"}}\n", url, chain.Address{9}, c.rent),
+			})
+			err := run(t.Context(), []string{"up", "-f", filepath.Join(dir, "serv.yaml")}, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), c.says) {
+				t.Errorf("%v; want %q", err, c.says)
+			}
+			for _, m := range asked() {
+				if m != "eth_chainId" && m != "eth_call" {
+					t.Errorf("serv up went on to %s", m)
+				}
+			}
+		})
+	}
+}
+
 // Without the address of a log contract nothing is sent: a new contract, and
 // all of the app in it, would be paid for at each run.
 func TestADeployNeedsTheContract(t *testing.T) {

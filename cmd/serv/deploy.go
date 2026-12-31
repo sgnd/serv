@@ -139,22 +139,25 @@ func deployOnChain(ctx context.Context, file, chainName, name, given string, std
 		return err
 	}
 	app := cfg.Apps[name]
-	owner, err := ownerFrom(app.Owner)
-	if err != nil {
-		return fmt.Errorf("%s: app %q: owner: %w", file, name, err)
-	}
 	root, err := os.OpenRoot(filepath.Dir(file)) // code and site cannot point outside the file's folder
 	if err != nil {
 		return err
 	}
 	defer root.Close() //nolint:errcheck // read only
-	// Before anything is sent: code that no node can run would be there for good.
+	// All of it before anything is sent: what is on the chain stays there.
 	code, err := codeOf(ctx, root, name, app, given, stdout, stderr)
 	if err != nil {
 		return err
 	}
 	if code == nil && app.Site == "" {
 		return fmt.Errorf("%s: app %q has no \"code\" and no \"site\": there is nothing to deploy", file, name)
+	}
+	p, err := prepare(root, name, app, code)
+	if err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	if _, err := rentFrom(at.Rent); err != nil {
+		return fmt.Errorf("%s: %w", file, err)
 	}
 	rt, err := wasm.New(ctx)
 	if err != nil {
@@ -170,7 +173,7 @@ func deployOnChain(ctx context.Context, file, chainName, name, given string, std
 	if err := client.Settle(ctx); err != nil {
 		return fmt.Errorf("waiting for what this account sent before: %w", err)
 	}
-	n, _, err := putApp(ctx, root, client, runner(rt), name, app, owner, at.Rent, code, stdout)
+	n, _, err := putApp(ctx, client, runner(rt), p, at.Rent, stdout)
 	if errors.Is(err, chain.ErrSent) {
 		// Of a single write nobody could say this. A deploy settles first, and
 		// then looks at what is in the log: see node.Deploy.

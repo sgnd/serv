@@ -304,11 +304,30 @@ type File struct {
 	Data        []byte
 }
 
+// CheckSite says why files cannot be a site, on any node and whatever is in
+// the log.
+func CheckSite(files map[string]File) error {
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		if strings.HasPrefix(path, ObjectPrefix) {
+			return fmt.Errorf("a site cannot have files under %q: that is where objects are", ObjectPrefix)
+		}
+		f := files[path]
+		parts := make([][32]byte, (len(f.Data)+state.MaxValue-1)/state.MaxValue)
+		if err := state.Check(state.EncodeSitePut(path, f.ContentType, parts)); err != nil {
+			return fmt.Errorf("the file %.300q of the site: %w", path, err)
+		}
+	}
+	return nil
+}
+
 // DeploySite makes the site exactly files: it writes the blobs and files
 // that are missing or changed and removes paths that are not in files. A
 // second run with the same files writes nothing. It returns how many
 // entries it wrote.
 func (n *Node) DeploySite(ctx context.Context, files map[string]File) (int, error) {
+	if err := CheckSite(files); err != nil { // before the first write, so a refused site is not half deployed
+		return 0, err
+	}
 	if err := n.settle(ctx); err != nil {
 		return 0, err
 	}
@@ -320,11 +339,6 @@ func (n *Node) DeploySite(ctx context.Context, files map[string]File) (int, erro
 		written++
 		_, err := n.Write(ctx, data)
 		return err
-	}
-	for path := range files { // before the first write, so a refused site is not half deployed
-		if strings.HasPrefix(path, ObjectPrefix) {
-			return 0, fmt.Errorf("a site cannot have files under %q: that is where objects are", ObjectPrefix)
-		}
 	}
 	for _, path := range slices.Sorted(maps.Keys(files)) {
 		f := files[path]

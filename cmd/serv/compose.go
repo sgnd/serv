@@ -70,11 +70,12 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	var want privacy
 	var owner chain.Address
 	if onChain {
-		readers, err := readersFrom(p.Chain.Readers, root.ReadFile)
-		if err != nil {
+		if want, err = privacyFrom(p.Name, p.Chain.Public, p.Chain.Readers, root.ReadFile); err != nil {
 			return fmt.Errorf("%s: %w", file, err)
 		}
-		want = privacy{public: p.Chain.Public, readers: readers}
+		if _, err := rentFrom(p.Chain.Rent); err != nil {
+			return fmt.Errorf("%s: x-serv: %w", file, err)
+		}
 		if owner, err = ownerFrom(p.Chain.Owner); err != nil {
 			return fmt.Errorf("%s: x-serv: owner: %w", file, err)
 		}

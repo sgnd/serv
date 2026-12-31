@@ -528,16 +528,16 @@ func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runne
 	if err := belongs(app, owner, client.Address(), must); err != nil {
 		return nil, "", err
 	}
+	key, err := readingKey(want != nil && !want.public, stdout) // before the app is created: it may fail
+	if err != nil {
+		return nil, "", err
+	}
 	if owner == (chain.Address{}) {
 		if err := client.CreateApp(ctx, id); err != nil {
 			return nil, "", err
 		}
 		fmt.Fprintf(stdout, "serv: app %q created, owner %s\n", app, client.Address())
 		owner = client.Address()
-	}
-	key, err := readingKey(want != nil && !want.public, stdout)
-	if err != nil {
-		return nil, "", err
 	}
 	n := newNode(client, id, client.Address(), rt)
 	n.Read(owner, key)
@@ -628,9 +628,8 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	listens := make(map[string]string)
-	owners := make(map[string]chain.Address)
 	for name, app := range cfg.Apps {
-		if owners[name], err = ownerFrom(app.Owner); err != nil {
+		if _, err := ownerFrom(app.Owner); err != nil { // before anything is built
 			return fmt.Errorf("%s: app %q: owner: %w", *file, name, err)
 		}
 		if app.Listen == "" {
@@ -664,6 +663,17 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 	}
+	parcels := make(map[string]parcel)
+	for _, name := range slices.Sorted(maps.Keys(cfg.Apps)) { // after every build: it may make a site
+		if parcels[name], err = prepare(root, name, cfg.Apps[name], codes[name]); err != nil {
+			return fmt.Errorf("%s: %w", *file, err)
+		}
+	}
+	if cfg.Chain != nil {
+		if _, err := rentFrom(cfg.Chain.Rent); err != nil {
+			return fmt.Errorf("%s: %w", *file, err)
+		}
+	}
 
 	rt, err := wasm.New(ctx)
 	if err != nil {
@@ -688,7 +698,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var nodes []running
 	for _, name := range slices.Sorted(maps.Keys(cfg.Apps)) {
 		app := cfg.Apps[name]
-		n, banner, err := putApp(ctx, root, client, runner(rt), name, app, owners[name], rent, codes[name], stdout)
+		n, banner, err := putApp(ctx, client, runner(rt), parcels[name], rent, stdout)
 		if err != nil {
 			return err
 		}
@@ -746,32 +756,55 @@ func buildCode(ctx context.Context, root *os.Root, name string, app appConfig, s
 	return packCode(ctx, root, name, app, code, stdout)
 }
 
-// putApp returns a node for the app as nodeFor does, after it wrote what the
-// chain does not have yet of code (nil: the app has none) and of the site.
-func putApp(ctx context.Context, root *os.Root, client *evm.Client, rt state.Runner, name string, app appConfig, owner chain.Address, rent string, code []byte, stdout io.Writer) (*node.Node, string, error) {
-	readers, err := readersFrom(app.Readers, root.ReadFile)
-	if err != nil {
-		return nil, "", fmt.Errorf("%s: %w", name, err)
+// parcel is what a chain gets of an app of serv.yaml, read and checked.
+type parcel struct {
+	name  string
+	owner chain.Address // nobody: this account
+	want  privacy
+	code  []byte               // nil: the app has none
+	site  map[string]node.File // nil: the app has none
+}
+
+// prepare reads and checks what is written of an app beside its code: all of
+// it before anything is sent, since what is on the chain stays there.
+func prepare(root *os.Root, name string, app appConfig, code []byte) (parcel, error) {
+	p := parcel{name: name, code: code}
+	var err error
+	if p.owner, err = ownerFrom(app.Owner); err != nil {
+		return p, fmt.Errorf("app %q: owner: %w", name, err)
 	}
-	n, banner, err := nodeFor(ctx, client, name, rent, rt, privacy{public: app.Public, readers: readers}, owner, stdout)
+	if p.want, err = privacyFrom(name, app.Public, app.Readers, root.ReadFile); err != nil {
+		return p, err
+	}
+	if app.Site != "" {
+		if p.site, err = readSite(root, app.Site); err == nil {
+			err = node.CheckSite(p.site)
+		}
+		if err != nil {
+			return p, fmt.Errorf("%s: site: %w", name, err)
+		}
+	}
+	return p, nil
+}
+
+// putApp returns a node for the app as nodeFor does, after it wrote what the
+// chain does not have yet of its code and its site.
+func putApp(ctx context.Context, client *evm.Client, rt state.Runner, p parcel, rent string, stdout io.Writer) (*node.Node, string, error) {
+	n, banner, err := nodeFor(ctx, client, p.name, rent, rt, p.want, p.owner, stdout)
 	if err != nil {
 		return nil, "", err
 	}
-	if code != nil {
-		if err := deployCode(ctx, n, name, code, stdout); err != nil {
+	if p.code != nil {
+		if err := deployCode(ctx, n, p.name, p.code, stdout); err != nil {
 			return nil, "", err
 		}
 	}
-	if app.Site != "" {
-		files, err := readSite(root, app.Site)
+	if p.site != nil {
+		written, err := n.DeploySite(ctx, p.site)
 		if err != nil {
-			return nil, "", err
+			return nil, "", fmt.Errorf("%s: %w", p.name, err)
 		}
-		written, err := n.DeploySite(ctx, files)
-		if err != nil {
-			return nil, "", fmt.Errorf("%s: %w", name, err)
-		}
-		fmt.Fprintf(stdout, "serv: %s: site of %d files, %d entries written\n", name, len(files), written)
+		fmt.Fprintf(stdout, "serv: %s: site of %d files, %d entries written\n", p.name, len(p.site), written)
 	}
 	return n, banner, nil
 }
@@ -786,6 +819,11 @@ func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state
 	}
 	if owner == (chain.Address{}) {
 		owner = client.Address()
+	}
+	if rent != "" { // before the app is created
+		if err := checkRent(ctx, client, rent, app); err != nil {
+			return nil, "", err
+		}
 	}
 	n, banner, err := openApp(ctx, client, app, rt, &want, owner, stdout)
 	if err == nil && rent != "" {

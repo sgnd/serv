@@ -156,7 +156,7 @@ apps:
     code: shop.wasm
 ```
 
-It does what `serv up` does before it serves: it builds the app, checks the code, creates the app when there is none, names its readers, and writes the code and the site, of each only what changed. An app of another account is refused unless `owner:` names that account. When it ends early, run it again: it waits for what was sent, and goes on where it stopped. A compose file is brought up by `serv up` only.
+It does what `serv up` does before it serves: it builds the app, checks the code, the site, the readers and the addresses in the file, and only then writes: it creates the app when there is none, names its readers, and writes the code and the site, of each only what changed. An app of another account is refused unless `owner:` names that account. When it ends early, run it again: it waits for what was sent, and goes on where it stopped. A compose file is brought up by `serv up` only.
 
 It never puts a new log contract on the chain, and refuses a chain without `contract`. When you have none yet, start `serv up` or `serv node` once without one: it makes the contract and prints its address and its block, for `contract` and `from_block`.
 
