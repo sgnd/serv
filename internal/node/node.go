@@ -117,6 +117,20 @@ func (r codeRefused) Unwrap() error { return r.error }
 // every call.
 type Check func(code []byte) error
 
+// checked runs check on code. Code that makes it panic is refused: it must
+// not take the node down. When the panic says that this computer failed, the
+// node stops, as it does for the code of an app.
+func checked(check Check, code []byte) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			state.OfThisComputer(p)
+			slog.Error("the check of app code broke", "panic", p)
+			err = errors.New("the check of the code broke; nothing was written")
+		}
+	}()
+	return check(code)
+}
+
 // SetCheck gives the node the check that Deploy runs on code before it
 // writes any of it. A node without one deploys nothing.
 func (n *Node) SetCheck(check Check) {
@@ -219,7 +233,7 @@ func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 	if check == nil {
 		return [32]byte{}, errors.New("this node has no check of app code, so it deploys none")
 	}
-	if err := check(code); err != nil {
+	if err := checked(check, code); err != nil {
 		return [32]byte{}, codeRefused{err}
 	}
 	sum := sha256.Sum256(code)

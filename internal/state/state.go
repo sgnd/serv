@@ -683,10 +683,10 @@ func (m *Machine) AppHash() ([32]byte, bool) {
 // it, and not the app: another node goes on, so this one must stop.
 var ErrThisComputer = errors.New("this computer failed")
 
-// ofThisComputer panics again when a panic says that this computer failed,
+// OfThisComputer panics again when a panic says that this computer failed,
 // such as for want of memory: another node goes on, so this one must stop
 // and not answer something else.
-func ofThisComputer(p any) {
+func OfThisComputer(p any) {
 	var system syscall.Errno
 	if err, ok := p.(error); ok && (errors.As(err, &system) || errors.Is(err, ErrThisComputer)) {
 		panic(p)
@@ -698,7 +698,7 @@ func ofThisComputer(p any) {
 func run(r Runner, hash [32]byte, code []byte, req Request, store Store) (out []byte, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			ofThisComputer(p)
+			OfThisComputer(p)
 			out, err = nil, errors.New("the app's code broke the runner")
 		}
 	}()
@@ -922,7 +922,7 @@ func (r *reader) fail() error { return fmt.Errorf("%w: %s", ErrBadEntry, r.err) 
 func start(s Starter, hash [32]byte, code []byte, now uint64, store Store) (keep bool) {
 	defer func() {
 		if p := recover(); p != nil {
-			ofThisComputer(p)
+			OfThisComputer(p)
 			keep = false
 		}
 	}()

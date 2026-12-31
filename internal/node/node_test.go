@@ -626,6 +626,34 @@ func TestDeployChecksTheCode(t *testing.T) {
 	})
 }
 
+// Code that breaks the check is refused, and the node goes on; when it was
+// this computer that failed, the node stops.
+func TestACheckThatBreaks(t *testing.T) {
+	logged(t)
+	ch := &chain.Mem{}
+	n := New(ch, app, chain.Address{}, nil)
+	n.SetCheck(func([]byte) error { panic("index out of range") })
+	srv := httptest.NewServer(n.Services())
+	t.Cleanup(srv.Close)
+	resp, err := srv.Client().Post(srv.URL+"/_serv/deploy", "application/wasm", strings.NewReader("code"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity || written(t, ch) != 0 {
+		t.Errorf("the deploy answered %s, with %d entries written; want 422 and none", resp.Status, written(t, ch))
+	}
+
+	failed := fmt.Errorf("%w: out of maps", state.ErrThisComputer)
+	n.SetCheck(func([]byte) error { panic(failed) })
+	defer func() {
+		if p := recover(); p != failed {
+			t.Errorf("a node whose computer failed went on: %v", p)
+		}
+	}()
+	_, _ = n.Deploy(t.Context(), []byte("code"))
+}
+
 // cutIn is a chain that runs then before the at-th entry its node appends,
 // counting from 1. An error of then is the error of that append.
 type cutIn struct {
