@@ -356,7 +356,17 @@ jobs:
       - name: Build
         run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/serv" ./cmd/serv
       - name: Run and compare
-        run: scripts/rust.sh "$RUNNER_TEMP/serv"
+        run: |
+          set -o pipefail
+          scripts/rust.sh "$RUNNER_TEMP/serv" | tee "$RUNNER_TEMP/rust.log"
+          # A script that ends early, or leaves a part out, ends well too.
+          grep -qx 'rust: serv up in examples/guestbook-rust: ok' "$RUNNER_TEMP/rust.log"
+          for app in guestbook-go guestbook-rust calls; do
+            grep -qxE "rust: $app on two nodes, state [0-9a-f]{64}: ok" "$RUNNER_TEMP/rust.log"
+          done
+          grep -qx 'rust: the guestbook in Rust answers as the one in Go: ok' "$RUNNER_TEMP/rust.log"
+          grep -qx 'rust: every call of the SDK: ok' "$RUNNER_TEMP/rust.log"
+          grep -qx 'rust: all passed' "$RUNNER_TEMP/rust.log"
         env:
           SERV_WALK_RPC: http://127.0.0.1:8545
           CARGO_NET_OFFLINE: "true"
