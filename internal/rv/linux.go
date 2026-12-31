@@ -316,7 +316,7 @@ func (m *Machine) syscall() bool {
 			mapFixed     = 0x10
 			mapAnonymous = 0x20
 		)
-		if f := m.file(m.X[14]); m.X[13]&mapAnonymous == 0 && f != nil && f.piece != 0 {
+		if f := m.file(m.X[14]); m.X[13]&mapAnonymous == 0 && f != nil && f.shared != 0 {
 			ret = m.mapMemory(f, a1, a2, m.X[13], m.X[15])
 			break
 		}

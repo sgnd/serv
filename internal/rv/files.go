@@ -62,13 +62,13 @@ type openFile struct {
 // stored is a file with a name, or a folder. Who opens a file that is open
 // has the same, and sees what the others write.
 type stored struct {
-	name  string
-	data  []byte // of a file that is only read
-	parts *parts // of one that is written to, or is kept in blocks; then data is nil
-	dirty bool   // differs from what Files holds
-	gone  bool   // its name was removed: what is written goes nowhere
-	piece uint64 // the number of the shared memory it is, and then nothing of the above holds its content; see memfiles.go
-	locks []lock
+	name   string
+	data   []byte // of a file that is only read
+	parts  *parts // of one that is written to, or is kept in blocks; then data is nil
+	dirty  bool   // differs from what Files holds
+	gone   bool   // its name was removed: what is written goes nowhere
+	shared uint64 // the number of the shared memory it is, and then nothing of the above holds its content; see memfiles.go
+	locks  []lock
 
 	digest [32]byte // of the entries of a folder, or of data that cannot change
 	known  bool     // digest is there
@@ -621,7 +621,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if f.folder {
 			return failed(eISDIR), true
 		}
-		if f.piece != 0 {
+		if f.shared != 0 {
 			return m.readMemory(f, a1, a2), true
 		}
 		n := min(a2, f.size()-min(f.pos, f.size()))
@@ -637,7 +637,7 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if f == nil {
 			return 0, false
 		}
-		if f.piece != 0 {
+		if f.shared != 0 {
 			return m.writeMemory(f, a1, a2), true
 		}
 		if f.append {
@@ -715,8 +715,8 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return 0, false
 		case !f.write || f.folder:
 			return failed(eINVAL), true
-		case f.piece != 0:
-			return failed(m.resizeMemory(f.piece, a1)), true
+		case f.shared != 0:
+			return failed(m.resizeMemory(f.shared, a1)), true
 		case a1 > m.largest():
 			return failed(eFBIG), true
 		}
@@ -732,10 +732,10 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eOPNOTSUPP), true
 		case !f.write || f.folder || m.X[13] == 0 || int64(a2) < 0 || int64(m.X[13]) < 0:
 			return failed(eINVAL), true
-		case f.piece != 0 && size <= m.length(f):
+		case f.shared != 0 && size <= m.length(f):
 			return 0, true
-		case f.piece != 0:
-			return failed(m.resizeMemory(f.piece, size)), true
+		case f.shared != 0:
+			return failed(m.resizeMemory(f.shared, size)), true
 		case size > m.largest():
 			return failed(eFBIG), true
 		case size > f.size():
@@ -779,8 +779,8 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if f == nil {
 			return 0, false
 		}
-		if f.piece != 0 {
-			return m.statMemory(a1, m.pieceOf(f.piece)), true
+		if f.shared != 0 {
+			return m.statMemory(a1, m.pieceOf(f.shared)), true
 		}
 		return m.stat(a1, f.name, f.stored, f.folder), true
 	case 61: // getdents64(folder, buffer, length): entries of 19 bytes and a name, each a multiple of 8 long
@@ -1100,8 +1100,8 @@ func (m *Machine) hashFiles(state []byte, files []*openFile) []byte {
 			continue
 		}
 		places[f.stored] = uint64(len(places)) + 1
-		if f.piece != 0 {
-			add(f.piece)
+		if f.shared != 0 {
+			add(f.shared)
 		}
 		sum := m.sum(f)
 		state = append(append(state, f.name...), 0)

@@ -65,8 +65,8 @@ func (m *Machine) listMemory(name string) (entries []string, is bool) {
 
 // length is how long an open file is, also one in memory.
 func (m *Machine) length(f *openFile) uint64 {
-	if f.piece != 0 {
-		return m.pieceOf(f.piece).size
+	if f.shared != 0 {
+		return m.pieceOf(f.shared).size
 	}
 	return f.size()
 }
@@ -102,7 +102,7 @@ func (m *Machine) openMemory(name string, flags uint64) uint64 {
 	}
 	kept := m.opened(name)
 	if kept == nil {
-		kept = &stored{name: name, piece: p.id}
+		kept = &stored{name: name, shared: p.id}
 	}
 	fd := m.addFile(&openFile{stored: kept, write: flags&accessMask != 0, append: flags&appendFlag != 0}, flags)
 	if int64(fd) < 0 {
@@ -125,7 +125,7 @@ func (m *Machine) closedMemory(id uint64) {
 
 // readMemory and writeMemory are read and write on a file in memory.
 func (m *Machine) readMemory(f *openFile, addr, n uint64) uint64 {
-	p := m.pieceOf(f.piece)
+	p := m.pieceOf(f.shared)
 	n = min(n, p.size-min(f.pos, p.size))
 	if !inMemory(addr, n) {
 		return failed(eINVAL)
@@ -152,12 +152,12 @@ func (m *Machine) writeMemory(f *openFile, addr, n uint64) uint64 {
 		return 0
 	}
 	if end := f.pos + n; end > m.length(f) {
-		if wrong := m.resizeMemory(f.piece, end); wrong != 0 {
+		if wrong := m.resizeMemory(f.shared, end); wrong != 0 {
 			return failed(wrong)
 		}
 	}
 	m.charge(n)
-	m.copyMemory(m.pieceOf(f.piece).from+f.pos, addr, n)
+	m.copyMemory(m.pieceOf(f.shared).from+f.pos, addr, n)
 	f.pos += n
 	return n
 }
@@ -250,7 +250,7 @@ func (m *Machine) mapMemory(f *openFile, length, protection, flags, offset uint6
 		fixed  = 0x10
 		write  = 2
 	)
-	p := m.pieceOf(f.piece)
+	p := m.pieceOf(f.shared)
 	switch {
 	case length == 0 || offset%PageSize != 0 || flags&fixed != 0:
 		return failed(eINVAL)
