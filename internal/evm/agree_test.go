@@ -170,3 +170,39 @@ func TestAllNodesAreAskedWhoMayWrite(t *testing.T) {
 		a.mu.Unlock()
 	}
 }
+
+// Up to when the rent is paid is asked of every node of the chain, at the
+// block they agree on and below the confirmations; they must say the same.
+func TestAllNodesAreAskedForTheRent(t *testing.T) {
+	ctx := t.Context()
+	hash := "0x" + strings.Repeat("11", 32)
+	for _, tc := range []struct {
+		second string // what the second node says; the first says 5
+		agree  bool
+	}{{"5", true}, {"6", false}, {"0", false}} {
+		a := &chainNode{number: "0x10", hash: hash, apps: "0x" + hexWord("5")}
+		b := &chainNode{number: "0xf", hash: hash, apps: "0x" + hexWord(tc.second)}
+		c, err := Dial(ctx, a.url(t), "", chain.Address{0xc0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetReading(Reading{Confirmations: 3})
+		if err := c.Agree(ctx, b.url(t)); err != nil {
+			t.Fatal(err)
+		}
+		until, err := c.PaidUntil(ctx, chain.Address{0xee}, chain.Address{0xc0}, chain.AppID{7})
+		if tc.agree && (err != nil || until != 5) || !tc.agree && !errors.Is(err, ErrDisagree) {
+			t.Errorf("the nodes say 5 and %s: %d, %v", tc.second, until, err)
+		}
+		for _, n := range []*chainNode{a, b} {
+			n.mu.Lock()
+			if want := `{"blockHash":"` + hash + `"}`; len(n.appsAts) != 1 || n.appsAts[0] != want {
+				t.Errorf("asked at %q, want %s", n.appsAts, want)
+			}
+			if len(n.blocks) != 1 || n.blocks[0] != `"0xc"` {
+				t.Errorf("asked for the blocks %q, want 0xc", n.blocks)
+			}
+			n.mu.Unlock()
+		}
+	}
+}

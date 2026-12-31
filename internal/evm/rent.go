@@ -1,6 +1,7 @@
 package evm
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/hex"
@@ -65,11 +66,23 @@ func (c *Client) DeployRent(ctx context.Context, token chain.Address, floor, rat
 
 // PaidUntil is the second up to which the rent of app in the log contract
 // log is paid; 0 when nobody ever paid for it. The same app id in another
-// log is another app.
+// log is another app. It is asked as Owner is: at the same block, and all the
+// nodes to agree with must say the same (see Agree and Reading).
 func (c *Client) PaidUntil(ctx context.Context, rent, log chain.Address, app chain.AppID) (uint64, error) {
-	out, err := c.Call(ctx, rent, CallData("paidUntil(address,bytes32)", Word(log[:]), Bytes32(app)))
+	tag, _, err := c.askedAt(ctx, false)
 	if err != nil {
 		return 0, fmt.Errorf("reading the rent: %w", err)
+	}
+	var out Data
+	for i, n := range c.nodes() {
+		raw, err := c.callAt(ctx, n, rent, CallData("paidUntil(address,bytes32)", Word(log[:]), Bytes32(app)), tag)
+		if err != nil {
+			return 0, fmt.Errorf("reading the rent: %w", err)
+		}
+		if i > 0 && !bytes.Equal(raw, out) {
+			return 0, fmt.Errorf("reading the rent: %w: on up to when it is paid", ErrDisagree)
+		}
+		out = raw
 	}
 	n, err := out.Big(0)
 	if err != nil || len(out) != 32 || !n.IsUint64() {

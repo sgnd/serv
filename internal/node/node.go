@@ -48,6 +48,12 @@ type Node struct {
 	// built is not that of the log. It serves the app no more and writes
 	// nothing; started anew, it replays the log.
 	diverged atomic.Bool
+	// The rent was not paid for so long that the node has no copy of the app
+	// (see keep); and it is paid again, and the log not read to its end yet.
+	released, returning atomic.Bool
+	// How often the node let go of its copy. What was read for one copy says
+	// nothing of the next. It changes with applying and mu held.
+	copies atomic.Uint64
 	// The most entries the chain counted in one answer, and whether it said
 	// that it now counts fewer: see counting.
 	counted atomic.Uint64
@@ -61,15 +67,19 @@ type Node struct {
 	// takes to answer them, and never while the chain is asked.
 	applying sync.Mutex
 	machine  state.Machine
+	empty    *state.Machine // machine before the first entry; never changed
 
 	mu        sync.Mutex // held for moments only
 	check     Check      // nil: this node deploys no code
 	rent      Rent       // nil: this node asks no rent
 	paidUntil uint64     // what rent answered last
-	writers   map[*writer]bool
-	unsealed  unsealed
-	deploys   map[[32]byte]*deployRun // by the hash of the code; see deployAsked
-	unsure    [32]byte                // the code whose commit was sent last without a known outcome
+	// The stage of the rent that was said last, and up to when it was paid then: see sayRent.
+	rentSaid    RentStage
+	rentSaidFor uint64
+	writers     map[*writer]bool
+	unsealed    unsealed
+	deploys     map[[32]byte]*deployRun // by the hash of the code; see deployAsked
+	unsure      [32]byte                // the code whose commit was sent last without a known outcome
 
 	// See Ask: the questions in work, and whether one of them is the first.
 	slots, first chan struct{}
@@ -139,8 +149,8 @@ func (n *Node) SetCheck(check Check) {
 	n.check = check
 }
 
-// SetRent makes the node serve its app only while the rent is paid. It
-// reads the rent once; Sync reads it again.
+// SetRent makes the node serve its app only while the rent is paid, and for
+// the days of grace after that. It reads the rent once; Sync reads it again.
 func (n *Node) SetRent(ctx context.Context, rent Rent) error {
 	until, err := rent(ctx)
 	if err != nil {
@@ -152,15 +162,16 @@ func (n *Node) SetRent(ctx context.Context, rent Rent) error {
 	return nil
 }
 
-// Paid reports whether the node serves its app now, and the second up to
-// which the rent is paid (0 for a node that asks no rent).
+// Paid reports whether the rent of the app is paid now, and the second up to
+// which it is (0 for a node that asks no rent). For some days after that
+// second the app is still served: see RentGrace.
 func (n *Node) Paid() (until uint64, paid bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.rent == nil {
 		return 0, true
 	}
-	return n.paidUntil, n.paidUntil > max(uint64(time.Now().Unix()), n.now.Load().clock)
+	return n.paidUntil, n.paidUntil > n.Now()
 }
 
 // Now is the second by which this node reads what runs out: its own clock,
@@ -181,6 +192,7 @@ func New(c chain.Chain, app chain.AppID, sender chain.Address, runner state.Runn
 		slots:   make(chan struct{}, perApp),
 		first:   make(chan struct{}, 1),
 	}
+	n.empty = n.machine.Picture()
 	n.seals.Public()
 	n.now.Store(&moment{machine: n.machine.Picture(), cover: n.seals.Cover()})
 	return n
@@ -371,13 +383,21 @@ func (n *Node) Status() Status {
 	return Status{Applied: now.next, Head: now.head, Root: now.cover(now.machine.Root())}
 }
 
-// Sync applies every entry the chain holds that the node has not applied yet.
+// Sync applies every entry the chain holds that the node has not applied yet,
+// and reads the rent.
 func (n *Node) Sync(ctx context.Context) error {
+	noRent := n.readRent(ctx)
+	has := n.keep(noRent == nil)
+	n.sayRent() // also when the chain is out of reach: the rent ends by the clock
+	if !has {
+		return noRent
+	}
 	err := n.syncLog(ctx, nil)
 	if err == nil {
 		n.sayUnsealed(ctx)
+		n.returning.Store(false)
 	}
-	return errors.Join(err, n.readRent(ctx))
+	return errors.Join(err, noRent)
 }
 
 // syncLog applies the entries of the chain up to its end, or until enough:
@@ -390,11 +410,15 @@ func (n *Node) Sync(ctx context.Context) error {
 // also when more come than the head counts. A node that was never checked
 // (see Node.checked) goes on until it is, also while others write.
 func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
+	copied := n.copies.Load() // before released is read: it changes after that
 	defer func() {
-		if errors.Is(err, ErrDiverged) {
-			n.diverged.Store(true)
+		if errors.Is(err, ErrDiverged) && !n.found(copied, &n.diverged) {
+			err = errReleased
 		}
 	}()
+	if n.released.Load() {
+		return errReleased
+	}
 	moves := 0
 	for began, tries := time.Now(), 0; ; tries++ {
 		before := n.counted.Load() // of answers that came before this one was asked for
@@ -404,7 +428,7 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 		}
 		n.counting(before, count)
 		from := n.now.Load().next
-		err = n.readLog(ctx, enough, count)
+		err = n.readLog(ctx, copied, enough, count)
 		if errors.Is(err, chain.ErrMoved) && moves < maxMoves {
 			moves++
 			continue // to a head of the chain as it is now; what was applied and searched before stays
@@ -420,7 +444,9 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 			if head != now.head {
 				return ErrDiverged
 			}
-			n.checked.Store(true)
+			if !n.found(copied, &n.checked) {
+				return errReleased
+			}
 			if enough == nil || enough() {
 				return nil
 			}
@@ -445,6 +471,18 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 			}
 		}
 	}
+}
+
+// found sets what a read of the log found out about the copy it began with. It
+// does nothing, and reports false, when the node let go of that copy since.
+func (n *Node) found(copied uint64, what *atomic.Bool) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.copies.Load() != copied {
+		return false
+	}
+	what.Store(true)
+	return true
 }
 
 // counting keeps the most entries the chain has counted. When the chain
@@ -477,8 +515,8 @@ const maxMoves = 10
 var patience = 3 * time.Second
 
 // readLog applies what the chain gives before entry upto, until that is
-// nothing or enough.
-func (n *Node) readLog(ctx context.Context, enough func() bool, upto uint64) error {
+// nothing or enough. copied is the copy it reads for: see Node.copies.
+func (n *Node) readLog(ctx context.Context, copied uint64, enough func() bool, upto uint64) error {
 	for enough == nil || !enough() {
 		next := n.now.Load().next
 		if next >= upto {
@@ -492,12 +530,12 @@ func (n *Node) readLog(ctx context.Context, enough func() bool, upto uint64) err
 		if len(entries) == 0 {
 			return nil
 		}
-		err = n.apply(entries)
+		err = n.apply(copied, entries)
 		if errors.Is(err, seal.ErrNoKey) { // it may have been named as a reader later
-			if err := n.findKeys(ctx, upto); err != nil {
+			if err := n.findKeys(ctx, copied, upto); err != nil {
 				return err
 			}
-			err = n.apply(entries)
+			err = n.apply(copied, entries)
 		}
 		if err != nil {
 			return err
@@ -507,7 +545,7 @@ func (n *Node) readLog(ctx context.Context, enough func() bool, upto uint64) err
 }
 
 // findKeys reads on, up to entry upto, for what the log says about keys.
-func (n *Node) findKeys(ctx context.Context, upto uint64) error {
+func (n *Node) findKeys(ctx context.Context, copied, upto uint64) error {
 	for {
 		next := n.now.Load().next
 		from := n.seals.Seen(next)
@@ -522,7 +560,15 @@ func (n *Node) findKeys(ctx context.Context, upto uint64) error {
 		if len(entries) == 0 {
 			return nil
 		}
-		n.seals.Find(entries)
+		n.applying.Lock()
+		same := n.copies.Load() == copied
+		if same {
+			n.seals.Find(entries)
+		}
+		n.applying.Unlock()
+		if !same {
+			return errReleased
+		}
 		if n.seals.Seen(next) <= from {
 			return fmt.Errorf("%w: asked for entry %d, got others", ErrDiverged, from)
 		}
@@ -542,10 +588,13 @@ func before(entries []chain.Entry, upto uint64) []chain.Entry {
 }
 
 // apply applies entries that follow each other, without those another
-// caller applied in the meantime.
-func (n *Node) apply(entries []chain.Entry) error {
+// caller applied in the meantime. copied is the copy they were read for.
+func (n *Node) apply(copied uint64, entries []chain.Entry) error {
 	n.applying.Lock()
 	defer n.applying.Unlock()
+	if n.copies.Load() != copied {
+		return errReleased
+	}
 	for _, e := range entries {
 		was := n.now.Load()
 		if e.Seq < was.next {
@@ -825,5 +874,8 @@ func (n *Node) Ask(ctx context.Context, read func(m *state.Machine)) error {
 		}
 	}
 	n.View(read)
+	if n.released.Load() || n.returning.Load() {
+		return errReleased // the copy went while it waited: what it read may be of none
+	}
 	return nil
 }
