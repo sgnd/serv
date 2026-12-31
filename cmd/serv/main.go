@@ -116,7 +116,11 @@ Usage:
         app belongs to first, so that a wrong name is seen before the money
         moves. Anyone may pay, and what was paid is not paid back.
         Amounts are in the smallest unit of the token. A node started with
-        -rent serves an app only while its rent is paid.
+        -rent serves an app while its rent is paid and for 3 days of grace,
+        and warns in its log 7, 3 and 1 days before the end. Then the app is
+        stopped: its data can only be read, at the local addresses of the
+        node. 30 days later the node lets go of its copy; paying brings the
+        app back from the chain.
 
   serv key
         Print the public reading key of this computer, and make the key when
@@ -697,9 +701,9 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return errors.Join(errs...)
 }
 
-// nodeFor returns a node for the app: on the client's chain, and while its
-// rent is paid when rent names the contract for that; without a client on a
-// chain in memory. It writes into an app of another account only when owner
+// nodeFor returns a node for the app: on the client's chain, where it goes by
+// the rent when rent names the contract for that; without a client on a chain
+// in memory. It writes into an app of another account only when owner
 // names that account.
 func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state.Runner, want privacy, owner chain.Address, stdout io.Writer) (*node.Node, string, error) {
 	if client == nil {

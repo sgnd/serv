@@ -357,6 +357,31 @@ func TestACompileThatPanicsLeavesNoOneWaiting(t *testing.T) {
 	}
 }
 
+// The code of an app that a node lets go of is forgotten, but not while a call
+// runs it; a later call compiles it again.
+func TestCodeIsDropped(t *testing.T) {
+	r := newTestRuntime(t)
+	app := note("dropped")
+	hash := sha256.Sum256(app)
+	r.Drop(hash) // it is not there: nothing happens
+	m, err := r.compile(hash, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Drop(hash)
+	if r.compiled[hash] != m {
+		t.Error("the code that runs is gone")
+	}
+	r.leave(m)
+	r.Drop(hash)
+	if len(r.compiled) != 0 || r.bytes != 0 {
+		t.Errorf("%d apps and %d bytes are kept", len(r.compiled), r.bytes)
+	}
+	if err := run(r, app); err != nil {
+		t.Errorf("a call after that: %v", err)
+	}
+}
+
 // The code of apps that ran once is not kept for ever, and what runs is.
 func TestOldCodeIsForgotten(t *testing.T) {
 	t.Run("by count", func(t *testing.T) {
