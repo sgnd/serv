@@ -70,7 +70,7 @@ volumes: {pg: {}, media: {}}
 		}
 		fmt.Fprintf(&got, "%s %d %q %q %q %q %q %v %v %v %v\n", s.Name, s.Kind, s.Image, b, s.Entrypoint, s.Command, s.Env, s.Ports, s.Mounts, s.After, s.Ready)
 	}
-	want := `myshop [admin: left out, it is only for a profile worker: "mem_limit" does nothing here web: "restart" does nothing here, a program that ends stays ended web: it starts when db listens; the health check is not run db: clients of Postgres reach it at 127.0.0.1:5432; each message of theirs is an entry of the log]
+	want := `myshop [admin: left out, it is only for a profile worker: "mem_limit" does nothing here web: "restart" does nothing here, a program that ends stays ended web: it starts when db listens; the health check is not run db: clients of Postgres reach it at 127.0.0.1:5432 without a password, also when the file sets one; each message of theirs is an entry of the log and is paid for, also one that only reads]
 web 0 "" {"." "" "" []} [] ["gunicorn" "my app" "-b" "0.0.0.0:8000"] ["DATABASE_URL=postgres://u:p@db/shop" "DEBUG=false" "PORT=8000" "MODE=prod" "QUOTED=a b" "BARE=1"] [{80 8000}] [{media  srv/media false} { conf/app.ini etc/app.ini false} {  srv/node_modules false}] [migrate] [db]
 cache 2 "redis:7" {"" "" "" []} [] [] [] [] [] [] []
 db 1 "postgres:16-alpine" {"" "" "" []} [] [] [] [{5432 5432}] [{pg  var/lib/postgresql/data false}] [] []

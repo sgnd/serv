@@ -276,7 +276,7 @@ func (p *Project) check() error {
 		case i == at || s.Kind == Redis || len(s.Ports) == 0:
 		case s.database() != 0:
 			p.Databases = append(p.Databases, Database{s.Name, s.database()})
-			p.Notes = append(p.Notes, fmt.Sprintf("%s: clients of Postgres reach it at 127.0.0.1:%d; each message of theirs is an entry of the log", s.Name, s.database()))
+			p.Notes = append(p.Notes, fmt.Sprintf("%s: clients of Postgres reach it at 127.0.0.1:%d without a password, also when the file sets one; each message of theirs is an entry of the log and is paid for, also one that only reads", s.Name, s.database()))
 		default:
 			p.Notes = append(p.Notes, s.Name+": its ports are for the other services only")
 		}
