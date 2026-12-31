@@ -2,9 +2,12 @@ package node
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -14,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/state"
 )
 
@@ -137,7 +141,9 @@ func (n *Node) Services() http.Handler {
 			http.Error(w, "app code is larger than "+strconv.Itoa(state.MaxApp)+" bytes", http.StatusRequestEntityTooLarge)
 			return
 		}
-		sum, err := n.Deploy(r.Context(), code)
+		answer := unhurried(w)
+		sum, err := n.deployAsked(r.Context(), code)
+		answer()
 		if refused := (codeRefused{}); errors.As(err, &refused) {
 			http.Error(w, refused.Error(), http.StatusUnprocessableEntity)
 			return
@@ -147,8 +153,7 @@ func (n *Node) Services() http.Handler {
 			return
 		}
 		if err != nil {
-			slog.Error("deploy failed", "err", err)
-			http.Error(w, "deploy failed; the node's log has the reason", http.StatusBadGateway) // the error may hold the RPC address
+			http.Error(w, "the deploy stopped; the node's log has the reason. Give the same code again: it goes on from there", http.StatusBadGateway) // the error may hold the RPC address
 			return
 		}
 		_, _ = io.WriteString(w, hex.EncodeToString(sum[:]))
@@ -164,6 +169,82 @@ func (n *Node) Services() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		inner.ServeHTTP(w, r)
 	}))
+}
+
+// answerTime is how long a client may take to read the answer to a write.
+const answerTime = 2 * time.Minute
+
+// unhurried takes the time limit of the server off an answer until the
+// function it gives is called. The limit counts from the request on, and a
+// write takes as long as the chain does: with many confirmations longer than
+// any fixed limit. The write ends by itself when the chain stands still.
+func unhurried(w http.ResponseWriter) (answer func()) {
+	c := http.NewResponseController(w)
+	_ = c.SetWriteDeadline(time.Time{}) // an answer that knows no limits has none to take off
+	return func() { _ = c.SetWriteDeadline(time.Now().Add(answerTime)) }
+}
+
+// writeAsked is Write for a request over HTTP.
+func (n *Node) writeAsked(w http.ResponseWriter, r *http.Request, entry []byte) (state.Result, error) {
+	defer unhurried(w)()
+	return n.Write(r.Context(), entry)
+}
+
+// deployRun is a deploy that was asked for over HTTP.
+type deployRun struct {
+	done chan struct{} // closed when it ended
+	sum  [32]byte
+	err  error
+}
+
+// deployAsked is Deploy for a request over HTTP. The deploy goes on when who
+// asked for it goes away: a part of it is of no use, and is paid for. Who asks
+// for the same code again gets the outcome of that deploy, also after it
+// ended, unless somebody was told before or the app is other code by now.
+func (n *Node) deployAsked(ctx context.Context, code []byte) ([32]byte, error) {
+	key := sha256.Sum256(code)
+	n.mu.Lock()
+	current, _ := n.AppHash()
+	for k, r := range n.deploys {
+		select {
+		case <-r.done:
+			if r.err != nil || k != current { // it says nothing of the app as it is
+				delete(n.deploys, k)
+			}
+		default:
+		}
+	}
+	run := n.deploys[key]
+	if run == nil {
+		run = &deployRun{done: make(chan struct{})}
+		if n.deploys == nil {
+			n.deploys = map[[32]byte]*deployRun{}
+		}
+		n.deploys[key] = run
+		// It ends when the chain has answered, or with the process.
+		go func() {
+			defer close(run.done)
+			if run.sum, run.err = n.Deploy(context.WithoutCancel(ctx), code); run.err != nil {
+				slog.Error("a deploy stopped", "err", run.err)
+				return
+			}
+			slog.Info("code deployed", "hash", hex.EncodeToString(run.sum[:]))
+		}()
+	}
+	n.mu.Unlock()
+	select {
+	case <-run.done:
+	case <-ctx.Done():
+	}
+	if err := ctx.Err(); err != nil {
+		return [32]byte{}, fmt.Errorf("nobody waits for the deploy any more; it goes on: %w", err)
+	}
+	n.mu.Lock()
+	if n.deploys[key] == run {
+		delete(n.deploys, key)
+	}
+	n.mu.Unlock()
+	return run.sum, run.err
 }
 
 // status tells where the node stands: nothing about what the app holds.
@@ -426,6 +507,10 @@ func appAnswer(w http.ResponseWriter, out []byte) {
 	_, _ = w.Write(out)
 }
 
+// unknownOutcome is what a client is told of a write whose outcome is not known. The
+// error itself may hold the address of the chain's node: it goes to the log.
+const unknownOutcome = "the write was sent to the chain and may still count: look for what it does before you send it again"
+
 func plain(w http.ResponseWriter, v []byte) { _, _ = w.Write(v) }
 
 func appError(w http.ResponseWriter, err error) {
@@ -467,10 +552,13 @@ func (n *Node) write(w http.ResponseWriter, r *http.Request, encode func(body []
 
 // commit writes one entry to the log and answers with what it gave back.
 func (n *Node) commit(w http.ResponseWriter, r *http.Request, entry []byte, answer func(http.ResponseWriter, []byte)) {
-	res, err := n.Write(r.Context(), entry)
+	res, err := n.writeAsked(w, r, entry)
 	switch {
 	case errors.Is(err, state.ErrBadEntry), errors.Is(err, state.ErrNoApp), errors.Is(err, state.ErrAppFailed), errors.Is(err, state.ErrSQL):
 		appError(w, err)
+	case errors.Is(err, chain.ErrSent):
+		slog.Error("the outcome of a write is not known", "err", err)
+		http.Error(w, unknownOutcome, http.StatusGatewayTimeout)
 	case err != nil:
 		slog.Error("write failed", "err", err)
 		http.Error(w, "write failed", http.StatusBadGateway)

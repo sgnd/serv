@@ -113,7 +113,8 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	var client *evm.Client
 	rent, follow := "", time.Duration(0)
 	if onChain {
-		if client, err = dialEVM(ctx, p.Chain.RPC, p.Chain.Contract, stdout); err != nil {
+		reading := evm.Reading{Confirmations: p.Chain.Confirmations, FromBlock: p.Chain.FromBlock}
+		if client, err = dialEVM(ctx, p.Chain.RPC, p.Chain.Contract, reading, stdout); err != nil {
 			return err
 		}
 		rent, follow = p.Chain.Rent, 2*time.Second

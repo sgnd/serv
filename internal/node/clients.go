@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/state"
 	"github.com/sgnd/serv/internal/wire"
 )
@@ -18,18 +19,38 @@ import (
 // a local address only.
 
 const (
-	redisConns   = 256             // at one time
-	redisIdle    = 5 * time.Minute // a connection without a command
-	redisTimeout = 2 * time.Minute // one command, with its writes to the chain
-	pgConns      = 64
-	pgIdle       = 5 * time.Minute
-	pgTimeout    = 2 * time.Minute
+	redisConns = 256             // at one time
+	redisIdle  = 5 * time.Minute // a connection without a command
+	pgConns    = 64
+	pgIdle     = 5 * time.Minute
 )
+
+// messageTime is how long the questions of one message may wait for their
+// turn, and how long a client may take to read a part of the answer. A write
+// has no limit of its own: it takes as long as the chain does, with many
+// confirmations longer than any fixed limit, and one that is given up counts
+// all the same. It ends by itself when the chain stands still.
+var messageTime = 2 * time.Minute
 
 // served is a node as a client works on it, for one message.
 type served struct {
 	*Node
-	ctx context.Context // of the message
+	ctx  context.Context // of the message
+	conn context.Context // of the connection: that of its writes
+}
+
+// Write implements wire.Store.
+func (n served) Write(_ context.Context, entry []byte) (state.Result, error) {
+	return n.Node.Write(n.conn, entry)
+}
+
+// paced is a connection whose other side has messageTime to take each part
+// of an answer, from when that part is there.
+type paced struct{ net.Conn }
+
+func (p paced) Write(b []byte) (int, error) {
+	_ = p.SetWriteDeadline(time.Now().Add(messageTime))
+	return p.Conn.Write(b)
 }
 
 // Unpaid says why the app is not served now (see refused), or nothing.
@@ -49,6 +70,9 @@ func (n served) Redis(ctx context.Context, commands [][][]byte) (reply []byte, _
 		return reply, 0, err
 	}
 	res, err := n.Write(ctx, state.EncodeRedis(commands))
+	if errors.Is(err, chain.ErrSent) {
+		return nil, 0, fmt.Errorf("the outcome of the write is not known: %w", err)
+	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("the write failed: %w", err)
 	}
@@ -143,7 +167,7 @@ func serveConns(ctx context.Context, ln net.Listener, name string, limit int, ha
 
 // redis answers the commands of one connection.
 func (n *Node) redis(ctx context.Context, c net.Conn) {
-	in, out := bufio.NewReaderSize(c, 4096), bufio.NewWriter(c)
+	in, out := bufio.NewReaderSize(c, 4096), bufio.NewWriter(paced{c})
 	var talk wire.Redis
 	for {
 		_ = c.SetReadDeadline(time.Now().Add(redisIdle))
@@ -155,10 +179,8 @@ func (n *Node) redis(ctx context.Context, c net.Conn) {
 			}
 			return
 		}
-		// Set for every command: an answer larger than the buffer is sent while it is written.
-		_ = c.SetWriteDeadline(time.Now().Add(2 * redisTimeout))
-		cmdCtx, cancel := context.WithTimeout(ctx, redisTimeout)
-		quit := talk.Answer(cmdCtx, served{n, cmdCtx}, out, args)
+		cmdCtx, cancel := context.WithTimeout(ctx, messageTime)
+		quit := talk.Answer(cmdCtx, served{n, cmdCtx, ctx}, out, args)
 		cancel()
 		if in.Buffered() == 0 || quit { // answers of commands sent together go out together
 			if out.Flush() != nil || quit {
@@ -170,15 +192,14 @@ func (n *Node) redis(ctx context.Context, c net.Conn) {
 
 // postgres answers the messages of one connection.
 func (n *Node) postgres(ctx context.Context, c net.Conn) {
-	p, out := wire.NewPostgres(), bufio.NewWriter(c)
+	p, out := wire.NewPostgres(), bufio.NewWriter(paced{c})
 	var sent []byte
 	part := make([]byte, 16<<10)
 	until := time.Now().Add(30 * time.Second) // for saying what it is, all of it
 	for {
 		for {
-			_ = c.SetWriteDeadline(time.Now().Add(2 * pgTimeout))
-			msgCtx, cancel := context.WithTimeout(ctx, pgTimeout)
-			used, _, last := p.Answer(msgCtx, served{n, msgCtx}, out, sent) // an error of out shows at the flush
+			msgCtx, cancel := context.WithTimeout(ctx, messageTime)
+			used, _, last := p.Answer(msgCtx, served{n, msgCtx, ctx}, out, sent) // an error of out shows at the flush
 			cancel()
 			if last {
 				_ = out.Flush()

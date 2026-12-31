@@ -90,7 +90,7 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	// The first two accounts of every anvil chain, published by it.
 	t.Setenv("SERV_KEY", "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
 	var out bytes.Buffer
-	mine, err := dialEVM(ctx, url, "", &out)
+	mine, err := dialEVM(ctx, url, "", evm.Reading{}, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	}
 
 	t.Setenv("SERV_KEY", "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
-	theirs, err := dialEVM(ctx, url, mine.Contract().String(), &out)
+	theirs, err := dialEVM(ctx, url, mine.Contract().String(), evm.Reading{}, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,13 +265,13 @@ func TestANodeNamesTheOwner(t *testing.T) {
 	// The first two accounts of every anvil chain, published by it.
 	const myKey, theirKey = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80", "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
 	t.Setenv("SERV_KEY", theirKey)
-	theirs, err := dialEVM(ctx, url, "", &out)
+	theirs, err := dialEVM(ctx, url, "", evm.Reading{}, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
 	contract := theirs.Contract().String()
 	t.Setenv("SERV_KEY", myKey)
-	mine, err := dialEVM(ctx, url, contract, &out)
+	mine, err := dialEVM(ctx, url, contract, evm.Reading{}, &out)
 	if err != nil {
 		t.Fatal(err)
 	}

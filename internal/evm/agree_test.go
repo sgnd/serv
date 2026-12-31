@@ -141,3 +141,32 @@ func TestNodesOfTheChainAgree(t *testing.T) {
 		}
 	})
 }
+
+// Who may write is asked of every node of the chain, at the block they agree
+// on: an account may not when all of them say so.
+func TestAllNodesAreAskedWhoMayWrite(t *testing.T) {
+	ctx := t.Context()
+	hash := "0x" + strings.Repeat("11", 32)
+	for _, tc := range []struct {
+		first, second string
+		may           bool
+	}{{"0", "0", false}, {"0", "1", true}, {"1", "0", true}, {"1", "1", true}} {
+		a := &chainNode{number: "0x10", hash: hash, apps: "0x" + hexWord(tc.first)}
+		b := &chainNode{number: "0xf", hash: hash, apps: "0x" + hexWord(tc.second)}
+		c, err := Dial(ctx, a.url(t), "", chain.Address{0xc0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Agree(ctx, b.url(t)); err != nil {
+			t.Fatal(err)
+		}
+		if may, err := c.MayWrite(ctx, chain.AppID{7}, chain.Address{1}); err != nil || may != tc.may {
+			t.Errorf("the nodes say %s and %s: %v, %v; want %v", tc.first, tc.second, may, err, tc.may)
+		}
+		a.mu.Lock()
+		if want := `{"blockHash":"` + hash + `"}`; len(a.appsAts) != 1 || a.appsAts[0] != want {
+			t.Errorf("asked at %q, want %s", a.appsAts, want)
+		}
+		a.mu.Unlock()
+	}
+}

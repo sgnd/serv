@@ -337,6 +337,31 @@ func TestOnAChain(t *testing.T) {
 		}
 	})
 
+	// With two confirmations the last two entries, each in a block of its
+	// own, do not count yet. Read in parts of three blocks it is the same log.
+	early, err := Dial(ctx, url, "", contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	early.SetReading(Reading{Confirmations: 2, FromBlock: writer.FromBlock()})
+	early.part = 3
+	if early.FromBlock() == 0 {
+		t.Error("the block of the new contract is not known")
+	}
+	c := node.New(early, app, reader.Address(), nil)
+	if err := c.Sync(ctx); err != nil {
+		t.Fatalf("a node that waits for confirmations: %v", err)
+	}
+	if got := c.Status().Applied; got != 5 {
+		t.Errorf("with two confirmations %d entries are applied, want 5", got)
+	}
+
+	for account, want := range map[chain.Address]bool{writer.Address(): true, reader.Address(): false} {
+		if may, err := reader.MayWrite(ctx, app, account); err != nil || may != want {
+			t.Errorf("may %s write: %v, %v; want %v", account, may, err, want)
+		}
+	}
+
 	// The reader is not a writer of the app: the chain must refuse it.
 	if _, err := b.Write(ctx, state.EncodeKVSet("name", []byte("intruder"))); err == nil {
 		t.Fatal("an account that is not a writer appended to the log")
@@ -345,7 +370,7 @@ func TestOnAChain(t *testing.T) {
 
 // Two reads of one app at the same time: the one that ends last was behind.
 func TestTheReadCursorOnlyGoesForward(t *testing.T) {
-	c := &Client{contract: chain.Address{1}, cursors: map[chain.AppID]cursor{}}
+	c := &Client{contract: chain.Address{1}, cursors: map[chain.AppID][]cursor{}}
 	app := chain.AppID{1}
 	var from []string
 	entries := func(seqs ...uint64) (logs []rpcLog) {

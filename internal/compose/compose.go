@@ -33,14 +33,17 @@ type Project struct {
 
 // Chain is the part "x-serv" of the file.
 type Chain struct {
-	RPC      string         `yaml:"rpc"`
-	Contract string         `yaml:"contract"`
-	Rent     string         `yaml:"rent"`
-	Front    string         `yaml:"front"`   // the service requests from outside go to
-	Public   bool           `yaml:"public"`  // everybody can read it on the chain
-	Readers  []string       `yaml:"readers"` // who else can read a private one: public reading keys, or files with one
-	Owner    string         `yaml:"owner"`   // the account the app belongs to, when it is not the one serv up writes with
-	Rest     map[string]any `yaml:",inline"`
+	RPC      string   `yaml:"rpc"`
+	Contract string   `yaml:"contract"`
+	Rent     string   `yaml:"rent"`
+	Front    string   `yaml:"front"`   // the service requests from outside go to
+	Public   bool     `yaml:"public"`  // everybody can read it on the chain
+	Readers  []string `yaml:"readers"` // who else can read a private one: public reading keys, or files with one
+	Owner    string   `yaml:"owner"`   // the account the app belongs to, when it is not the one serv up writes with
+	// How the chain is read: see evm.Reading.
+	Confirmations uint64         `yaml:"confirmations"`
+	FromBlock     uint64         `yaml:"from_block"`
+	Rest          map[string]any `yaml:",inline"`
 }
 
 // Service is one service of the file.

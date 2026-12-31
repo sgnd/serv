@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/state"
 )
 
@@ -50,6 +51,16 @@ type s3Error struct {
 
 func s3Fail(w http.ResponseWriter, status int, code, message string) {
 	s3XML(w, status, s3Error{Code: code, Message: message})
+}
+
+// s3NotWritten answers for a write that gave err: with what is said of a
+// failure, or that its outcome is not known.
+func s3NotWritten(w http.ResponseWriter, err error, failed string) {
+	if errors.Is(err, chain.ErrSent) {
+		s3Fail(w, http.StatusGatewayTimeout, "InternalError", unknownOutcome)
+		return
+	}
+	s3Fail(w, http.StatusBadGateway, "InternalError", failed)
 }
 
 func s3XML(w http.ResponseWriter, status int, v any) {
@@ -257,8 +268,8 @@ func (n *Node) putObject(w http.ResponseWriter, r *http.Request, path string) {
 		if have {
 			continue
 		}
-		if _, err := n.Write(r.Context(), state.EncodeBlobPut(chunk)); err != nil {
-			s3Fail(w, http.StatusBadGateway, "InternalError", "the object could not be written to the log")
+		if _, err := n.writeAsked(w, r, state.EncodeBlobPut(chunk)); err != nil {
+			s3NotWritten(w, err, "the object could not be written to the log")
 			return
 		}
 	}
@@ -270,12 +281,12 @@ func (n *Node) putObject(w http.ResponseWriter, r *http.Request, path string) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if _, err := n.Write(r.Context(), state.EncodeSitePut(path, ctype, parts)); err != nil {
+	if _, err := n.writeAsked(w, r, state.EncodeSitePut(path, ctype, parts)); err != nil {
 		if errors.Is(err, state.ErrBadEntry) {
 			s3Fail(w, http.StatusBadRequest, "InvalidArgument", err.Error())
 			return
 		}
-		s3Fail(w, http.StatusBadGateway, "InternalError", "the object could not be written to the log")
+		s3NotWritten(w, err, "the object could not be written to the log")
 		return
 	}
 	w.Header().Set("ETag", etag(parts))
@@ -286,8 +297,8 @@ func (n *Node) deleteObject(w http.ResponseWriter, r *http.Request, path string)
 	var ok bool
 	n.View(func(m *state.Machine) { _, ok = m.Site(path) })
 	if ok {
-		if _, err := n.Write(r.Context(), state.EncodeSiteDel(path)); err != nil {
-			s3Fail(w, http.StatusBadGateway, "InternalError", "the object could not be removed")
+		if _, err := n.writeAsked(w, r, state.EncodeSiteDel(path)); err != nil {
+			s3NotWritten(w, err, "the object could not be removed")
 			return
 		}
 	}

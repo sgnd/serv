@@ -145,13 +145,13 @@ func TestAHostNamesTheOwner(t *testing.T) {
 	// The first two accounts of every anvil chain, published by it.
 	const myKey, theirKey = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80", "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
 	t.Setenv("SERV_KEY", theirKey)
-	theirs, err := dialEVM(ctx, url, "", &out)
+	theirs, err := dialEVM(ctx, url, "", evm.Reading{}, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
 	contract := theirs.Contract().String()
 	t.Setenv("SERV_KEY", myKey)
-	mine, err := dialEVM(ctx, url, contract, &out)
+	mine, err := dialEVM(ctx, url, contract, evm.Reading{}, &out)
 	if err != nil {
 		t.Fatal(err)
 	}

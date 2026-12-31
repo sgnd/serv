@@ -54,7 +54,7 @@ Usage:
 
   serv node   -rpc url [-contract 0x...] [-rent 0x...] [-app name] [-addr host:port]
               [-services host:port] [-redis host:port] [-postgres host:port] [-public]
-              [-owner 0x...]
+              [-owner 0x...] [-confirmations n] [-from-block n]
         Run one node on an EVM chain. The account's private key is read from
         the environment variable SERV_KEY. Without -contract a new log
         contract is put on the chain and its address is printed. An app that
@@ -64,14 +64,20 @@ Usage:
         account. -rpc may name several nodes of the chain, separated by
         commas: the first is read from and written to, and all must give
         the same owner and head of the app's log, else the node waits.
+        A write counts when its block has -confirmations blocks on top
+        (0, the default: at once), for a chain that may take back its
+        newest blocks; each write waits for them. -from-block is the block
+        of the log contract: older ones are not searched.
 
   serv host   -rpc url -contract 0x... -apps file [-rent 0x...] [-addr host:port]
+              [-confirmations n] [-from-block n]
         Run one node for many apps that are on the chain already: one app on
         a line of the file, its name, and after it the account it belongs to
         when that is not this one ("shop 0x..."). An app of another account
         than the line says is not served; the others are. App shop is served
         at shop.localhost and the port. Change the file, and apps start and
-        stop; the others go on. -rpc may name several nodes, as for node.
+        stop; the others go on. -rpc may name several nodes, and
+        -confirmations and -from-block do the same, as for node.
 
   serv up     [-f serv.yaml | docker-compose.yml]
         Bring up everything one file describes: for each app, build it, start
@@ -79,8 +85,8 @@ Usage:
         The services of a compose file become one app; docker builds them.
         The code of every app is checked first, as every node checks it
         before the first call: what fails is refused with the reason, and
-        nothing is written. Run it again after a change: only
-        what changed is written. An app of another account is written into only when the
+        nothing is written. Run it again after a change: only what changed
+        is written. An app of another account is written into only when the
         file names it under "owner".
 
   serv run [-input file] [-limit steps] program [arguments]
@@ -210,6 +216,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	rent := fs.String("rent", "", "address of the rent contract; empty: the node asks no rent")
 	public := fs.Bool("public", false, "everybody can read the app on the chain; else a new app is private")
 	ownerHex := fs.String("owner", "", "the account the app belongs to, when it is not this one; empty: this one")
+	reading := readingFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -225,7 +232,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
-	client, err := dialEVM(ctx, *rpc, *contractHex, stdout)
+	client, err := dialEVM(ctx, *rpc, *contractHex, *reading, stdout)
 	if err != nil {
 		return err
 	}
@@ -246,6 +253,7 @@ func host(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	list := fs.String("apps", "", "file with one app on a line: its name, and the account it belongs to when that is not this one; it is read again when it changes")
 	addr := fs.String("addr", "127.0.0.1:7378", "address to listen on; app shop is at shop.localhost and that port")
 	rent := fs.String("rent", "", "address of the rent contract; empty: the node asks no rent")
+	reading := readingFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -256,7 +264,7 @@ func host(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	client, err := dialEVM(ctx, *rpc, *contractHex, stdout)
+	client, err := dialEVM(ctx, *rpc, *contractHex, *reading, stdout)
 	if err != nil {
 		return err
 	}
@@ -412,12 +420,21 @@ func openHosted(ctx context.Context, client *evm.Client, app node.App, rent stri
 // rpcHelp is the help of the flag -rpc of the commands that run a node.
 const rpcHelp = "JSON-RPC address of an EVM node; several, separated by commas, must agree on who owns an app and on its log"
 
+// readingFlags are the flags of the commands that run a node for how it reads
+// the chain.
+func readingFlags(fs *flag.FlagSet) *evm.Reading {
+	r := &evm.Reading{}
+	fs.Uint64Var(&r.Confirmations, "confirmations", 0, "blocks on top of a block before what is in it counts; each write waits for them")
+	fs.Uint64Var(&r.FromBlock, "from-block", 0, "block the log contract was put in: older ones are not searched")
+	return r
+}
+
 // dialEVM connects to the EVM chain at rpc with the account of SERV_KEY.
 // An empty contractHex puts a new log contract on the chain. rpc may name
 // several nodes of the chain, separated by commas: the first is read from
 // and written to, and all must agree on who owns an app and on its log
-// (see evm.Client.Agree).
-func dialEVM(ctx context.Context, rpc, contractHex string, stdout io.Writer) (*evm.Client, error) {
+// (see evm.Client.Agree). reading says how it reads the chain.
+func dialEVM(ctx context.Context, rpc, contractHex string, reading evm.Reading, stdout io.Writer) (*evm.Client, error) {
 	key := os.Getenv("SERV_KEY")
 	if key == "" {
 		return nil, errors.New("set SERV_KEY to the private key of the account that pays for writes")
@@ -439,11 +456,14 @@ func dialEVM(ctx context.Context, rpc, contractHex string, stdout io.Writer) (*e
 	if err != nil {
 		return nil, err
 	}
+	client.SetReading(reading)
 	if contractHex == "" {
 		if contract, err = client.Deploy(ctx); err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(stdout, "serv: new log contract at %s; use this address from now on\n", contract)
+		fmt.Fprintf(stdout, "serv: new log contract at %s, in block %d; use this address from now on\n", contract, client.FromBlock())
+	} else if err := client.CheckFromBlock(ctx); err != nil {
+		return nil, err
 	}
 	if err := client.Agree(ctx, urls[1:]...); err != nil {
 		return nil, err
@@ -487,6 +507,9 @@ func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runne
 		if errors.Is(err, seal.ErrNoKey) {
 			err = fmt.Errorf("%w; its owner %s can name you: give them what serv key prints", err, owner)
 		}
+		if from := client.FromBlock(); errors.Is(err, node.ErrBehind) && from > 0 && n.Status().Applied == 0 {
+			err = fmt.Errorf("%w; from_block (-from-block) is %d, and the first entry may be in an older block: give the block the log contract was put in, or leave it out", err, from)
+		}
 		return nil, "", fmt.Errorf("replaying the log of %q: %w", app, err)
 	}
 	if want != nil {
@@ -504,6 +527,9 @@ type config struct {
 		RPC      string `yaml:"rpc"`
 		Contract string `yaml:"contract"`
 		Rent     string `yaml:"rent"` // address of the rent contract; absent: the nodes ask no rent
+		// How the chain is read: see evm.Reading.
+		Confirmations uint64 `yaml:"confirmations"`
+		FromBlock     uint64 `yaml:"from_block"`
 	} `yaml:"chain"` // absent: a chain held in memory
 	Apps map[string]appConfig `yaml:"apps"`
 }
@@ -614,7 +640,8 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	rent, follow := "", time.Duration(0)
 	if cfg.Chain != nil {
 		rent = cfg.Chain.Rent
-		if client, err = dialEVM(ctx, cfg.Chain.RPC, cfg.Chain.Contract, stdout); err != nil {
+		reading := evm.Reading{Confirmations: cfg.Chain.Confirmations, FromBlock: cfg.Chain.FromBlock}
+		if client, err = dialEVM(ctx, cfg.Chain.RPC, cfg.Chain.Contract, reading, stdout); err != nil {
 			return err
 		}
 		follow = followEvery
@@ -903,7 +930,7 @@ func webServer(h http.Handler) *http.Server {
 		Handler:           h,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       2 * time.Minute,
-		WriteTimeout:      10 * time.Minute, // a deploy is many transactions
+		WriteTimeout:      10 * time.Minute, // a node takes it off a write while the chain works on that
 		IdleTimeout:       2 * time.Minute,
 	}
 }
@@ -934,7 +961,10 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	if err != nil {
 		return err
 	}
-	resp, err := (&http.Client{Timeout: 15 * time.Minute}).Do(req)
+	// No time limit: a deploy is many transactions, one after the other, and
+	// takes as long as the chain does. The node ends it when the chain stands
+	// still.
+	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
 		return fmt.Errorf("reaching the node: %w", err)
 	}

@@ -2,6 +2,7 @@ package evm
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,7 +11,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sgnd/serv/internal/chain"
 )
@@ -27,7 +30,8 @@ var keyOf46 = strings.Repeat("46", 32)
 const addressOf46 = "9d8a62f656a8d1615c1294fd71e9cfb3e4855a4f"
 
 // fakeNode is a node of a chain that answers each call with what answer
-// gives for its method and parameters; nil answers with an error.
+// gives for its method and parameters; nil answers with an error, and a
+// refusal with that one.
 func fakeNode(t *testing.T, answer func(method string, params []json.RawMessage) any) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +44,10 @@ func fakeNode(t *testing.T, answer func(method string, params []json.RawMessage)
 			return
 		}
 		reply := map[string]any{"jsonrpc": "2.0", "id": 1}
-		if result := answer(call.Method, call.Params); result != nil {
+		result := answer(call.Method, call.Params)
+		if r, ok := result.(refusal); ok {
+			reply["error"] = map[string]any{"code": r.code, "message": r.message}
+		} else if result != nil {
 			reply["result"] = result
 		} else {
 			reply["error"] = map[string]any{"code": -32601, "message": "not answered by this test"}
@@ -59,6 +66,10 @@ func hexWord(tail string) string { return strings.Repeat("0", 64-len(tail)) + ta
 type sent struct {
 	mu        sync.Mutex
 	raw, data string
+	receipt   func() any // the receipt it answers with instead; nil: one in a block at once
+	newest    func() any // the number of its newest block; nil: it does not tell
+	call      any        // what it answers every call of a contract with; nil: an error
+	silent    bool       // it ends the connection when it is sent a transaction
 }
 
 // node is a node of chain 1 that takes a transaction at nonce and answers
@@ -89,12 +100,24 @@ func (s *sent) node(t *testing.T, nonce, base string, logs []any) string {
 			return "0x4a817c800" // 20 gwei
 		case "eth_maxPriorityFeePerGas":
 			return "0x1"
+		case "eth_call":
+			return s.call
 		case "eth_sendRawTransaction":
+			if s.silent {
+				panic(http.ErrAbortHandler)
+			}
 			if err := json.Unmarshal(params[0], &s.raw); err != nil {
 				return nil
 			}
 			return "0x" + strings.Repeat("ab", 32)
+		case "eth_blockNumber":
+			if s.newest != nil {
+				return s.newest()
+			}
 		case "eth_getTransactionReceipt":
+			if s.receipt != nil {
+				return s.receipt()
+			}
 			return map[string]any{"status": "0x1", "logs": logs}
 		}
 		return nil
@@ -145,6 +168,121 @@ func TestSigningAnEIP1559Transaction(t *testing.T) {
 	}
 	if raw, _ := s.got(); raw != want {
 		t.Errorf("signed\n got %s\nwant %s", raw, want)
+	}
+}
+
+// A transaction that no block takes ends in an error that says so, and does
+// not hold up the one after it.
+func TestTheWaitForAReceiptEnds(t *testing.T) {
+	defer func(was time.Duration) { receiptWait = was }(receiptWait)
+	receiptWait = 50 * time.Millisecond
+	var taken atomic.Bool
+	s := sent{receipt: func() any {
+		if taken.Load() {
+			return map[string]any{"status": "0x1"}
+		}
+		return json.RawMessage("null") // as a node of a chain answers while no block has it
+	}}
+	c, err := Dial(t.Context(), s.node(t, "0x0", "0x1", nil), keyOf46, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	err = c.Send(ctx, to35, nil)
+	if !errors.Is(err, ErrNoReceipt) || !errors.Is(err, chain.ErrSent) || !strings.Contains(err.Error(), "0x"+strings.Repeat("ab", 32)) {
+		t.Errorf("no block takes the transaction: %v; want ErrNoReceipt and the hash of the transaction", err)
+	}
+	receiptWait = time.Minute
+	taken.Store(true)
+	if err := c.Send(ctx, to35, nil); err != nil {
+		t.Errorf("the transaction after it: %v", err)
+	}
+
+	// Who asked went away: that is another error.
+	taken.Store(false)
+	gone, leave := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer leave()
+	if err := c.Send(gone, to35, nil); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNoReceipt) {
+		t.Errorf("who asked went away: %v, want its own deadline", err)
+	}
+}
+
+// While no block comes, the writes that wait for their turn end with the one
+// before them: each would wait as long again, and hold its client.
+func TestWritesInLineEndTogether(t *testing.T) {
+	defer func(was time.Duration) { receiptWait = was }(receiptWait)
+	receiptWait = 2 * time.Second
+	first := make(chan struct{})
+	var once sync.Once
+	s := sent{receipt: func() any {
+		once.Do(func() { close(first) })
+		return json.RawMessage("null")
+	}}
+	c, err := Dial(t.Context(), s.node(t, "0x0", "0x1", nil), keyOf46, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 3)
+	send := func() { ended <- c.Send(t.Context(), to35, nil) }
+	go send()
+	<-first // it is sent, and waits for its block
+	go send()
+	go send()
+	var sent, inLine int // they may end in any order
+	for range 3 {
+		switch err := <-ended; {
+		case errors.Is(err, ErrNoReceipt) && errors.Is(err, chain.ErrSent):
+			sent++
+		case errors.Is(err, ErrStalled) && !errors.Is(err, chain.ErrSent):
+			inLine++
+		default:
+			t.Errorf("a write ended with %v", err)
+		}
+	}
+	if sent != 1 || inLine != 2 {
+		t.Errorf("%d were sent and %d were not, want 1 and 2", sent, inLine)
+	}
+}
+
+// A transaction that the node of the chain refused was not sent; one it gave
+// no answer about may have been.
+func TestWhatMayHaveBeenSent(t *testing.T) {
+	refused := fakeNode(t, func(method string, _ []json.RawMessage) any {
+		switch method {
+		case "eth_chainId", "eth_gasPrice", "eth_getTransactionCount", "eth_estimateGas":
+			return "0x1"
+		case "eth_getBlockByNumber":
+			return map[string]any{}
+		}
+		return nil // also to the transaction
+	})
+	silent := sent{silent: true}
+	for url, want := range map[string]bool{refused: false, silent.node(t, "0x0", "0x1", nil): true} {
+		c, err := Dial(t.Context(), url, keyOf46, chain.Address{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Send(t.Context(), to35, nil); err == nil || errors.Is(err, chain.ErrSent) != want {
+			t.Errorf("%v: may have been sent: %v, want %v", err, !want, want)
+		}
+	}
+}
+
+// A payment of rent that may still arrive is not to be made again: the error
+// says where to look instead.
+func TestARentThatMayStillArrive(t *testing.T) {
+	defer func(was time.Duration) { receiptWait = was }(receiptWait)
+	receiptWait = 500 * time.Millisecond
+	// Every number is 5: the rate, what the account holds, what it allowed.
+	s := sent{call: "0x" + hexWord("5"), receipt: func() any { return json.RawMessage("null") }}
+	c, err := Dial(t.Context(), s.node(t, "0x0", "0x1", nil), keyOf46, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = c.PayRent(t.Context(), chain.Address{1}, chain.Address{2}, chain.AppID{3}, 1, nil)
+	if !errors.Is(err, chain.ErrSent) || !strings.Contains(err.Error(), "serv rent status") || strings.Contains(err.Error(), "try again") {
+		t.Errorf("%v; want an error that says to look at serv rent status, not to try again", err)
 	}
 }
 
@@ -246,6 +384,58 @@ func TestTheAnswerOfApps(t *testing.T) {
 	}
 }
 
+// Who may write to an app is asked of the contract, and its answer is one
+// word, 1 or 0. An answer of another size is none.
+func TestWhoMayWrite(t *testing.T) {
+	var mu sync.Mutex
+	var asked, answer string
+	url := fakeNode(t, func(method string, params []json.RawMessage) any {
+		mu.Lock()
+		defer mu.Unlock()
+		switch method {
+		case "eth_chainId":
+			return "0x1"
+		case "eth_call":
+			var call struct{ Data string }
+			if err := json.Unmarshal(params[0], &call); err != nil {
+				return nil
+			}
+			asked = call.Data
+			return answer
+		}
+		return nil
+	})
+	c, err := Dial(t.Context(), url, "", chain.Address{0xc0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := ParseAddress(addressOf46)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		answer    string
+		may, fail bool
+	}{
+		{answer: "0x" + hexWord("1"), may: true},
+		{answer: "0x" + hexWord("0")},
+		{answer: "0x", fail: true}, // no contract there
+	} {
+		mu.Lock()
+		answer = tc.answer
+		mu.Unlock()
+		may, err := c.MayWrite(t.Context(), chain.AppID{7}, account)
+		if may != tc.may || (err != nil) != tc.fail {
+			t.Errorf("the answer %s: %v, %v; want %v, an error: %v", tc.answer, may, err, tc.may, tc.fail)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := "0xc5cc599307" + strings.Repeat("00", 31) + hexWord(addressOf46); asked != want {
+		t.Errorf("call data %s, want %s", asked, want)
+	}
+}
+
 // Read takes the entries the chain holds now, also those a head read
 // before does not count, and none when the block that head was read at is
 // not on the chain any more.
@@ -309,7 +499,7 @@ func TestEntriesAreReadWhileTheBlockOfTheHeadHolds(t *testing.T) {
 	}
 	hash = "0x" + strings.Repeat("22", 32) // block 0x10 is another one now
 	mu.Unlock()
-	if entries, err := c.Read(ctx, app, 0, 10); !errors.Is(err, ErrMoved) {
+	if entries, err := c.Read(ctx, app, 0, 10); !errors.Is(err, chain.ErrMoved) {
 		t.Errorf("read after the block of the head left the chain: %v, %v; want ErrMoved", entries, err)
 	}
 }

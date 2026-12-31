@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/state"
@@ -135,7 +136,7 @@ func TestANodeThatDivergedServesNothing(t *testing.T) {
 			t.Errorf("%s: the status = %d %q; want 200 that says it diverged", name, rec.Code, rec.Body.String())
 		}
 	}
-	if (served{n, ctx}).Unpaid() == "" {
+	if (served{n, ctx, ctx}).Unpaid() == "" {
 		t.Error("Redis and Postgres clients are served")
 	}
 	before, _, _ := c.Head(ctx, app)
@@ -280,6 +281,80 @@ func TestNothingIsSentOnceTheLogDidNotMatch(t *testing.T) {
 	}
 	if count, _, _ := mem.Head(ctx, app); count != 3 {
 		t.Errorf("%d entries on the chain, want 3: it wrote", count)
+	}
+}
+
+// unsure is a chain that takes entries and does not say so.
+type unsure struct{ chain.Chain }
+
+func (u unsure) Append(ctx context.Context, id chain.AppID, sender chain.Address, data []byte) (chain.Entry, error) {
+	if _, err := u.Chain.Append(ctx, id, sender, data); err != nil {
+		return chain.Entry{}, err
+	}
+	return chain.Entry{}, fmt.Errorf("https://secret.example: %w", chain.ErrSent)
+}
+
+// A write whose outcome is not known is not called a failure to any client:
+// who sends it again may have it twice.
+func TestAnOutcomeThatIsNotKnown(t *testing.T) {
+	logged(t)
+	c := unsure{&chain.Mem{}}
+	n := New(c, app, chain.Address{1}, nil)
+	srv := httptest.NewServer(n.Services())
+	t.Cleanup(srv.Close)
+	for _, path := range []string{"/_serv/kv/a", "/_serv/s3/bucket/a"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+path, strings.NewReader("v"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		said, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusGatewayTimeout || !strings.Contains(string(said), "may still count") || strings.Contains(string(said), "secret") {
+			t.Errorf("PUT %s: %d %q, %v; want %d that says it may still count, without the address", path, resp.StatusCode, said, err, http.StatusGatewayTimeout)
+		}
+	}
+	_, _, do := redisServerOn(t, c)
+	if said := do("SET", "a", "v"); !strings.Contains(said, "may still count") || strings.Contains(said, "failed") {
+		t.Errorf("SET: %q; want that it may still count", said)
+	}
+	_, addr := pgServerOn(t, c)
+	p := pgDial(t, addr)
+	if said := p.query("CREATE TABLE t (a)"); !strings.Contains(said, "08007") || strings.Contains(said, "failed") {
+		t.Errorf("CREATE TABLE: %q; want the code 08007", said)
+	}
+}
+
+// moving is a chain that moves to another branch at the first reads.
+type moving struct {
+	chain.Chain
+	moves int
+}
+
+func (m *moving) Read(ctx context.Context, id chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
+	if m.moves > 0 {
+		m.moves--
+		return nil, chain.ErrMoved
+	}
+	return m.Chain.Read(ctx, id, from, limit)
+}
+
+// A sync outlasts a chain that moves to another branch while it reads: a node
+// that starts would end with it. One that never stops moving ends it.
+func TestASyncOutlastsAChainThatMoves(t *testing.T) {
+	mem := &chain.Mem{}
+	if _, err := New(mem, app, chain.Address{1}, nil).Write(t.Context(), state.EncodeKVSet("a", []byte("v"))); err != nil {
+		t.Fatal(err)
+	}
+	n := New(&moving{mem, 3}, app, chain.Address{2}, nil)
+	if err := n.Sync(t.Context()); err != nil || n.Status().Applied != 1 {
+		t.Errorf("sync: %v, %d entries applied; want 1", err, n.Status().Applied)
+	}
+	if err := New(&moving{mem, 1000}, app, chain.Address{2}, nil).Sync(t.Context()); !errors.Is(err, chain.ErrMoved) {
+		t.Errorf("a chain that never stops moving: %v, want ErrMoved", err)
 	}
 }
 
@@ -551,6 +626,34 @@ func TestDeployChecksTheCode(t *testing.T) {
 	})
 }
 
+// Code that breaks the check is refused, and the node goes on; when it was
+// this computer that failed, the node stops.
+func TestACheckThatBreaks(t *testing.T) {
+	logged(t)
+	ch := &chain.Mem{}
+	n := New(ch, app, chain.Address{}, nil)
+	n.SetCheck(func([]byte) error { panic("index out of range") })
+	srv := httptest.NewServer(n.Services())
+	t.Cleanup(srv.Close)
+	resp, err := srv.Client().Post(srv.URL+"/_serv/deploy", "application/wasm", strings.NewReader("code"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity || written(t, ch) != 0 {
+		t.Errorf("the deploy answered %s, with %d entries written; want 422 and none", resp.Status, written(t, ch))
+	}
+
+	failed := fmt.Errorf("%w: out of maps", state.ErrThisComputer)
+	n.SetCheck(func([]byte) error { panic(failed) })
+	defer func() {
+		if p := recover(); p != failed {
+			t.Errorf("a node whose computer failed went on: %v", p)
+		}
+	}()
+	_, _ = n.Deploy(t.Context(), []byte("code"))
+}
+
 // cutIn is a chain that runs then before the at-th entry its node appends,
 // counting from 1. An error of then is the error of that append.
 type cutIn struct {
@@ -607,6 +710,283 @@ func TestADeployAfterOneThatBrokeOff(t *testing.T) {
 		t.Fatalf("the deploy after one that broke off: %v", err)
 	}
 	deploysAgree(t, c, codeOf('b'), broken, n)
+}
+
+// A deploy that broke off goes on from where it stopped when the same code is
+// given again, also by another node: no part of it is sent twice.
+func TestADeployGoesOnFromWhereItStopped(t *testing.T) {
+	for _, stop := range []int{1, 2, 3, 4} { // 4: all parts are there, and the commit is not
+		c := &chain.Mem{}
+		broken := New(&cutIn{Mem: c, at: stop, then: func() error { return errors.New("the connection broke") }}, app, chain.Address{0xa}, nil)
+		broken.SetCheck(anyCode)
+		if _, err := broken.Deploy(t.Context(), codeOf('a')); err == nil {
+			t.Fatalf("stopped at entry %d: the deploy did not fail", stop)
+		}
+		again := New(c, app, chain.Address{0xb}, nil)
+		again.SetCheck(anyCode)
+		if _, err := again.Deploy(t.Context(), codeOf('a')); err != nil {
+			t.Fatalf("stopped at entry %d: the same code again: %v", stop, err)
+		}
+		if got := written(t, c); got != 4 {
+			t.Errorf("stopped at entry %d: %d entries were written, want 4: three parts and the commit", stop, got)
+		}
+		deploysAgree(t, c, codeOf('a'), broken, again)
+	}
+}
+
+// A deploy goes on only after parts that are those of its code.
+func TestADeployComparesTheParts(t *testing.T) {
+	c := &chain.Mem{}
+	part := bytes.Repeat([]byte{'z'}, state.MaxValue)
+	if _, err := c.Append(t.Context(), app, chain.Address{0xb}, state.EncodeAppChunk(sha256.Sum256(codeOf('a')), 0, part)); err != nil {
+		t.Fatal(err)
+	}
+	n := New(c, app, chain.Address{0xa}, nil)
+	n.SetCheck(anyCode)
+	if _, err := n.Deploy(t.Context(), codeOf('a')); err != nil {
+		t.Fatal(err)
+	}
+	deploysAgree(t, c, codeOf('a'), n)
+}
+
+// The commit of a deploy was sent, and nobody knew that it arrived. The same
+// code again finds it, and sends nothing.
+func TestADeployWhoseCommitWasNotSeen(t *testing.T) {
+	c := &chain.Mem{}
+	n := New(&cutIn{Mem: c, at: 4, then: func() error {
+		if _, err := c.Append(t.Context(), app, chain.Address{0xa}, state.EncodeApp(codeOf('a'))[3]); err != nil {
+			return err
+		}
+		return chain.ErrSent
+	}}, app, chain.Address{0xa}, nil)
+	n.SetCheck(anyCode)
+	if _, err := n.Deploy(t.Context(), codeOf('a')); !errors.Is(err, chain.ErrSent) {
+		t.Fatalf("the deploy: %v, want ErrSent", err)
+	}
+	if err := n.Sync(t.Context()); err != nil { // the node follows the chain meanwhile
+		t.Fatal(err)
+	}
+	if sum, err := n.Deploy(t.Context(), codeOf('a')); err != nil || sum != sha256.Sum256(codeOf('a')) {
+		t.Fatalf("the same code again: %x, %v", sum, err)
+	}
+	if got := written(t, c); got != 4 {
+		t.Errorf("%d entries were written, want 4: the commit is there", got)
+	}
+	deploysAgree(t, c, codeOf('a'), n)
+}
+
+// unsettled is a chain that says what its account sent before counts only
+// after a while, and then has it.
+type unsettled struct {
+	*chain.Mem
+	before []byte
+}
+
+func (u *unsettled) Settle(ctx context.Context) error {
+	if u.before == nil {
+		return nil
+	}
+	_, err := u.Append(ctx, app, chain.Address{0xa}, u.before)
+	u.before = nil
+	return err
+}
+
+// What the account sent before a deploy, and nobody saw arrive, is waited for:
+// it may be a part of this deploy.
+func TestADeployWaitsForWhatWasSentBefore(t *testing.T) {
+	c := &unsettled{Mem: &chain.Mem{}, before: state.EncodeApp(codeOf('a'))[0]}
+	n := New(c, app, chain.Address{0xa}, nil)
+	n.SetCheck(anyCode)
+	if _, err := n.Deploy(t.Context(), codeOf('a')); err != nil {
+		t.Fatal(err)
+	}
+	if got := written(t, c.Mem); got != 4 {
+		t.Errorf("%d entries were written, want 4: the first part was sent before", got)
+	}
+}
+
+// held is a chain whose third entry waits until gate is closed, or until who
+// sends it goes away.
+type held struct {
+	*chain.Mem
+	gate    chan struct{}
+	reached chan struct{} // closed when the third entry waits
+
+	mu   sync.Mutex
+	sent int
+}
+
+func (h *held) Append(ctx context.Context, id chain.AppID, sender chain.Address, data []byte) (chain.Entry, error) {
+	h.mu.Lock()
+	h.sent++
+	third := h.sent == 3
+	h.mu.Unlock()
+	if third {
+		close(h.reached)
+		select {
+		case <-h.gate:
+		case <-ctx.Done():
+			return chain.Entry{}, ctx.Err()
+		}
+	}
+	return h.Mem.Append(ctx, id, sender, data)
+}
+
+// abandoned gives a node that finished a deploy of codeOf('a') over HTTP after
+// who asked for it went away. post asks it to deploy codeOf(b); the node
+// refuses code of 'x'.
+func abandoned(t *testing.T) (n *Node, c *chain.Mem, post func(b byte) (int, string)) {
+	t.Helper()
+	logged(t)
+	h := &held{Mem: &chain.Mem{}, gate: make(chan struct{}), reached: make(chan struct{})}
+	n = New(h, app, chain.Address{0xa}, nil)
+	n.SetCheck(func(code []byte) error {
+		if code[0] == 'x' {
+			return errors.New("no node runs this")
+		}
+		return nil
+	})
+	services := n.Services()
+	var once sync.Once
+	left := make(chan struct{}) // closed when the node is done with the first request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		services.ServeHTTP(w, r)
+		once.Do(func() { close(left) })
+	}))
+	t.Cleanup(srv.Close)
+	ask := func(ctx context.Context, b byte) (int, string, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/_serv/deploy", bytes.NewReader(codeOf(b)))
+		if err != nil {
+			return 0, "", err
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer resp.Body.Close()
+		said, err := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(said), err
+	}
+	leaving, leave := context.WithCancel(t.Context())
+	gone := make(chan error, 1)
+	go func() { _, _, err := ask(leaving, 'a'); gone <- err }()
+	<-h.reached
+	leave()
+	if err := <-gone; err == nil {
+		t.Fatal("the first request was answered")
+	}
+	<-left
+	close(h.gate)
+	want := sha256.Sum256(codeOf('a'))
+	for end := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		if hash, ok := n.AppHash(); ok && hash == want {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the deploy did not go on")
+		}
+	}
+	return n, h.Mem, func(b byte) (int, string) {
+		t.Helper()
+		status, said, err := ask(t.Context(), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status, said
+	}
+}
+
+// A deploy over HTTP goes on when who asked for it goes away, and who asks
+// again gets its outcome, also after other code was refused: nothing is sent
+// twice. Code that is deployed again on purpose, after somebody was told, is
+// deployed anew.
+func TestADeployOutlivesWhoAskedForIt(t *testing.T) {
+	_, c, post := abandoned(t)
+	if status, said := post('x'); status != http.StatusUnprocessableEntity {
+		t.Fatalf("other code: %d %q, want it refused", status, said)
+	}
+	sum := sha256.Sum256(codeOf('a'))
+	want := hex.EncodeToString(sum[:])
+	for _, entries := range []int{4, 8} {
+		if status, said := post('a'); status != http.StatusOK || said != want {
+			t.Fatalf("asked again: %d %q; want the hash of the code", status, said)
+		}
+		if got := written(t, c); got != entries {
+			t.Errorf("%d entries were written, want %d", got, entries)
+		}
+	}
+}
+
+// The outcome of a deploy that nobody was told of says nothing any more once
+// other code became the app: the code is deployed when it is asked for again.
+func TestAnOldOutcomeIsNotTold(t *testing.T) {
+	n, c, post := abandoned(t)
+	other := New(c, app, chain.Address{0xb}, nil)
+	other.SetCheck(anyCode)
+	if _, err := other.Deploy(t.Context(), codeOf('b')); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status, said := post('a'); status != http.StatusOK {
+		t.Fatalf("asked again: %d %q", status, said)
+	}
+	deploysAgree(t, c, codeOf('a'), n, other)
+}
+
+// slowChain is a chain that takes its time for each entry.
+type slowChain struct {
+	chain.Chain
+	takes time.Duration
+}
+
+func (s slowChain) Append(ctx context.Context, id chain.AppID, sender chain.Address, data []byte) (chain.Entry, error) {
+	select {
+	case <-time.After(s.takes):
+	case <-ctx.Done():
+		return chain.Entry{}, ctx.Err()
+	}
+	return s.Chain.Append(ctx, id, sender, data)
+}
+
+// A write is answered however long the chain takes for it: the limits of the
+// web server and of the clients of Redis and Postgres are not for that.
+func TestAWriteTakesAsLongAsTheChain(t *testing.T) {
+	defer func(was time.Duration) { messageTime = was }(messageTime)
+	messageTime = 500 * time.Millisecond
+	c := slowChain{&chain.Mem{}, 1200 * time.Millisecond}
+	n := New(c, app, chain.Address{1}, nil)
+
+	srv := httptest.NewUnstartedServer(n.Services())
+	srv.Config.WriteTimeout = messageTime
+	srv.Start()
+	t.Cleanup(srv.Close)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+"/_serv/kv/a", strings.NewReader("v"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := srv.Client().Do(req); err != nil {
+		t.Errorf("PUT: %v", err)
+	} else {
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("PUT: %s", resp.Status)
+		}
+	}
+
+	t.Run("Redis", func(t *testing.T) {
+		_, _, do := redisServerOn(t, c)
+		if said := do("SET", "a", "v"); said != "+OK" {
+			t.Errorf("SET: %q", said)
+		}
+	})
+	t.Run("Postgres", func(t *testing.T) {
+		_, addr := pgServerOn(t, c)
+		if said := pgDial(t, addr).query("CREATE TABLE t (a)"); strings.Contains(said, "E(") {
+			t.Errorf("CREATE TABLE: %q", said)
+		}
+	})
 }
 
 // Two writers deploy at once, and their parts come in turns. The deploy that

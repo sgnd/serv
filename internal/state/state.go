@@ -625,6 +625,28 @@ func (m *Machine) deploying() (deploying, bool) {
 	return deploying{sum: [32]byte(v), many: binary.BigEndian.Uint64(v[32:]), size: binary.BigEndian.Uint64(v[40:])}, true
 }
 
+// PartsOf tells how many of the first entries of EncodeApp(code) need not be
+// written: the deploy that began last is of this code, and broke off after
+// them. It is 0 when there is no such deploy, or a part is not that of code.
+func (m *Machine) PartsOf(code []byte) int {
+	d, ok := m.deploying()
+	size := uint64(len(code))
+	if !ok || d.sum != sha256.Sum256(code) || d.many > (size+MaxValue-1)/MaxValue || d.size != min(d.many*MaxValue, size) {
+		return 0
+	}
+	i := uint64(0)
+	for part := range slices.Chunk(code, MaxValue) {
+		if i == d.many {
+			break
+		}
+		if !bytes.Equal(m.data.at(partKey(i)), part) {
+			return 0
+		}
+		i++
+	}
+	return int(d.many)
+}
+
 // dropParts drops the parts of the code being written.
 func (m *Machine) dropParts() {
 	d, _ := m.deploying()
@@ -698,10 +720,10 @@ func (m *Machine) AppHash() ([32]byte, bool) {
 // it, and not the app: another node goes on, so this one must stop.
 var ErrThisComputer = errors.New("this computer failed")
 
-// ofThisComputer panics again when a panic says that this computer failed,
+// OfThisComputer panics again when a panic says that this computer failed,
 // such as for want of memory: another node goes on, so this one must stop
 // and not answer something else.
-func ofThisComputer(p any) {
+func OfThisComputer(p any) {
 	var system syscall.Errno
 	if err, ok := p.(error); ok && (errors.As(err, &system) || errors.Is(err, ErrThisComputer)) {
 		panic(p)
@@ -713,7 +735,7 @@ func ofThisComputer(p any) {
 func run(r Runner, hash [32]byte, code []byte, req Request, store Store) (out []byte, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			ofThisComputer(p)
+			OfThisComputer(p)
 			out, err = nil, errors.New("the app's code broke the runner")
 		}
 	}()
@@ -941,7 +963,7 @@ func (r *reader) fail() error { return fmt.Errorf("%w: %s", ErrBadEntry, r.err) 
 func start(s Starter, hash [32]byte, code []byte, now uint64, store Store) (keep bool) {
 	defer func() {
 		if p := recover(); p != nil {
-			ofThisComputer(p)
+			OfThisComputer(p)
 			keep = false
 		}
 	}()

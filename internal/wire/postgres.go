@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/state"
 )
@@ -470,6 +471,9 @@ func (p *Postgres) run(ctx context.Context, sql string, args []any) (pgResult, e
 	if err != nil {
 		if errors.Is(err, state.ErrSQL) {
 			return pgResult{}, err
+		}
+		if errors.Is(err, chain.ErrSent) { // the code that says so to a driver: it does not take the write as undone
+			return pgResult{}, pgErr("08007", "the outcome of the write is not known: %v", err)
 		}
 		return pgResult{}, pgErr("58000", "the write failed: %v", err)
 	}

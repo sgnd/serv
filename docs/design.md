@@ -310,7 +310,11 @@ older than a block asked about before. Else nothing is answered, and the
 node waits. So an answer about another block, or another answer about the
 same block, is refused as long as one of them answers right; the head a
 node goes by may be up to 8 blocks old; and one of them that is behind, or
-answers so, stops reads and writes until it catches up. A node also says in
+answers so, stops reads and writes until it catches up. With `confirmations`
+set, with one address or several, the block is that many below the newest one
+that all of them hold: owner, head and entries are read there, and a write is
+done when its block has as many on top. When the chain moves to another branch
+before that, the write takes the entry of the block that has it then. A node also says in
 its log when the chain counts fewer entries than it did before. **With one
 address, the node takes its answer**: use a node of the chain that is yours or that you trust. A node
 that runs already checks one more thing: every new data key must hold the
@@ -329,9 +333,12 @@ nothing of sealing: it writes what its visitors send in the open, to the
 chain for good, and the other nodes leave those entries out. Before an
 account runs an older version, its owner takes it off as a writer in the
 contract. A node that is newer sees it: when an account sends an entry that is
-not sealed to a private app, the node logs one warning for that account, says
-that the account is to be taken off as a writer, and leaves the entry out as
-before. It remembers at most 64 accounts, and says once when it stops saying.
+not sealed to a private app, the node leaves the entry out as before, and once
+it has read the log to its end logs one warning for that account, which says
+when it is to be taken off as a writer. The entry stays in the log for good, so
+a node that starts anew reads it again; it asks the contract then, and says
+nothing of an account that is no writer any more. It remembers at most 64
+accounts, and says once when it stops saying.
 
 Anybody can create an app of any name, name your reading key and let your
 account write to it. What you then write is sealed for the readers that
@@ -359,7 +366,7 @@ names another owner than before starts the app anew.
 
 ## Limits, said plainly
 
-- **Every write is a transaction.** Gas and one block of waiting (about 0.2 to 2 seconds on a layer 2, 12 seconds on Ethereum). The 2 MB example app took 46 transactions to deploy. A busy write path does not fit.
+- **Every write is a transaction.** Gas and one block of waiting (about 0.2 to 2 seconds on a layer 2, 12 seconds on Ethereum). The 2 MB example app took 46 transactions to deploy. A busy write path does not fit. A node waits at most five minutes until a block has a transaction; then the write ends with an error that names the transaction and says that it may still count, and the next write is sent. A deploy that broke off goes on after its last part when the same code is given again; the node waits first until all that its account sent has a block.
 - **A node that runs an app reads all of it.** On the chain an app is sealed, see "Private apps"; that it exists, when it writes, and about how much, is seen.
 - **Code must be deterministic.** An app sees the time of its request, a clock that counts its steps and random numbers drawn from the request; it cannot call the network. Ordinary containers are not deterministic, which is why they need the Linux virtual machine above.
 - **Someone must run nodes.** Until the operator network exists, that is you, on any computer. That computer is replaceable; it is not yet "nobody's".

@@ -26,7 +26,9 @@ Read what `serv up` prints: it names most parts of a compose file that do nothin
 
 ## On a chain
 
-With an empty `contract` every `serv up` puts a new log contract on the chain, which costs money. Write the address it prints into the file after the first run.
+With an empty `contract` every `serv up` puts a new log contract on the chain, which costs money. Write the address it prints into the file after the first run, and the block it prints as `from_block: 1234567` in the same part.
+
+On a chain that is not local, ask the user how many blocks it may take back and set `confirmations: 3` or what fits (`serv node -confirmations 3 -from-block 1234567` the same). Every write waits for that many blocks, and a deploy is many writes. Leave it out for a local chain such as `anvil`, which makes no block while nobody writes.
 
 `rpc:` may name several nodes of the chain, separated by commas (`serv node -rpc https://a...,https://b...` the same): serv reads and writes through the first, and all of them must give the same owner and head of an app at one block, else the node waits. When the user does not run a node of the chain of their own, suggest two or three providers there.
 

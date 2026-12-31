@@ -61,16 +61,15 @@ type Node struct {
 	// takes to answer them, and never while the chain is asked.
 	applying sync.Mutex
 	machine  state.Machine
-	// The accounts that were said to write to a private app in the open, at
-	// most maxUnsealed. Only apply uses them, with applying held.
-	unsealed     map[chain.Address]bool
-	unsealedFull bool // the limit was reached, and said
 
 	mu        sync.Mutex // held for moments only
 	check     Check      // nil: this node deploys no code
 	rent      Rent       // nil: this node asks no rent
 	paidUntil uint64     // what rent answered last
 	writers   map[*writer]bool
+	unsealed  unsealed
+	deploys   map[[32]byte]*deployRun // by the hash of the code; see deployAsked
+	unsure    [32]byte                // the code whose commit was sent last without a known outcome
 
 	// See Ask: the questions in work, and whether one of them is the first.
 	slots, first chan struct{}
@@ -117,6 +116,20 @@ func (r codeRefused) Unwrap() error { return r.error }
 // it passes: what a node does with code before its first call, and fails at
 // every call.
 type Check func(code []byte) error
+
+// checked runs check on code. Code that makes it panic is refused: it must
+// not take the node down. When the panic says that this computer failed, the
+// node stops, as it does for the code of an app.
+func checked(check Check, code []byte) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			state.OfThisComputer(p)
+			slog.Error("the check of app code broke", "panic", p)
+			err = errors.New("the check of the code broke; nothing was written")
+		}
+	}()
+	return check(code)
+}
 
 // SetCheck gives the node the check that Deploy runs on code before it
 // writes any of it. A node without one deploys nothing.
@@ -205,6 +218,11 @@ func (n *Node) SetReaders(ctx context.Context, readers []seal.Public) (changed b
 // that follows the log then runs the same code. Code the node's check refuses
 // is not written, and neither is any code of a node without a check: on the
 // chain it would stay for good.
+//
+// A deploy of the same code that broke off goes on from where it stopped:
+// its parts are paid for. Code that is the app already is deployed anew,
+// which starts its program anew; but not when it became the app by what an
+// earlier try sent, whose outcome was not known then.
 func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 	if len(code) == 0 || len(code) > state.MaxApp {
 		return [32]byte{}, codeRefused{fmt.Errorf("app code must be 1 to %d bytes", state.MaxApp)}
@@ -215,19 +233,57 @@ func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 	if check == nil {
 		return [32]byte{}, errors.New("this node has no check of app code, so it deploys none")
 	}
-	if err := check(code); err != nil {
+	if err := checked(check, code); err != nil {
 		return [32]byte{}, codeRefused{err}
 	}
+	sum := sha256.Sum256(code)
+	before, _ := n.AppHash()
+	if err := n.settle(ctx); err != nil {
+		return [32]byte{}, err
+	}
+	if err := n.syncLog(ctx, nil); err != nil {
+		return [32]byte{}, err
+	}
+	n.mu.Lock()
+	unsure := n.unsure == sum
+	n.unsure = [32]byte{}
+	n.mu.Unlock()
+	if now, ok := n.AppHash(); ok && now == sum && (unsure || before != sum) {
+		return sum, nil
+	}
 	entries := state.EncodeApp(code)
+	n.View(func(m *state.Machine) { entries = entries[m.PartsOf(code):] })
 	for i, e := range entries {
 		if _, err := n.Write(ctx, e); err != nil {
 			if i == len(entries)-1 {
+				if errors.Is(err, chain.ErrSent) {
+					n.mu.Lock()
+					n.unsure = sum
+					n.mu.Unlock()
+				}
 				return [32]byte{}, fmt.Errorf("committing the code: %w", err)
 			}
 			return [32]byte{}, fmt.Errorf("writing the code: %w", err)
 		}
 	}
-	return sha256.Sum256(code), nil
+	return sum, nil
+}
+
+// settler is a chain.Chain that can wait until all that its account sent
+// counts, or is known not to.
+type settler interface {
+	Settle(ctx context.Context) error
+}
+
+// settle waits for what this account sent before, by this process or an
+// earlier one: only then does the log tell what is written already.
+func (n *Node) settle(ctx context.Context) error {
+	if c, ok := n.chain.(settler); ok {
+		if err := c.Settle(ctx); err != nil {
+			return fmt.Errorf("waiting for what this account sent before: %w", err)
+		}
+	}
+	return nil
 }
 
 // File is one file of a site to deploy.
@@ -241,6 +297,9 @@ type File struct {
 // second run with the same files writes nothing. It returns how many
 // entries it wrote.
 func (n *Node) DeploySite(ctx context.Context, files map[string]File) (int, error) {
+	if err := n.settle(ctx); err != nil {
+		return 0, err
+	}
 	if err := n.syncLog(ctx, nil); err != nil {
 		return 0, err
 	}
@@ -314,7 +373,11 @@ func (n *Node) Status() Status {
 
 // Sync applies every entry the chain holds that the node has not applied yet.
 func (n *Node) Sync(ctx context.Context) error {
-	return errors.Join(n.syncLog(ctx, nil), n.readRent(ctx))
+	err := n.syncLog(ctx, nil)
+	if err == nil {
+		n.sayUnsealed(ctx)
+	}
+	return errors.Join(err, n.readRent(ctx))
 }
 
 // syncLog applies the entries of the chain up to its end, or until enough:
@@ -332,6 +395,7 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 			n.diverged.Store(true)
 		}
 	}()
+	moves := 0
 	for began, tries := time.Now(), 0; ; tries++ {
 		before := n.counted.Load() // of answers that came before this one was asked for
 		count, head, err := n.chain.Head(ctx, n.app)
@@ -340,7 +404,12 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 		}
 		n.counting(before, count)
 		from := n.now.Load().next
-		if err := n.readLog(ctx, enough, count); err != nil {
+		err = n.readLog(ctx, enough, count)
+		if errors.Is(err, chain.ErrMoved) && moves < maxMoves {
+			moves++
+			continue // to a head of the chain as it is now; what was applied and searched before stays
+		}
+		if err != nil {
 			return err
 		}
 		now := n.now.Load()
@@ -398,6 +467,10 @@ func (n *Node) counting(before, count uint64) {
 		}
 	}
 }
+
+// maxMoves is how often one sync begins with another head because the chain
+// moved to another branch. A long read outlasts many of the newest blocks.
+const maxMoves = 10
 
 // patience is how long a node of the chain may take to show the entries it
 // counts.
@@ -490,7 +563,7 @@ func (n *Node) apply(entries []chain.Entry) error {
 			res, err = n.machine.Apply(opened) // a bad entry is a no-op on every node
 		case errors.Is(err, seal.ErrBad): // so is one that nobody who may write sealed
 			if errors.Is(err, seal.ErrUnsealed) {
-				n.saidUnsealed(e)
+				n.noteUnsealed(e)
 			}
 			err = fmt.Errorf("%w: %w", state.ErrBadEntry, err)
 		case err != nil: // this node cannot go on; the others do
@@ -521,24 +594,70 @@ func (n *Node) apply(entries []chain.Entry) error {
 // about: what a log can make a node hold is limited.
 const maxUnsealed = 64
 
-// saidUnsealed says, once for each account, that its entry e is not sealed in
-// a private app. Such an entry does nothing on any node, so this changes
-// nothing a node computes: it only tells the owner what to do. n.applying is
-// held. After maxUnsealed accounts it says once that it says no more.
-func (n *Node) saidUnsealed(e chain.Entry) {
+// unsealed is what a node knows of the accounts that sent entries in the open
+// to a private app.
+type unsealed struct {
+	accounts map[chain.Address]bool // at most maxUnsealed
+	unsaid   []chain.Entry          // the first entry of each account that Sync has yet to look at, without its data
+	full     bool                   // there were more accounts than are remembered
+	saidFull bool
+}
+
+// noteUnsealed keeps for sayUnsealed that the entry e is not sealed in a
+// private app. Such an entry does nothing on any node, so this changes
+// nothing a node computes.
+func (n *Node) noteUnsealed(e chain.Entry) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	u := &n.unsealed
 	switch {
-	case n.unsealed[e.Sender] || n.unsealedFull:
+	case u.accounts[e.Sender] || u.full:
 		return
-	case len(n.unsealed) == maxUnsealed:
-		n.unsealedFull = true
-		slog.Warn("more accounts write to a private app in the open than this node says; no more accounts are said", "limit", maxUnsealed)
+	case len(u.accounts) == maxUnsealed:
+		u.full = true
 		return
-	case n.unsealed == nil:
-		n.unsealed = map[chain.Address]bool{}
+	case u.accounts == nil:
+		u.accounts = map[chain.Address]bool{}
 	}
-	n.unsealed[e.Sender] = true
-	slog.Warn("a writer sends entries that are not sealed to a private app: its account runs a serv older than v0.21.0 and writes in the open; the node leaves them out; the owner of the app takes that account off as a writer (setWriter in the log contract)",
-		"account", e.Sender.String(), "app", hex.EncodeToString(n.app[:]), "entry", e.Seq)
+	u.accounts[e.Sender] = true
+	e.Data = nil
+	u.unsaid = append(u.unsaid, e)
+}
+
+// writerList is a chain.Chain that can tell whether an account may write to
+// an app now.
+type writerList interface {
+	MayWrite(ctx context.Context, app chain.AppID, account chain.Address) (bool, error)
+}
+
+// sayUnsealed tells the owner what to do about the accounts that sent entries
+// in the open to a private app, once for each. Entries stay in the log for
+// good, and every start reads them again: so it is called when the log was
+// read to its end, not at each try, and says nothing of an account that the
+// chain says is no writer any more. Past maxUnsealed accounts it says once
+// that it says no more.
+func (n *Node) sayUnsealed(ctx context.Context) {
+	n.mu.Lock()
+	u := &n.unsealed
+	unsaid, full := u.unsaid, u.full && !u.saidFull
+	u.unsaid, u.saidFull = nil, u.full
+	n.mu.Unlock()
+	for _, e := range unsaid {
+		if list, ok := n.chain.(writerList); ok {
+			// A chain that does not answer leaves it open: then it is said.
+			if may, err := list.MayWrite(ctx, n.app, e.Sender); err == nil && !may {
+				n.mu.Lock()
+				delete(u.accounts, e.Sender) // it is noted anew should it be a writer again
+				n.mu.Unlock()
+				continue
+			}
+		}
+		slog.Warn("an account sent an entry that is not sealed to a private app: it ran a serv older than v0.21.0 then, which writes in the open; the node leaves the entry out; unless that account runs a newer serv by now, the owner of the app takes it off as a writer (setWriter in the log contract)",
+			"account", e.Sender.String(), "app", hex.EncodeToString(n.app[:]), "entry", e.Seq)
+	}
+	if full {
+		slog.Warn("more accounts sent entries in the open to a private app than this node remembers; no more accounts are said", "limit", maxUnsealed)
+	}
 }
 
 // told keeps what an entry gave back for the writers it may be of. n.mu is held.
@@ -575,7 +694,8 @@ func (n *Node) readRent(ctx context.Context) error {
 // returns what the entry gave back. Every entry is paid for: one that does
 // nothing on any node, whatever is in the log, is refused before it is sent.
 // That is one of a form no node takes (see state.Check), and a call to the
-// app while no code is the app.
+// app while no code is the app. An error that is chain.ErrSent says that the
+// entry may count all the same.
 func (n *Node) Write(ctx context.Context, data []byte) (state.Result, error) {
 	if err := state.Check(data); err != nil {
 		return state.Result{}, err
@@ -667,10 +787,10 @@ func (n *Node) append(ctx context.Context, data []byte) (state.Result, error) {
 	case ok && !errors.Is(syncErr, ErrDiverged): // also when the chain went away after it: the entry counts
 		return a.res, a.err
 	case syncErr != nil:
-		return state.Result{}, syncErr
+		return state.Result{}, fmt.Errorf("entry %d: %w: %w", e.Seq, chain.ErrSent, syncErr)
 	default:
 		// The chain took the entry, but the node we read from does not show it yet.
-		return state.Result{}, fmt.Errorf("entry %d is on the chain but cannot be read back yet", e.Seq)
+		return state.Result{}, fmt.Errorf("entry %d: %w: it cannot be read back yet", e.Seq, chain.ErrSent)
 	}
 }
 

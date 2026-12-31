@@ -279,7 +279,7 @@ func TestPreparingWaitsForItsTurn(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 4 * perApp {
 		wg.Go(func() {
-			if columns, _, err := (served{n, t.Context()}).SQLColumns("SELECT a FROM t"); err != nil || len(columns) != 1 {
+			if columns, _, err := (served{n, t.Context(), t.Context()}).SQLColumns("SELECT a FROM t"); err != nil || len(columns) != 1 {
 				t.Error(columns, err)
 			}
 		})

@@ -82,6 +82,17 @@ worker 0 "example.com/worker:3" {"" "" "" []} [] [] [] [] [] [] []
 	}
 }
 
+// The part of the file about the chain says how it is read.
+func TestHowTheChainIsRead(t *testing.T) {
+	p, err := read(t, "x-serv: {rpc: \"http://127.0.0.1:1\", confirmations: 12, from_block: 345}\nservices: {a: {image: x, ports: [\"1:1\"]}}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Chain == nil || p.Chain.Confirmations != 12 || p.Chain.FromBlock != 345 {
+		t.Errorf("the chain is %+v, want 12 confirmations from block 345", p.Chain)
+	}
+}
+
 func TestWhatIsRefused(t *testing.T) {
 	for name, text := range map[string]string{
 		"no ports":           `services: {a: {image: x}}`,
