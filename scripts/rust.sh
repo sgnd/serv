@@ -111,7 +111,7 @@ on_two_nodes() {
   "$requests" >"$work/$name.answers"
 
   start "$name-second-node" "$second/_serv/status" env SERV_KEY=$key1 XDG_CONFIG_HOME="$work/second" HOME="$work/second" \
-    "$serv" node -rpc "$rpc" -contract "$contract" -app "$name" -owner $account0 -addr 127.0.0.1:7379
+    "$serv" node -rpc "$rpc" -contract "$contract" -app "$name" -owner $account0 -public -addr 127.0.0.1:7379
   other=$started
   curl -sS "$app/_serv/status" >"$work/first.json"
   curl -sS "$second/_serv/status" >"$work/second.json"

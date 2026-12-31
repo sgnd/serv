@@ -27,9 +27,10 @@
 //! 0x7ff8000000000000, or 0x7fc00000 as an f32.
 //!
 //! A request may take 500 million steps, a step being 64 plain instructions;
-//! host calls, SQL and random bytes cost steps too. Memory is 128 MiB. A
-//! request that runs longer or panics fails, the same way on every node, and
-//! changes nothing. The text of a panic is not kept.
+//! host calls, SQL and random bytes cost steps too. Memory is 128 MiB, of
+//! which the target gives the stack 1 MiB: a deeper recursion fails the
+//! request. A request that runs longer or panics fails, the same way on every
+//! node, and changes nothing. The text of a panic is not kept.
 
 #![deny(unsafe_code)]
 
