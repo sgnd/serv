@@ -150,7 +150,7 @@ func validEntries() map[string][]byte {
 		"site put":   EncodeSitePut("index.html", "text/html", [][32]byte{sum}),
 		"site del":   EncodeSiteDel("index.html"),
 		"sql":        EncodeSQL("SELECT 1", nil),
-		"database":   EncodeDatabase([]byte("said")),
+		"database":   EncodeDatabase("db", []byte("said")),
 		"redis":      EncodeRedis([][][]byte{{[]byte("SET"), []byte("k"), []byte("v")}}),
 	}
 }
@@ -359,7 +359,7 @@ func TestARunnerWithoutDatabases(t *testing.T) {
 		apply(t, m, 1, e)
 	}
 	before := m.Root()
-	if _, err := m.Apply(chain.Entry{Time: 1, Data: EncodeDatabase([]byte("said"))}); !errors.Is(err, ErrAppFailed) || !strings.Contains(err.Error(), "no database of its own") {
+	if _, err := m.Apply(chain.Entry{Time: 1, Data: EncodeDatabase("db", []byte("said"))}); !errors.Is(err, ErrAppFailed) || !strings.Contains(err.Error(), "no database of its own") {
 		t.Errorf("%v", err)
 	}
 	if m.Root() != before {

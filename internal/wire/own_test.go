@@ -17,6 +17,7 @@ import (
 // and forgets a connection when that ends.
 type played struct {
 	kept, asked [][]byte // what it was told, in entries and without
+	at          []string // the containers it was told
 	unpaid      string
 	broken      error
 	greets      []byte // in place of its greeting
@@ -24,7 +25,8 @@ type played struct {
 
 func (p *played) Unpaid() string { return p.unpaid }
 
-func (p *played) AskDatabase(said []byte) ([]byte, error) {
+func (p *played) AskDatabase(container string, said []byte) ([]byte, error) {
+	p.at = append(p.at, container)
 	p.asked = append(p.asked, said)
 	return p.answer(said), p.broken
 }
@@ -33,9 +35,10 @@ func (p *played) Write(_ context.Context, entry []byte) (state.Result, error) {
 	if err := state.Check(entry); err != nil {
 		return state.Result{}, err
 	}
-	said := bytes.TrimPrefix(entry, state.EncodeDatabase(nil)[:1])
-	_, n := binary.Uvarint(said)
-	p.kept = append(p.kept, said[n:])
+	size, n := binary.Uvarint(entry[1:])
+	container, said := string(entry[1+n:][:size]), entry[1+n:][size:]
+	_, n = binary.Uvarint(said)
+	p.at, p.kept = append(p.at, container), append(p.kept, said[n:])
 	return state.Result{Value: p.answer(said[n:]), Found: true}, p.broken
 }
 
@@ -140,7 +143,7 @@ var ownHello = append(binary.BigEndian.AppendUint32([]byte{0, 0, 0, 20}, pgProto
 
 func ownGreeted(t testing.TB, s OwnStore) *Own {
 	t.Helper()
-	o := NewOwn()
+	o := NewOwn("db")
 	if got, last := told(t, o, s, ownHello); got != "R S ZI" || last {
 		t.Fatalf("the greeting: %s, %v", got, last)
 	}
@@ -160,6 +163,9 @@ func TestAMessageIsOneConnection(t *testing.T) {
 	want := slicesOf(ownHello, message('Q', "INSERT 1\x00"), message('X', ""))
 	if len(p.kept) != 1 || !bytes.Equal(p.kept[0], want) {
 		t.Errorf("entries: %q, want %q", p.kept, want)
+	}
+	if strings.Join(p.at, " ") != "db db" {
+		t.Errorf("the greeting and the query go to %q", p.at)
 	}
 	if got, _ := told(t, o, p, message('Q', "wrong\x00")); got != "E42601 ZI" {
 		t.Errorf("an error of the database: %s", got)
@@ -237,7 +243,7 @@ func TestStatementsRememberedAreBounded(t *testing.T) {
 
 func TestWhoIsNotGreeted(t *testing.T) {
 	tls := binary.BigEndian.AppendUint32([]byte{0, 0, 0, 8}, pgSSLRequest)
-	o := NewOwn()
+	o := NewOwn("db")
 	if got, last := told(t, o, &played{}, tls); got != "no" || last {
 		t.Errorf("asked for TLS: %s", got)
 	}
@@ -259,7 +265,7 @@ func TestWhoIsNotGreeted(t *testing.T) {
 		if name == "not a message" {
 			hello = []byte("GET / HTTP/1.1\r\n\r\n")
 		}
-		o := NewOwn()
+		o := NewOwn("db")
 		if got, last := told(t, o, c.p, hello); got != c.want || !last || o.Greeted() {
 			t.Errorf("%s: %q, ends %v, want %q", name, got, last, c.want)
 		}
@@ -320,7 +326,7 @@ func FuzzOwn(f *testing.F) {
 	f.Add(slicesOf(message('D', ""), message('C', ""), message('B', ""), message('Q', "BEGIN\x00")))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		p := &played{greets: slicesOf(message('Z', "I"), message('1', ""), message('Z', "T"))}
-		o, out := NewOwn(), &bytes.Buffer{}
+		o, out := NewOwn("db"), &bytes.Buffer{}
 		for all := slicesOf(ownHello, data); len(all) > 0; {
 			used, last := o.Answer(context.Background(), p, out, all)
 			if used == 0 || last {

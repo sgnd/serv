@@ -178,6 +178,31 @@ const databasePort = postgresPort
 
 var errNoDatabase = fmt.Errorf("no program of the app listens on port %d: it brought no Postgres", databasePort)
 
+// databaseIn is the place of the container of this name among those where
+// somebody listens; without a name it is the only one of them. A connection
+// never goes to another database than the one that was meant.
+func databaseIn(runs []run, listening []uint64, container string) (place uint64, err error) {
+	switch {
+	case container != "":
+		i := slices.IndexFunc(runs, func(r run) bool { return r.Container == container })
+		if i < 0 {
+			return 0, fmt.Errorf("the app has no container %q", container)
+		}
+		if len(runs) > 1 { // else it has no place of its own
+			place = uint64(i) + 1
+		}
+		if !slices.Contains(listening, place) {
+			return 0, fmt.Errorf("nobody listens on port %d in the container %q", databasePort, container)
+		}
+		return place, nil
+	case len(listening) == 0:
+		return 0, errNoDatabase
+	case len(listening) > 1:
+		return 0, fmt.Errorf("%d containers of the app listen on port %d: name the one that is meant", len(listening), databasePort)
+	}
+	return listening[0], nil
+}
+
 // Connect implements state.Connector: one connection to the Postgres of the
 // app, with all that the client says at once. What it changed counts when
 // the database answered to the end: one that was cut off may have done a
@@ -191,8 +216,12 @@ func (r *Runner) Connect(hash [32]byte, _ []byte, req state.Request, store state
 		return nil, errNoDatabase
 	}
 	m, err := r.ask(k, store, func(m *rv.Machine) error {
-		if !m.DeliverTo(databasePort, req.Payload, req.Time) {
-			return errNoDatabase
+		place, err := databaseIn(k.pack.runs, m.Listening(databasePort), req.Container)
+		if err != nil {
+			return err
+		}
+		if !m.DeliverTo(place, databasePort, req.Payload, req.Time) {
+			return errors.New("the message is too large for the database")
 		}
 		return nil
 	})

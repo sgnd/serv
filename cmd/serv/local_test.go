@@ -59,7 +59,7 @@ func TestTheServicesOfANodeAreLocal(t *testing.T) {
 		return run(ctx, append(args, flags...), stdout, io.Discard)
 	}
 
-	for _, service := range []string{"-services", "-redis", "-postgres"} {
+	for _, service := range []string{"-services", "-redis", "-postgres", "-database"} {
 		for name, addr := range map[string]string{
 			"every address":            "0.0.0.0:0",
 			"every address, IPv6":      "[::]:0",
@@ -93,7 +93,9 @@ func TestTheServicesOfANodeAreLocal(t *testing.T) {
 		defer cancel()
 		var out lockedBuffer
 		ended := make(chan error, 1)
-		go func() { ended <- start(ctx, &out, "-services", host, "-redis", host, "-postgres", host) }()
+		go func() {
+			ended <- start(ctx, &out, "-services", host, "-redis", host, "-postgres", host, "-database", "db@"+host)
+		}()
 		for !strings.Contains(out.String(), "serv: http://") {
 			select {
 			case err := <-ended:
@@ -105,7 +107,7 @@ func TestTheServicesOfANodeAreLocal(t *testing.T) {
 		if err := <-ended; err != nil {
 			t.Errorf("the node did not end well: %v", err)
 		}
-		for _, service := range []string{"http", "redis", "postgres"} {
+		for _, service := range []string{"http", "redis", "postgres", "database"} {
 			if !strings.Contains(out.String(), "services at "+service+"://127.0.0.1:") {
 				t.Errorf("no services at %s: %s", service, out.String())
 			}

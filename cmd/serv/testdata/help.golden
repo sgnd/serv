@@ -2,17 +2,18 @@ serv runs apps and their services on a blockchain.
 
 Usage:
   serv dev    [-addr host:port] [-app name] [-services host:port]
-              [-redis host:port] [-postgres host:port] [-database host:port]
+              [-redis host:port] [-postgres host:port] [-database [container@]host:port]
         Run one node on a chain held in memory. Everything is lost on exit.
         Visitors use -addr. At -services, a local address only, are the
         services over HTTP: key-value, cache, queue, files, SQL and S3, and
         new code for the app. At -redis and -postgres are the cache and the
         SQL of serv for their clients, and at -database the Postgres the app
-        brought itself, on port 5432 of one of its containers.
+        brought itself, on port 5432 of its container: name the container
+        when the app has several databases.
 
   serv node   -rpc url [-contract 0x...] [-rent 0x...] [-app name] [-addr host:port]
               [-services host:port] [-redis host:port] [-postgres host:port]
-              [-database host:port] [-public] [-owner 0x...]
+              [-database [container@]host:port] [-public] [-owner 0x...]
               [-confirmations n] [-from-block n]
         Run one node on an EVM chain. The account's private key is read from
         the environment variable SERV_KEY. Without -contract a new log

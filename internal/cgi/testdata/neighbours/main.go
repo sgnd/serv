@@ -69,7 +69,7 @@ func main() {
 				if string(said) == "half" {
 					_, _ = c.Write([]byte("Z\x00\x00"))
 				} else {
-					text := fmt.Sprint(n, " ", c.RemoteAddr(), " ", string(said))
+					text := fmt.Sprint(n, " ", c.RemoteAddr(), " ", string(said)+os.Getenv("NAME"))
 					_, _ = c.Write(append(binary.BigEndian.AppendUint32([]byte("Z"), uint32(len(text)+4)), text...))
 				}
 				_ = c.Close()

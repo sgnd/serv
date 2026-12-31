@@ -26,13 +26,14 @@ import (
 // Prepared statements are the exception, since most drivers live by them:
 // the node remembers how each was made, and says it again before it is used.
 
-// OwnStore is what such a client works on. What it is given is all that one
+// OwnStore is what such a client works on. container names the database, as
+// for state.EncodeDatabase. What it is given is all that one
 // connection says, and it gives all that the database answers.
 type OwnStore interface {
 	// Unpaid says why the app is not served now, or nothing.
 	Unpaid() string
 	// AskDatabase keeps nothing of what the connection changes.
-	AskDatabase(said []byte) ([]byte, error)
+	AskDatabase(container string, said []byte) ([]byte, error)
 	// Write carries out an entry of the log: see state.EncodeDatabase.
 	Write(ctx context.Context, entry []byte) (state.Result, error)
 }
@@ -49,6 +50,8 @@ var ownEnd = []byte{'X', 0, 0, 0, 4} // Terminate
 
 // Own is one connection of a client to the Postgres of an app.
 type Own struct {
+	container string // where the database is
+
 	hello []byte            // what the client said first, once it was greeted
 	batch []byte            // the messages since the last answer
 	uses  []string          // the statements named in batch that were made before it
@@ -65,8 +68,10 @@ type step struct {
 	makes []byte // the message, when it makes one
 }
 
-// NewOwn is a connection that was just made.
-func NewOwn() *Own { return &Own{named: map[string][]byte{}} }
+// NewOwn is a connection that was just made, to the database in a container.
+func NewOwn(container string) *Own {
+	return &Own{container: container, named: map[string][]byte{}}
+}
 
 // Greeted reports whether the client has said what it is.
 func (o *Own) Greeted() bool { return o.hello != nil }
@@ -116,7 +121,7 @@ func (o *Own) greet(s OwnStore, out Writer, hello []byte) bool {
 		inform(out, 'E', "FATAL", "53400", why)
 		return false
 	}
-	answer, err := s.AskDatabase(slices.Concat(hello, ownEnd))
+	answer, err := s.AskDatabase(o.container, slices.Concat(hello, ownEnd))
 	if err != nil {
 		inform(out, 'E', "FATAL", "08006", err.Error())
 		return false
@@ -260,10 +265,10 @@ func (o *Own) ask(ctx context.Context, s OwnStore, said []byte, runs bool) (answ
 		return nil, "54000", fmt.Errorf("the message is %d bytes with what goes with it; the most is %d", len(said), state.MaxValue)
 	}
 	if !runs {
-		answer, err = s.AskDatabase(said)
+		answer, err = s.AskDatabase(o.container, said)
 		return answer, "58000", err
 	}
-	res, err := s.Write(ctx, state.EncodeDatabase(said))
+	res, err := s.Write(ctx, state.EncodeDatabase(o.container, said))
 	var refused Refused
 	switch {
 	case errors.As(err, &refused): // the app is stopped: a question of SQL is an entry too

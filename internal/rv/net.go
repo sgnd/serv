@@ -162,13 +162,26 @@ func (m *Machine) Deliver(request []byte, wall uint64) bool {
 	return m.deliver(request, wall, socks, m.first().place, m.front(m.listeners(socks)))
 }
 
-// DeliverTo is Deliver for a connection to another port than that of the
-// front, in whatever container somebody listens there. For who listens it
-// comes from its own computer. It is false too when nobody does.
-func (m *Machine) DeliverTo(port uint64, request []byte, wall uint64) bool {
+// Listening is the places of the containers in which somebody listens on a
+// port, each once and in their order; that of the only container is 0.
+func (m *Machine) Listening(port uint64) []uint64 {
 	_, socks := m.objects()
-	i := slices.IndexFunc(socks, func(s *socket) bool { return s.kind == sockListening && !s.local && s.port == port })
-	return i >= 0 && m.deliver(request, wall, socks, socks[i].place, port)
+	var places []uint64
+	for _, s := range socks {
+		if s.kind == sockListening && !s.local && s.port == port {
+			places = append(places, s.place)
+		}
+	}
+	slices.Sort(places)
+	return slices.Compact(places)
+}
+
+// DeliverTo is Deliver for a connection to another port than that of the
+// front, in the container at a place that Listening gave. For who listens it
+// comes from its own computer.
+func (m *Machine) DeliverTo(place, port uint64, request []byte, wall uint64) bool {
+	_, socks := m.objects()
+	return m.deliver(request, wall, socks, place, port)
 }
 
 func (m *Machine) deliver(request []byte, wall uint64, socks []*socket, place, port uint64) bool {

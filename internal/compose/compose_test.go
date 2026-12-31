@@ -153,25 +153,24 @@ a: it starts when d listens; the health check is not run`
 	}
 }
 
-// Port 5432 is for clients of Postgres, whatever the service is called; one
-// service of an app has it.
+// Port 5432 is for clients of Postgres, whatever the service is called, and
+// leads to the service that has it: a database without one stays closed.
 func TestThePortOfADatabase(t *testing.T) {
 	p, err := read(t, `services:
-  a: {build: ./db, ports: ["7000:5432"]}
-  b: {image: postgres, ports: ["7001:5432"]}
+  a: {image: postgres}
+  b: {build: ./db, ports: ["7000:5432"]}
+  c: {image: postgres, ports: ["7001:5432"]}
+  d: {image: postgres, ports: ["7002:9000"]}
   web: {image: x, ports: ["80:80"]}
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Services[0].Name != "web" || p.Database != 7000 {
-		t.Errorf("requests go to %s, clients of Postgres to port %d", p.Services[0].Name, p.Database)
+	if p.Services[0].Name != "web" || !slices.Equal(p.Databases, []Database{{"b", 7000}, {"c", 7001}}) {
+		t.Errorf("requests go to %s, clients of Postgres to %v", p.Services[0].Name, p.Databases)
 	}
-	if got := strings.Join(p.Notes, "\n"); !strings.Contains(got, "b: its ports are for the other services only") {
+	if got := strings.Join(p.Notes, "\n"); !strings.Contains(got, "d: its ports are for the other services only") {
 		t.Errorf("notes: %s", got)
-	}
-	if p, err = read(t, `services: {a: {image: postgres}, web: {image: x, ports: ["80:80"]}}`); err != nil || p.Database != 0 {
-		t.Errorf("without ports: %+v, %v", p, err)
 	}
 }
 

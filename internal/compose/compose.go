@@ -28,8 +28,17 @@ type Project struct {
 	Name     string
 	Services []Service // in the order of their names; the front is first
 	Chain    *Chain    // where the app lives; nil: a chain in memory
-	Database int       // the port of this computer where clients of its own Postgres reach it; 0: none
 	Notes    []string  // what is in the file and does nothing here
+	// Databases are the services with a Postgres of their own that clients
+	// outside the app reach.
+	Databases []Database
+}
+
+// Database is a service, and the port of this computer that leads to its
+// port 5432.
+type Database struct {
+	Service string
+	Port    int
 }
 
 // Chain is the part "x-serv" of the file.
@@ -265,9 +274,9 @@ func (p *Project) check() error {
 	for i, s := range p.Services {
 		switch {
 		case i == at || s.Kind == Redis || len(s.Ports) == 0:
-		case p.Database == 0 && s.database() != 0:
-			p.Database = s.database()
-			p.Notes = append(p.Notes, fmt.Sprintf("%s: clients of Postgres reach it at 127.0.0.1:%d; each message of theirs is an entry of the log", s.Name, p.Database))
+		case s.database() != 0:
+			p.Databases = append(p.Databases, Database{s.Name, s.database()})
+			p.Notes = append(p.Notes, fmt.Sprintf("%s: clients of Postgres reach it at 127.0.0.1:%d; each message of theirs is an entry of the log", s.Name, s.database()))
 		default:
 			p.Notes = append(p.Notes, s.Name+": its ports are for the other services only")
 		}

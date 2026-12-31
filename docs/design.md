@@ -181,10 +181,11 @@ A client outside the app reaches a Postgres the app brought itself through
 the node, and no connection of it stays open in the machine: that would be
 state with a client on one node only, and a request ends when nothing has
 anything left to do. The node speaks with the client, and makes one entry of
-what the client says until it waits for an answer: its greeting, the message,
-and the end. Every node delivers that to port 5432 as a whole connection, as
-it delivers a request over HTTP to the front, and keeps what it changed when
-the answer is whole. The greeting alone, and a message that executes nothing,
+what the client says until it waits for an answer: its greeting, the message
+and the end, with the name of the container the database is in, so that every
+node means the same one. Every node delivers that to port 5432 as a whole
+connection, as it delivers a request over HTTP to the front, and keeps what
+it changed when the answer is whole. The greeting alone, and a message that executes nothing,
 is a question: it is answered from a copy, and is no entry. The price is that
 a session has no memory; the node only says prepared statements again.
 

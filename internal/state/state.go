@@ -33,7 +33,7 @@ const (
 	OpSiteDel   byte = 11 // path
 	OpSQL       byte = 12 // SQL statements, arguments as a JSON array (may be empty)
 	OpRedis     byte = 13 // how many commands of Redis; for each how many words, and the words
-	OpDatabase  byte = 14 // all that one connection to the app's own Postgres says
+	OpDatabase  byte = 14 // the container of a Postgres the app brought (may be empty), all that one connection to it says
 )
 
 const (
@@ -80,6 +80,9 @@ type Request struct {
 	Time    uint64        // block time of the entry, or the node's clock for a query
 	Sender  chain.Address // account that sent the entry; zero for a query
 	Payload []byte
+	// Container is where the database is that a connection goes to: see
+	// Connector.
+	Container string
 	// Headers are the headers of the request the node passes on, one
 	// "name: value" line each, names in lower case (see ValidHeaders).
 	Headers []byte
@@ -99,7 +102,8 @@ type Starter interface {
 // Connector is a Runner whose apps can bring a database of their own. Connect
 // is Run for one connection to it: the payload of the request is all the
 // client says, and the answer all the database says until it ends the
-// connection.
+// connection. The request names the container of the database; a name that is
+// empty stands for the only one there is, and fails when there are more.
 type Connector interface {
 	Connect(codeHash [32]byte, code []byte, req Request, store Store) ([]byte, error)
 }
@@ -262,9 +266,12 @@ func EncodeCall(payload, headers []byte) []byte {
 	return field(field([]byte{OpCall}, payload), headers)
 }
 
-// EncodeDatabase is one connection to the Postgres an app brought: all that
-// the client says, from its greeting to its end.
-func EncodeDatabase(said []byte) []byte { return field([]byte{OpDatabase}, said) }
+// EncodeDatabase is one connection to the Postgres an app brought, in the
+// container of this name (see Connector): all that the client says, from its
+// greeting to its end.
+func EncodeDatabase(container string, said []byte) []byte {
+	return field(field([]byte{OpDatabase}, []byte(container)), said)
+}
 
 // MaxHeaders is the most bytes of headers a request carries.
 const MaxHeaders = 8 << 10
@@ -453,11 +460,11 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		}
 		return Result{Value: out, Found: true}, nil
 	case OpDatabase:
-		said := r.value()
+		container, said := string(r.container()), r.value()
 		if !r.done() {
 			return Result{}, r.fail()
 		}
-		out, err := m.call(Request{Time: e.Time, Sender: e.Sender, Payload: said}, true, true)
+		out, err := m.call(Request{Time: e.Time, Sender: e.Sender, Container: container, Payload: said}, true, true)
 		if err != nil {
 			return Result{}, err
 		}
@@ -488,7 +495,10 @@ func Check(data []byte) error {
 		r.name()
 		r.value()
 		r.uvarint()
-	case OpBlobPut, OpDatabase:
+	case OpBlobPut:
+		r.value()
+	case OpDatabase:
+		r.container()
 		r.value()
 	case OpRedis:
 		decodeRedis(&r)
@@ -708,8 +718,8 @@ func (m *Machine) Query(payload, headers []byte, now uint64) ([]byte, error) {
 
 // AskDatabase is one connection to the app's own database, as EncodeDatabase
 // is, whose changes are thrown away.
-func (m *Machine) AskDatabase(said []byte, now uint64) ([]byte, error) {
-	return m.call(Request{Time: now, Payload: said}, false, true)
+func (m *Machine) AskDatabase(container string, said []byte, now uint64) ([]byte, error) {
+	return m.call(Request{Time: now, Container: container, Payload: said}, false, true)
 }
 
 // SQLColumns tells the columns a statement answers with and whether it only
@@ -972,6 +982,8 @@ func (r *reader) name() string {
 	}
 	return string(f)
 }
+
+func (r *reader) container() []byte { return r.bytes(MaxKey, "name of a container") }
 
 func (r *reader) value() []byte { return r.bytes(MaxValue, "value") }
 

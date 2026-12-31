@@ -116,11 +116,11 @@ func TestAConnectionToTheDatabase(t *testing.T) {
 	}
 	r, m := node()
 	ask := func(m *state.Machine, said string) (string, error) {
-		out, err := m.AskDatabase([]byte(said), 1700000000)
+		out, err := m.AskDatabase("", []byte(said), 1700000000)
 		return string(out[min(5, len(out)):]), err
 	}
 	write := func(m *state.Machine, said string) (string, error) {
-		res, err := m.Apply(chain.Entry{Time: 1700000000, Data: state.EncodeDatabase([]byte(said))})
+		res, err := m.Apply(chain.Entry{Time: 1700000000, Data: state.EncodeDatabase("", []byte(said))})
 		return string(res.Value[min(5, len(res.Value)):]), err
 	}
 	for i, c := range []struct {
@@ -153,9 +153,40 @@ func TestAConnectionToTheDatabase(t *testing.T) {
 	}
 }
 
+// Of two databases a connection reaches the one it names, whichever comes
+// first; one that names none is refused, on every node alike.
+func TestAConnectionNamesItsDatabase(t *testing.T) {
+	m := state.Machine{Runner: Either{Program: &Runner{}}, SQL: sqldb.Engine{}}
+	for _, e := range state.EncodeApp(neighbours(t, nil, nil, []string{"DO=pg", "NAME= one"}, []string{"DO=pg", "NAME= two"})) {
+		if _, err := m.Apply(chain.Entry{Time: 1700000000, Data: e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ container, want, wrong string }{
+		{"c2", "1 127.0.0.1:1 hi two", ""},
+		{"c1", "1 127.0.0.1:1 hi one", ""},
+		{"c2", "2 127.0.0.1:1 hi two", ""},
+		{"", "", "2 containers of the app listen on port 5432"},
+		{"c0", "", `nobody listens on port 5432 in the container "c0"`},
+		{"c9", "", `no container "c9"`},
+	} {
+		before := m.Root()
+		res, err := m.Apply(chain.Entry{Time: 1700000000, Data: state.EncodeDatabase(c.container, []byte("hi"))})
+		if c.wrong != "" {
+			if !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), c.wrong) || m.Root() != before {
+				t.Errorf("%q: %v, want %q and no change", c.container, err, c.wrong)
+			}
+			continue
+		}
+		if got := string(res.Value[min(5, len(res.Value)):]); got != c.want || err != nil {
+			t.Errorf("%q: %q, %v, want %q", c.container, got, err, c.want)
+		}
+	}
+}
+
 func TestAnAppWithoutADatabase(t *testing.T) {
 	m := state.Machine{Runner: Either{Program: &Runner{}}, SQL: sqldb.Engine{}}
-	if _, err := m.AskDatabase(nil, 1); !errors.Is(err, state.ErrNoApp) {
+	if _, err := m.AskDatabase("", nil, 1); !errors.Is(err, state.ErrNoApp) {
 		t.Errorf("no app: %v", err)
 	}
 	for _, e := range state.EncodeApp(neighbours(t, nil, nil)) {
@@ -163,7 +194,7 @@ func TestAnAppWithoutADatabase(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := m.AskDatabase(nil, 1700000000); !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), "brought no Postgres") {
+	if _, err := m.AskDatabase("", nil, 1700000000); !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), "brought no Postgres") {
 		t.Errorf("nobody listens: %v", err)
 	}
 	for _, e := range state.EncodeApp([]byte("no program")) {
@@ -171,7 +202,7 @@ func TestAnAppWithoutADatabase(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := m.AskDatabase(nil, 1700000000); !errors.Is(err, state.ErrAppFailed) {
+	if _, err := m.AskDatabase("", nil, 1700000000); !errors.Is(err, state.ErrAppFailed) {
 		t.Errorf("an app that is no Linux program: %v", err)
 	}
 }

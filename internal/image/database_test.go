@@ -289,7 +289,7 @@ func fromOutside(t *testing.T, code []byte) {
 		t.Fatal(err)
 	}
 	served := make(chan error, 1)
-	go func() { served <- n.ServeDatabase(ctx, ln) }()
+	go func() { served <- n.ServeDatabase(ctx, ln, "db") }()
 	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 	psql := func(input string, args ...string) string {
 		t.Helper()

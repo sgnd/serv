@@ -126,11 +126,11 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	if err := deployCode(ctx, n, p.Name, code, stdout); err != nil {
 		return err
 	}
-	database := ""
-	if p.Database != 0 {
-		database = "127.0.0.1:" + strconv.Itoa(p.Database)
+	var databases []string
+	for _, d := range p.Databases {
+		databases = append(databases, d.Service+"@127.0.0.1:"+strconv.Itoa(d.Port))
 	}
-	return serve(ctx, n, addresses{web: "127.0.0.1:" + strconv.Itoa(p.Services[0].Ports[0].Host), redis: redis, database: database}, follow, stdout, banner)
+	return serve(ctx, n, addresses{web: "127.0.0.1:" + strconv.Itoa(p.Services[0].Ports[0].Host), redis: redis, databases: databases}, follow, stdout, banner)
 }
 
 // composeEnv gives the variables a compose file can name: those of this
