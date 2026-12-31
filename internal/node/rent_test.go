@@ -533,6 +533,12 @@ func TestANodeLetsGoOfAnAppNobodyPaysFor(t *testing.T) {
 				t.Errorf("a write without a copy: %v", err)
 			}
 
+			// A question that waited for its turn meanwhile is not told that
+			// there is nothing.
+			if err := n.Ask(ctx, func(*state.Machine) {}); !errors.Is(err, errReleased) {
+				t.Errorf("a question without a copy: %v", err)
+			}
+
 			// Paid again: nothing is served of a log that is half read.
 			pay()
 			c.off.Store(true)

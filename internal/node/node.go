@@ -874,5 +874,8 @@ func (n *Node) Ask(ctx context.Context, read func(m *state.Machine)) error {
 		}
 	}
 	n.View(read)
+	if n.released.Load() || n.returning.Load() {
+		return errReleased // the copy went while it waited: what it read may be of none
+	}
 	return nil
 }
