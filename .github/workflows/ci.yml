@@ -168,7 +168,15 @@ jobs:
       # Docker only fetches the image and writes its archive: it runs nothing.
       - name: The image
         run: |
-          docker pull --platform linux/riscv64 "$POSTGRES"
+          # Docker Hub refuses a pull now and then: it is tried again.
+          pull() {
+            for try in 1 2 3 4; do
+              docker pull --platform linux/riscv64 "$1" && return
+              sleep $((try * 15))
+            done
+            return 1
+          }
+          pull "$POSTGRES"
           docker save -o "$RUNNER_TEMP/postgres.tar" "$POSTGRES"
       - name: Run it
         run: SERV_TEST_POSTGRES="$RUNNER_TEMP/postgres.tar" go test -v -timeout 17m -run '^TestPostgresItself$' ./internal/image
@@ -196,9 +204,17 @@ jobs:
       # Docker only fetches the images and writes their archives: it runs nothing.
       - name: The images
         run: |
-          docker pull --platform linux/riscv64 "$PYTHON"
+          # Docker Hub refuses a pull now and then: it is tried again.
+          pull() {
+            for try in 1 2 3 4; do
+              docker pull --platform linux/riscv64 "$1" && return
+              sleep $((try * 15))
+            done
+            return 1
+          }
+          pull "$PYTHON"
           docker save -o "$RUNNER_TEMP/python.tar" "$PYTHON"
-          docker pull --platform linux/riscv64 "$NODE"
+          pull "$NODE"
           docker save -o "$RUNNER_TEMP/node.tar" "$NODE"
       - name: Run them
         run: |
