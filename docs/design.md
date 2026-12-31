@@ -301,6 +301,13 @@ refused before anything is written. A node whose log does not hash to the
 head stops serving the app (`503`, and `"diverged": true` in
 `/_serv/status`) and writes nothing; started anew, it replays the log.
 
+The rent decides whom a node serves, never what the state is: it is in no
+entry and no hash. A node that nobody paid for 30 days after it stopped the
+app lets go of the state, the keys and the compiled code, and applies no
+entry. When the rent is paid it reads the log from the first entry and
+checks it against the head as a new node does; until then it serves nothing
+of the app.
+
 Who owns an app and the head of its log come from the node of the chain
 that serv asks. Given several (`rpc: a,b,c`, or `-rpc a,b,c`), all are asked
 about one block: the newest that all of them hold, by its hash. They must

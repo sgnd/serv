@@ -371,10 +371,23 @@ An app is rented by the hour and paid for in advance, as a server is. The owner 
 serv rent deploy -rpc <url> -token 0x... -floor 1000 -rate 2500   # once: a rent contract
 serv rent pay    -rpc <url> -rent 0x... -contract 0x... -app shop -hours 720   # 30 days; -months 1 is the same
 serv rent status -rpc <url> -rent 0x... -contract 0x... -app shop
-serv node -rpc <url> -contract 0x... -rent 0x... -app shop         # serves while the rent is paid
+serv node -rpc <url> -contract 0x... -rent 0x... -app shop         # serves while the rent is paid, and 3 days more
 ```
 
-`serv rent pay` first prints the account the app belongs to, so a wrong name shows before any money moves. It does not refuse: anyone may pay for any app. In `serv.yaml` the rent contract is `rent:` under `chain:`. A node that asks rent answers `402 Payment Required` once the paid hours are over; `/_serv/status` still says until when the rent was paid. The rate can never be set below the floor the contract was created with. What was paid is not paid back. `-contract` is the log contract the app lives in: the same name in another log is another app. What is not there yet is in [the list of what works](docs/compatibility.md).
+`serv rent pay` first prints the account the app belongs to, so a wrong name shows before any money moves. It does not refuse: anyone may pay for any app. In `serv.yaml` the rent contract is `rent:` under `chain:`. The rate can never be set below the floor the contract was created with. What was paid is not paid back. `-contract` is the log contract the app lives in: the same name in another log is another app. What is not there yet is in [the list of what works](docs/compatibility.md).
+
+What a node that asks rent does when the paid hours end:
+
+| When | The app | `rent` in `/_serv/status` |
+|---|---|---|
+| 7, 3 and 1 days before | Goes on. The node warns in its log, once for each | `ending`, with `rent_warning_days` |
+| For 3 days after the end | Goes on, in grace | `grace` |
+| After the grace | Stopped: visitors get `402 Payment Required`. Whoever reaches the local addresses of the node (`-services`, `-redis`, `-postgres`) can still read the data and take it out; writes are refused | `stopped` |
+| 30 days after it stopped | The node lets go of its copy, and says so in its log 7 days before | `released` |
+
+Paid before the copy is gone, the app is back within seconds. Paid later, the node reads the log from the chain again and serves the app when it is done; until then it answers `503`. Nothing is deleted on the chain. New hours start at the payment, or where the paid hours end when that is later.
+
+`/_serv/status` also has the seconds (Unix time) `paid_until`, `served_until` and `kept_until`. The clock is that of the node, or the time of the newest entry of the app when the chain is ahead. An app that nobody ever paid for is not served, has no grace, and says `never_paid`. A node that is started anew says the newest line again, since it keeps nothing. `serv host` has no local addresses for the services: to take data out, run `serv node -services` for that app.
 
 ## Redis and Postgres clients
 
