@@ -152,7 +152,8 @@ Usage:
         arguments are printed whole. Give the manifest of a private app only
         to those who may read the app: its hash lets others test a guess of
         a value. With -f or -app, or without file, the code is that of
-        serv.yaml.
+        serv.yaml; without file its "build" command is run first, as serv up
+        runs it.
 
   serv verify -rpc url -contract 0x... -app name [-confirmations n]
               [-from-block n] file
