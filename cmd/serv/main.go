@@ -154,6 +154,18 @@ Usage:
         when the file has several. Without file, the app is built as serv up
         builds it. A deploy that broke off goes on when it is run again.
 
+  serv rollback -rpc url -contract 0x... -app name [-to hash] [-check path]
+                [-owner 0x...] [-confirmations n] [-from-block n]
+        Bring back the code an app on a chain ran before. Without -to it
+        writes nothing: it prints the hash of that code and what it costs to
+        bring it back. With -to and that hash it does it: two small entries
+        in the log, whatever the size of the code. The code is tried first on
+        a copy of the data, as new code is; -check names a path it has to
+        answer. The data stays as the newer code left it, and so does the
+        site: only the code goes back. One version is kept, the one before.
+        Every node of the app runs a serv that knows this command: an older
+        one fails every request to the app after it, until it is replaced.
+
   serv manifest [-f serv.yaml] [-app name] [file]
         Print the manifest of the code of an app: its hash, its kind, how it
         starts, and the memory and the services it may use. The same code has
@@ -217,6 +229,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return keyCommand(args[1:], stdout, stderr)
 	case "deploy":
 		return deploy(ctx, args[1:], stdout, stderr)
+	case "rollback":
+		return rollback(ctx, args[1:], stdout, stderr)
 	case "manifest":
 		return manifestCommand(ctx, args[1:], stdout, stderr)
 	case "verify":

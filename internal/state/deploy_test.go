@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/sgnd/serv/internal/chain"
 )
 
 // shaped is a runner that keeps the app running. Its code starts only with the
@@ -75,5 +77,96 @@ func TestATrialChangesNothing(t *testing.T) {
 	}
 	if _, err := (&Machine{}).Try([]byte("a"), []byte("GET /\n"), 1); err == nil {
 		t.Error("a machine that runs nothing says that code answers")
+	}
+}
+
+// A rollback makes the code before the app again, by its hash, on every
+// machine that reads the log; what the newer code wrote stays. The other code
+// can be brought back in the same way.
+func TestTheCodeBeforeComesBack(t *testing.T) {
+	a, b := sha256.Sum256([]byte("a1")), sha256.Sum256([]byte("a2"))
+	log := [][]byte{EncodeKVSet("shape", []byte("a"))}
+	log = append(log, EncodeApp([]byte("a1"))...)
+	log = append(log, EncodeApp([]byte("a2"))...)
+	log = append(log, EncodeKVSet("by the newer", []byte("x")))
+	m, replay := &Machine{Runner: &shaped{}}, &Machine{Runner: &shaped{}}
+	for _, e := range log {
+		apply(t, m, 1, e)
+	}
+	if hash, size, ok := m.Before(); !ok || hash != a || size != 2 {
+		t.Fatalf("before it ran %x of %d bytes (%v), want %x", hash, size, ok, a)
+	}
+	for _, c := range []struct {
+		to     [32]byte
+		answer string
+		before [32]byte
+	}{{a, "a1", b}, {b, "a2", a}} {
+		for _, e := range EncodeApp(BackTo(c.to)) {
+			log = append(log, e)
+			apply(t, m, 1, e)
+		}
+		if hash, ok := m.AppHash(); !ok || hash != c.to || answers(m) != c.answer {
+			t.Errorf("the app is %x and answers %q, want %q", hash, answers(m), c.answer)
+		}
+		if hash, _, _ := m.Before(); hash != c.before {
+			t.Errorf("the code before is %x, want the one that was replaced", hash)
+		}
+	}
+	if v, _ := m.KV("by the newer"); string(v) != "x" {
+		t.Errorf("what the newer code wrote is %q", v)
+	}
+	for _, e := range log {
+		apply(t, replay, 1, e)
+	}
+	if replay.Root() != m.Root() || answers(replay) != answers(m) {
+		t.Error("a machine that replays the log comes to another state")
+	}
+}
+
+// Only the code that ran right before comes back. Another hash, the code of
+// now, or a rollback when there is nothing before, change nothing.
+func TestARollbackToOtherCode(t *testing.T) {
+	m := &Machine{}
+	refused := func(what string, code []byte) {
+		t.Helper()
+		root := m.Root()
+		entries := EncodeApp(BackTo(sha256.Sum256(code)))
+		apply(t, m, 1, entries[0])
+		if _, err := m.Apply(chain.Entry{Time: 1, Data: entries[1]}); !errors.Is(err, ErrNotBefore) {
+			t.Errorf("%s: %v, want ErrNotBefore", what, err)
+		}
+		if m.Root() != root {
+			t.Errorf("%s: the state changed", what)
+		}
+	}
+	refused("no code at all", []byte("a"))
+	deployed(t, m, "a")
+	refused("the code of now, and none before", []byte("a"))
+	deployed(t, m, "b")
+	deployed(t, m, "b") // the same again: the one before is still a
+	refused("the code of now", []byte("b"))
+	refused("code that never ran", []byte("c"))
+	if hash, _, ok := m.Before(); !ok || hash != sha256.Sum256([]byte("a")) {
+		t.Errorf("the code before is %x (%v)", hash, ok)
+	}
+	// Text that is not exactly that of a rollback is code like any other.
+	text := string(BackTo(sha256.Sum256([]byte("a"))))
+	for _, code := range []string{text + "\n", strings.ToUpper(text), strings.Replace(text, "1\n", "2\n", 1), text[:len(text)-1] + " "} {
+		deployed(t, m, code)
+		if hash, _ := m.AppHash(); hash != sha256.Sum256([]byte(code)) {
+			t.Errorf("%q was taken for a rollback", code)
+		}
+	}
+}
+
+// The code before is not in the root: a log that was written when there was no
+// rollback keeps the root it had.
+func TestTheCodeBeforeIsNotInTheRoot(t *testing.T) {
+	one, two := &Machine{}, &Machine{}
+	deployed(t, one, "b")
+	deployed(t, two, "a")
+	deployed(t, two, "b")
+	if one.Root() != two.Root() {
+		t.Error("what ran before changes the root")
 	}
 }

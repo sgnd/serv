@@ -76,6 +76,20 @@ apps:
 - The trial is about the data at that moment. What others write between the trial and the last entry of the deploy it cannot know.
 - An app that does not exist yet is tried without data, before it is created. With several apps in one file, one that comes first may be written before a later one that exists already is tried.
 
+To go back to the code that ran before, without writing it again:
+
+```sh
+SERV_KEY=<private key> serv rollback -rpc <url> -contract 0x... -app shop               # which code, and what it costs; writes nothing
+SERV_KEY=<private key> serv rollback -rpc <url> -contract 0x... -app shop -to <hash>    # does it
+```
+
+It costs two small entries in the log, whatever the size of the code: the log is never cut, and the newer code stays in it. Each node keeps one version, the one before; run it again with the hash of the newer code and that one is back. What to know before:
+
+- **Only the code goes back.** What the newer code wrote stays as it is: stored values, files, the database. So does the site. When the newer code changed the shape of the data, the older one has to cope with it: it is tried on a copy of the data first, with `-check` for a path it has to answer, and refused when it does not start.
+- What the program held in memory is lost, as at every deploy.
+- `serv up` with the newer code in its file deploys that again: put the older code there too.
+- Every node of the app has to run a Serv that knows `serv rollback`. An older one takes the rollback for code it cannot run: from then on every request to the app fails there, with the reason in its log, until a newer Serv is started in its place and reads the log again.
+
 Two deploys of one app at the same time do not mix their code: the deploy that began last becomes the app, and the other stops at its next write and says that another deploy began after it. A deploy that broke off half way changes nothing for the next one.
 
 ### A compose file

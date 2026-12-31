@@ -58,6 +58,18 @@ serv: -check is for a running node; with -chain the file says it, under "check" 
 $ serv deploy -check health app.wasm
 serv: -check: the request new code has to answer is a path such as /health, not "health"
 
+$ serv rollback
+serv: -rpc, -contract and -app are required
+
+$ serv rollback -rpc x -contract x -app shop -to 12
+serv: -to is the hash of the code to bring back: 64 hex digits, as serv rollback without -to prints it
+
+$ serv rollback -rpc x -contract x -app shop -to 
+serv: -to is given and is empty: say what is meant, or leave it out
+
+$ serv rollback shop
+serv: "shop" is not understood; everything is given with a flag
+
 $ serv manifest
 serv: there is no serv.yaml: give the code of an app or the archive of an image, or name the file that describes the app with -f
 

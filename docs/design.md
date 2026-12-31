@@ -349,6 +349,30 @@ of the node for questions, so requests to read go on beside it. It writes no
 entry and changes no hash, and nodes of versions before and after agree on
 every log. What it cannot tell is what others write between it and the commit.
 
+**The rollback.** A machine keeps the code that was the app before the one
+that is, one version, so each app takes up to 128 MiB more of a node's memory.
+It is made from the log like the rest of the state, but is not in the root:
+the root of a log that exists stays what it was. To bring that code back, a
+text of 77 bytes is deployed as code is, in one part and a commit:
+
+```
+serv-back 1
+<SHA-256 of the code before, 64 lower-case hex digits>
+```
+
+A commit of exactly this text makes the code before the app and starts it, and
+the code that was the app is the one before from then on. A hash that is not
+that of the code before changes nothing, on every node. So there is no new
+kind of entry; what is new is the meaning of a commit of this text, which no
+check of code ever let through. A node of a version that does not know it
+does not go on in silence with the newer code, as it would after an entry of
+an unknown kind, which does nothing. It takes the text for the code of the
+app, which is no program and no WebAssembly, and each request to the app fails
+there with that reason. Its state is then another than that of the newer
+nodes; replaced by a newer version, it reads the log from the first entry and
+agrees again. The data is not touched: a state from before cannot come back
+without taking away what visitors wrote since.
+
 ## Private apps
 
 Each app has a data key of 256 bits. An entry is sealed with it before it

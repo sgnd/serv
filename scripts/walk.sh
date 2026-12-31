@@ -16,7 +16,7 @@
 # Walked: the commands at the door, the reading key, serv run, serv dev with
 # the services by hand and serv deploy, serv up in memory, serv up on a chain
 # and a second run of it, serv deploy without a node, serv manifest, serv
-# verify, a second node that the owner named, serv host, and rent. Not walked, with the reason:
+# verify, serv rollback, a second node that the owner named, serv host, and rent. Not walked, with the reason:
 #   - a compose file: Docker builds its images for linux/riscv64, about a
 #     minute and a half under emulation; internal/compose and cmd/serv test it.
 #   - serv court: it judges bare RV64IM machine code, and the repository has no
@@ -312,6 +312,25 @@ has "serv verify of other code" "$(cat "$work/err")" "runs other code"
 expect_exit 1 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app guestbook "$work/guestbook.wasm"
 has "serv verify of a private app by a stranger" "$(cat "$work/err")" "the app is private"
 ok "serv deploy without a node, serv manifest, serv verify"
+
+# --- serv rollback: what it would do first, then the code before is back, and
+# the data the newer code wrote stays. The newer code is the same guestbook
+# with a section of notes at its end, so its hash is another.
+cp "$work/guestbook.wasm" "$work/newer.wasm"
+printf '\000\005\004walk' >>"$work/newer.wasm"
+older=$(sha256sum "$work/guestbook.wasm" | cut -d' ' -f1)
+expect_exit 0 as owner env SERV_KEY=$key0 "$serv" deploy -f "$chain/deploy.yaml" -chain local -app open "$work/newer.wasm"
+has "serv deploy of newer code" "$(cat "$work/out")" "open: code deployed"
+back() { as owner env SERV_KEY=$key0 "$serv" rollback -rpc "$rpc" -contract "$contract" -app open "$@"; }
+expect_exit 0 back
+has "serv rollback names the code" "$(cat "$work/out")" "-to $older"
+has "serv rollback says the cost" "$(cat "$work/out")" "costs 2 entries"
+expect_exit 0 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app open "$work/newer.wasm"
+expect_exit 0 back -to "$older" -check /count
+expect_exit 0 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app open "$work/guestbook.wasm"
+expect_exit 0 back -to "$older"
+has "a second serv rollback" "$(cat "$work/out")" "nothing was written"
+ok "serv rollback"
 
 # --- A node of somebody else: refused unless the owner is named, refused
 # when the owner did not name its reading key, and the same answers when both hold.

@@ -274,22 +274,68 @@ func (n *Node) DeployIf(ctx context.Context, code []byte, path string) ([32]byte
 	if err := n.Try(ctx, code, path); err != nil {
 		return [32]byte{}, err
 	}
+	if committed, err := n.writeApp(ctx, code); err != nil {
+		if committed && errors.Is(err, chain.ErrSent) {
+			n.mu.Lock()
+			n.unsure = sum
+			n.mu.Unlock()
+		}
+		return [32]byte{}, err
+	}
+	return sum, nil
+}
+
+// writeApp writes the entries that make code the app, but for those that are
+// there: a deploy of it that began last may have broken off. committed reports
+// whether it came to the last one, the commit.
+func (n *Node) writeApp(ctx context.Context, code []byte) (committed bool, err error) {
 	entries := state.EncodeApp(code)
 	n.View(func(m *state.Machine) { entries = entries[m.PartsOf(code):] })
 	for i, e := range entries {
 		if _, err := n.Write(ctx, e); err != nil {
 			if i == len(entries)-1 {
-				if errors.Is(err, chain.ErrSent) {
-					n.mu.Lock()
-					n.unsure = sum
-					n.mu.Unlock()
-				}
-				return [32]byte{}, fmt.Errorf("committing the code: %w", err)
+				return true, fmt.Errorf("committing the code: %w", err)
 			}
-			return [32]byte{}, fmt.Errorf("writing the code: %w", err)
+			return false, fmt.Errorf("writing the code: %w", err)
 		}
 	}
-	return sum, nil
+	return true, nil
+}
+
+// RollbackEntries is how many entries Rollback writes: one part, and the commit.
+const RollbackEntries = 2
+
+// Before tells the code that Rollback brings back: its hash and its size. ok
+// is false when the app ran no other code before.
+func (n *Node) Before() (hash [32]byte, size int, ok bool) {
+	n.View(func(m *state.Machine) { hash, size, ok = m.Before() })
+	return hash, size, ok
+}
+
+// Rollback makes the code of hash to the app again, which ran before the one
+// that is. It writes the hash and not the code, and nothing at all when that
+// code is the app already: so it can be run again when its outcome is not
+// known. The data stays as the newer code left it, and before anything is
+// written the code is tried on it as new code is: see Try.
+func (n *Node) Rollback(ctx context.Context, to [32]byte, path string) error {
+	if err := n.settle(ctx); err != nil {
+		return err
+	}
+	if err := n.syncLog(ctx, nil); err != nil {
+		return err
+	}
+	if now, ok := n.AppHash(); ok && now == to {
+		return nil
+	}
+	if before, _, ok := n.Before(); !ok || before != to {
+		return fmt.Errorf("%w: nothing was written", state.ErrNotBefore)
+	}
+	back := state.BackTo(to)
+	if err := n.Try(ctx, back, path); err != nil {
+		return err
+	}
+	_, err := n.writeApp(ctx, back)
+	return err
 }
 
 // CheckPath says why path is none that new code can be asked for before it
@@ -324,7 +370,7 @@ func (n *Node) Try(ctx context.Context, code []byte, path string) error {
 	if err := n.Ask(ctx, func(m *state.Machine) { answer, failed = m.Try(code, payload, n.Now()) }); err != nil {
 		return fmt.Errorf("trying the code: %w", err)
 	}
-	const said = "the code was tried on a copy of the data and is refused; nothing was written, and what ran before goes on"
+	const said = "the code was tried on a copy of the data and is refused; nothing was written, and the app goes on as it is"
 	if failed != nil {
 		return codeRefused{fmt.Errorf("%s: %w", said, failed)}
 	}

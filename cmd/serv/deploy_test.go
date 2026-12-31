@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/evm"
+	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/seal"
 	"github.com/sgnd/serv/internal/state"
 )
@@ -207,6 +210,75 @@ func TestDeployOnAChain(t *testing.T) {
 	}
 	if err := verify("shop", "other.wasm"); err != nil {
 		t.Error(err)
+	}
+}
+
+// serv rollback says what it would do and what it costs, and does it when it
+// is given the hash; a second time it writes nothing.
+func TestRollbackOnAChain(t *testing.T) {
+	url := os.Getenv("SERV_TEST_RPC")
+	if url == "" {
+		t.Skip("SERV_TEST_RPC is not set")
+	}
+	alone(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("SERV_KEY", accountKey)
+	mine, err := dialEVM(ctx, url, "", evm.Reading{}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := mine.Contract().String()
+	one, two := largeApp('a'), largeApp('b')
+	t.Chdir(folderWith(t, map[string]string{
+		"serv.yaml": fmt.Sprintf("chain: {rpc: %q, contract: %q}\napps: {shop: {code: one.wasm}}\n", url, contract),
+		"one.wasm":  string(one), "two.wasm": string(two),
+	}))
+	serv := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := run(ctx, args, &out, &out)
+		return out.String(), err
+	}
+	back := func(args ...string) (string, error) {
+		return serv(append([]string{"rollback", "-rpc", url, "-contract", contract, "-app", "shop"}, args...)...)
+	}
+	count := func() uint64 {
+		t.Helper()
+		n, _, err := mine.Head(ctx, appID("shop"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if out, err := back(); err == nil || !strings.Contains(err.Error(), "there is no app") {
+		t.Errorf("an app that is not there: %v, %s", err, out)
+	}
+	if out, err := serv("deploy", "-chain", "default"); err != nil {
+		t.Fatal(err, out)
+	}
+	if out, err := back(); err == nil || !strings.Contains(err.Error(), "nothing to go back to") {
+		t.Errorf("an app with one version: %v, %s", err, out)
+	}
+	if out, err := serv("deploy", "-chain", "default", "two.wasm"); err != nil {
+		t.Fatal(err, out)
+	}
+	hash, entries := fmt.Sprintf("%x", sha256.Sum256(one)), count()
+	out, err := back()
+	if err != nil || !regexp.MustCompile(`costs 2 entries in the log, at most [1-9][0-9]* wei`).MatchString(out) ||
+		!strings.Contains(out, "-to "+hash) || !strings.Contains(out, "What the newer code wrote stays") || count() != entries {
+		t.Errorf("without -to: %v, %d entries more, %s", err, count()-entries, out)
+	}
+	for i, says := range []string{"runs the code of hash " + hash + " again", "already; nothing was written"} {
+		if out, err := back("-to", hash); err != nil || !strings.Contains(out, says) || count() != entries+node.RollbackEntries {
+			t.Errorf("run %d with -to: %v, %d entries more, %s", i+1, err, count()-entries, out)
+		}
+	}
+	if out, err := serv("verify", "-rpc", url, "-contract", contract, "-app", "shop", "one.wasm"); err != nil {
+		t.Errorf("the app runs other code after the rollback: %v, %s", err, out)
+	}
+	t.Setenv("SERV_KEY", otherKey)
+	if out, err := back("-to", hash); err == nil || !strings.Contains(err.Error(), "belongs to") {
+		t.Errorf("an app of somebody else: %v, %s", err, out)
 	}
 }
 

@@ -710,6 +710,78 @@ func TestCodeIsTriedOnTheDataFirst(t *testing.T) {
 	}
 }
 
+// A rollback writes two entries however large the code is, goes on where it
+// broke off, and writes nothing when the code is back already.
+func TestARollbackIsSmall(t *testing.T) {
+	c := &chain.Mem{}
+	n := New(c, app, chain.Address{0xa}, nil)
+	n.SetCheck(anyCode)
+	for _, b := range []byte("ab") {
+		if _, err := n.Deploy(t.Context(), codeOf(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := sha256.Sum256(codeOf('a'))
+	if hash, size, ok := n.Before(); !ok || hash != a || size != len(codeOf('a')) {
+		t.Fatalf("the code before is %x of %d bytes (%v)", hash, size, ok)
+	}
+	if err := n.Rollback(t.Context(), sha256.Sum256(codeOf('c')), ""); !errors.Is(err, state.ErrNotBefore) || written(t, c) != 8 {
+		t.Errorf("to code that never ran: %v, %d entries, want ErrNotBefore and 8", err, written(t, c))
+	}
+	broken := New(&cutIn{Mem: c, at: 2, then: func() error { return errors.New("the connection broke") }}, app, chain.Address{0xa}, nil)
+	if err := broken.Rollback(t.Context(), a, ""); err == nil {
+		t.Fatal("a rollback whose commit was not written did not fail")
+	}
+	for range 2 {
+		if err := n.Rollback(t.Context(), a, ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := written(t, c); got != 8+RollbackEntries {
+			t.Errorf("%d entries, want 8 of the deploys and %d", got, RollbackEntries)
+		}
+	}
+	for _, e := range state.EncodeApp(state.BackTo(a)) {
+		if len(e) > 256 {
+			t.Errorf("an entry of %d bytes: it does not fit the smallest one of a private app", len(e))
+		}
+	}
+	deploysAgree(t, c, codeOf('a'), n, broken)
+}
+
+// The code before is tried on the data as the newer code left it, and does not
+// come back when it cannot run with it.
+func TestARollbackIsTriedFirst(t *testing.T) {
+	c := &chain.Mem{}
+	n := New(c, app, chain.Address{0xa}, &wanting{})
+	n.SetCheck(anyCode)
+	write := func(shape string) {
+		t.Helper()
+		if _, err := n.Write(t.Context(), state.EncodeKVSet("shape", []byte(shape))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, code := range []string{"a", "b"} {
+		write(code)
+		if _, err := n.Deploy(t.Context(), []byte(code)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, a := n.Status(), sha256.Sum256([]byte("a"))
+	if err := n.Rollback(t.Context(), a, ""); err == nil || !strings.Contains(err.Error(), "the data has another shape") || n.Status() != before {
+		t.Errorf("with data of the newer code: %v; want it refused and nothing written", err)
+	}
+	write("a")
+	if err := n.Rollback(t.Context(), a, "/broken"); err == nil || !strings.Contains(err.Error(), "status 500") {
+		t.Errorf("a path it does not answer: %v", err)
+	}
+	if err := n.Rollback(t.Context(), a, "/"); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := ask(n.Handler(), http.MethodGet, "/", ""); body != "a" {
+		t.Errorf("the app answers %q, want the code before", body)
+	}
+}
+
 // Code that breaks the check is refused, and the node goes on; when it was
 // this computer that failed, the node stops.
 func TestACheckThatBreaks(t *testing.T) {

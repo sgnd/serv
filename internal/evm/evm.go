@@ -340,13 +340,7 @@ func (c *Client) Append(ctx context.Context, app chain.AppID, _ chain.Address, d
 	if len(data) > chain.MaxEntrySize {
 		return chain.Entry{}, fmt.Errorf("%w: %d bytes, limit %d", chain.ErrEntryTooLarge, len(data), chain.MaxEntrySize)
 	}
-	call := slices.Clone(selAppend)
-	call = append(call, app[:]...)
-	call = append(call, word(0x40)...)
-	call = append(call, word(uint64(len(data)))...)
-	call = append(call, data...)
-	call = append(call, make([]byte, (32-len(data)%32)%32)...)
-	r, err := c.transact(ctx, &c.contract, call, nil)
+	r, err := c.transact(ctx, &c.contract, appendCall(app, data), nil)
 	if err != nil {
 		return chain.Entry{}, err
 	}
@@ -356,6 +350,47 @@ func (c *Client) Append(ctx context.Context, app chain.AppID, _ chain.Address, d
 		}
 	}
 	return chain.Entry{}, errors.New("transaction succeeded without an Appended event")
+}
+
+// appendCall is the call that adds data to the log of app.
+func appendCall(app chain.AppID, data []byte) []byte {
+	call := slices.Clone(selAppend)
+	call = append(call, app[:]...)
+	call = append(call, word(0x40)...)
+	call = append(call, word(uint64(len(data)))...)
+	call = append(call, data...)
+	return append(call, make([]byte, (32-len(data)%32)%32)...)
+}
+
+// AppendCost is the most, in wei, that Append of size bytes would take from
+// the account at the price of now. It sends nothing. An account that may not
+// write to app gets the error of the chain.
+func (c *Client) AppendCost(ctx context.Context, app chain.AppID, size int) (*big.Int, error) {
+	if c.key == nil {
+		return nil, ErrNoKey
+	}
+	data := appendCall(app, bytes.Repeat([]byte{0xff}, size)) // a byte of zero would cost less
+	gas, err := c.gas(ctx, map[string]string{"from": c.from.String(), "to": c.contract.String(), "data": "0x" + hex.EncodeToString(data)})
+	if err != nil {
+		return nil, err
+	}
+	_, cost, err := c.price(ctx, new(big.Int), gas, &c.contract, data, new(big.Int))
+	return cost, err
+}
+
+// gas is the gas for a call with a margin for state that moves before a block
+// takes it. The node runs the call, so one that the contract refuses is an
+// error here.
+func (c *Client) gas(ctx context.Context, call map[string]string) (*big.Int, error) {
+	var hexGas string
+	if err := c.rpc(ctx, &hexGas, "eth_estimateGas", call); err != nil {
+		return nil, fmt.Errorf("the chain refused the call: %w", err)
+	}
+	gas, err := parseQuantity(hexGas)
+	if err != nil {
+		return nil, err
+	}
+	return gas.Mul(gas, big.NewInt(12)).Div(gas, big.NewInt(10)), nil
 }
 
 // Forget has the next read of an app begin anew: for a node that starts
@@ -915,20 +950,18 @@ func (c *Client) sendOne(ctx context.Context, to *chain.Address, data []byte, va
 	} else {
 		call["value"] = "0x" + value.Text(16)
 	}
-	var nonceHex, gasHex string
+	var nonceHex string
 	if err := c.rpc(ctx, &nonceHex, "eth_getTransactionCount", c.from.String(), "pending"); err != nil {
 		return "", nil, err
 	}
-	// The node runs the call here, so a revert is reported before any gas is spent.
-	if err := c.rpc(ctx, &gasHex, "eth_estimateGas", call); err != nil {
-		return "", nil, fmt.Errorf("the chain refused the call: %w", err)
-	}
-	nonce, err1 := parseQuantity(nonceHex)
-	gas, err2 := parseQuantity(gasHex)
-	if err := errors.Join(err1, err2); err != nil {
+	gas, err := c.gas(ctx, call) // a revert is reported here, before any gas is spent
+	if err != nil {
 		return "", nil, err
 	}
-	gas.Mul(gas, big.NewInt(12)).Div(gas, big.NewInt(10)) // margin for state that moves before inclusion
+	nonce, err := parseQuantity(nonceHex)
+	if err != nil {
+		return "", nil, err
+	}
 
 	raw, cost, err := c.price(ctx, nonce, gas, to, data, value)
 	if err != nil {

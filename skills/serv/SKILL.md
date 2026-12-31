@@ -41,6 +41,8 @@ To put an app on the chain from a computer that does not serve it, run `serv dep
 
 New code is tried on a copy of the data first, by `serv up` and `serv deploy`: when it does not start, the old code goes on and nothing is paid. Give the app a path that shows it works, `check: /health` in the file (`serv deploy -check /health app.wasm` to a running node): the new code has to answer it with a status from 200 to 399. An app of WebAssembly needs one, since it is not started before a request. When a deploy says that the code was tried and is refused, the reason follows: mend the code, do not take the check out.
 
+When new code turns out wrong, `serv rollback -rpc https://a... -contract 0x... -app shop` prints the hash of the code before and what it costs to bring it back, and writes nothing. Show the user both, and that only the code goes back: what the newer code wrote to the data stays. With `-to` and that hash it is done. Put the older code into the file too, or the next `serv up` deploys the newer one again. Every node of the app has to run a serv that knows this command.
+
 ## Check and pay
 
 To check that an app runs certain code, run `serv verify -rpc https://a...,https://b... -contract 0x... -app shop shop.wasm`. Name two or more nodes of the chain: the answer is as good as they are, and one alone could make it up. It is about the code, not the site or the readers. It names the owner of the app; have the user compare it. It needs no account and writes nothing; of a private app it needs a reading key that can read it. `serv manifest shop.wasm` prints what the code is and how it starts; that text can be given to `serv verify` in place of the code. It prints arguments whole, and its hash lets others test a guess of a variable: give the manifest of a private app only to those who may read the app.
@@ -49,7 +51,7 @@ When the nodes ask rent, `/_serv/status` says how far the end is: `rent` is `pai
 
 ## Ask the user first
 
-- Before anything goes to a public chain, by `serv up` or `serv deploy -chain`. It costs money, and it stays there for good.
+- Before anything goes to a public chain, by `serv up`, `serv deploy -chain` or `serv rollback -to`. It costs money, and it stays there for good.
 - Before a file says `public: true`: everybody can then read the app and all its variables, passwords too, for good.
 - Before a file says `owner:`, `serv node` gets `-owner`, or a line in the list of `serv host` names an account, for an account that is not the user's: what is written then is sealed for the readers that account names.
 - Before `serv rent pay`: it moves money that is not paid back.
