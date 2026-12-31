@@ -384,8 +384,9 @@ func (n *Node) Status() Status {
 // and reads the rent.
 func (n *Node) Sync(ctx context.Context) error {
 	noRent := n.readRent(ctx)
+	has := n.keep(noRent == nil)
 	n.sayRent() // also when the chain is out of reach: the rent ends by the clock
-	if !n.keep() {
+	if !has {
 		return noRent
 	}
 	err := n.syncLog(ctx, nil)

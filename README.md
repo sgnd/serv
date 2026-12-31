@@ -383,7 +383,7 @@ What a node that asks rent does when the paid hours end:
 | 7, 3 and 1 days before | Goes on. The node warns in its log, once for each | `ending`, with `rent_warning_days` |
 | For 3 days after the end | Goes on, in grace | `grace` |
 | After the grace | Stopped: visitors get `402 Payment Required`. Whoever reaches the local addresses of the node (`-services`, `-redis`, `-postgres`) can still read the data and take it out; writes are refused | `stopped` |
-| 30 days after it stopped | The node lets go of its copy, and says so in its log 7 days before | `released` |
+| 30 days after it stopped | The node lets go of its copy, and says so in its log 7 days before. It does so only when the chain just told it that the rent is still not paid; until then the app stays `stopped` | `released` |
 
 Paid before the copy is gone, the app is back within seconds. Paid later, the node reads the log from the chain again and serves the app when it is done; until then it answers `503`. Nothing is deleted on the chain. New hours start at the payment, or where the paid hours end when that is later.
 

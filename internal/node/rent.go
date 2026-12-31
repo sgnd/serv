@@ -119,11 +119,16 @@ func (s RentStage) served() bool { return s > RentNever && s < RentStopped }
 func (s RentStage) readable() bool { return s == RentStopped || s == RentLeaving }
 
 // rentNow is the second up to which the rent is paid, and its stage now.
-// asked is false for a node that asks no rent.
+// asked is false for a node that asks no rent. By the clock alone an app is
+// not released: as long as the node has its copy, it is about to let go.
 func (n *Node) rentNow() (until uint64, stage RentStage, asked bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.paidUntil, RentAt(n.paidUntil, n.Now()), n.rent != nil
+	stage = RentAt(n.paidUntil, n.Now())
+	if stage == RentReleased && !n.released.Load() {
+		stage = RentLeaving
+	}
+	return n.paidUntil, stage, n.rent != nil
 }
 
 // rentStatus adds what the status of the node says of the rent.
@@ -198,11 +203,17 @@ type dropper interface{ Drop(code [32]byte) }
 // that nobody pays for keeping it, and gets the node ready to read the log
 // from its first entry when it is paid again. It reports whether the node has
 // a copy to keep up with the log. The log on the chain stays as it is.
-func (n *Node) keep() bool {
-	_, stage, asked := n.rentNow()
-	release := asked && stage == RentReleased
-	if release == n.released.Load() {
-		return !release
+//
+// read says that the chain just told the rent. Without that nothing is let go
+// of: the rent may be paid by now, and a chain that is out of reach would not
+// give the log back.
+func (n *Node) keep(read bool) bool {
+	n.mu.Lock()
+	release := n.rent != nil && RentAt(n.paidUntil, n.Now()) == RentReleased
+	n.mu.Unlock()
+	released := n.released.Load()
+	if release == released || release && !read {
+		return !released
 	}
 	n.applying.Lock()
 	defer n.applying.Unlock()

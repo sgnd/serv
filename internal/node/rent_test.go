@@ -542,3 +542,62 @@ func TestANodeLetsGoOfAnAppNobodyPaysFor(t *testing.T) {
 		})
 	}
 }
+
+// A node that cannot read the rent keeps its copy, however late it is: the
+// rent may be paid by now. It lets go once the chain says that it is not.
+func TestACopyStaysWhileTheRentCannotBeRead(t *testing.T) {
+	for _, paid := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, c := t.Context(), &cut{}
+			n := New(c, chain.AppID{1}, chain.Address{1}, nil)
+			var until atomic.Uint64
+			var away atomic.Bool
+			until.Store(uint64(time.Now().Unix()) + 3600)
+			if err := n.SetRent(ctx, func(context.Context) (uint64, error) {
+				if away.Load() {
+					return 0, errors.New("the chain is out of reach")
+				}
+				return until.Load(), nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			h := n.Services()
+			if code, body := ask(h, http.MethodPut, "/_serv/kv/a", "1"); code != http.StatusOK {
+				t.Fatalf("PUT: %d %q", code, body)
+			}
+
+			away.Store(true)
+			time.Sleep(40 * 24 * time.Hour)
+			for range 2 {
+				if err := n.Sync(ctx); err == nil {
+					t.Error("a rent that cannot be read was not reported")
+				}
+			}
+			if code, body := ask(h, http.MethodGet, "/_serv/kv/a", ""); code != http.StatusOK || body != "1" {
+				t.Errorf("the owner reads the copy: %d %q", code, body)
+			}
+			if code, _ := ask(h, http.MethodPut, "/_serv/kv/a", "2"); code != http.StatusPaymentRequired {
+				t.Errorf("a write: %d, want 402", code)
+			}
+			if code, _ := ask(n.Handler(), http.MethodGet, "/", ""); code != http.StatusPaymentRequired {
+				t.Errorf("a visitor: %d, want 402", code)
+			}
+			if status := statusOf(t, n); status["rent"] != "stopped" || c.forgot.Load() != 0 {
+				t.Errorf("let go of %d times; the status says %v", c.forgot.Load(), status)
+			}
+
+			away.Store(false)
+			want, forgot := http.StatusPaymentRequired, int32(1)
+			if paid {
+				until.Store(uint64(time.Now().Unix()) + 3600)
+				want, forgot = http.StatusOK, 0
+			}
+			if err := n.Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if code, body := ask(h, http.MethodGet, "/_serv/kv/a", ""); code != want || c.forgot.Load() != forgot {
+				t.Errorf("paid meanwhile %v: %d %q, let go of %d times", paid, code, body, c.forgot.Load())
+			}
+		})
+	}
+}

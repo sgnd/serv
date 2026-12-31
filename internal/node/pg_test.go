@@ -432,11 +432,11 @@ func TestPostgresStartAndLimits(t *testing.T) {
 		t.Errorf("a write that is too large: %s", got)
 	}
 
-	// An app whose rent ran out is not served; settings still answer.
-	if err := n.SetRent(context.Background(), func(context.Context) (uint64, error) { return 1, nil }); err != nil {
+	// An app whose rent was never paid is not served; settings still answer.
+	if err := n.SetRent(context.Background(), func(context.Context) (uint64, error) { return 0, nil }); err != nil {
 		t.Fatal(err)
 	}
-	if got := p.query("SELECT 1"); !strings.Contains(got, "E(ERROR 53400 the rent of this app ran out at 1970-01-01T00:00:01Z") {
+	if got := p.query("SELECT 1"); !strings.Contains(got, "E(ERROR 53400 the rent of this app was never paid") {
 		t.Errorf("unpaid: %s", got)
 	}
 	if got := p.query("INSERT INTO big VALUES ('x')"); !strings.Contains(got, "E(ERROR 53400") || n.Status().Applied != before {
