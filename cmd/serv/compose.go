@@ -17,6 +17,7 @@ import (
 	"github.com/sgnd/serv/internal/compose"
 	"github.com/sgnd/serv/internal/evm"
 	"github.com/sgnd/serv/internal/image"
+	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/seal"
 	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/wasm"
@@ -67,6 +68,13 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 		fmt.Fprintln(stdout, "serv:", note)
 	}
 	onChain := p.Chain != nil && p.Chain.RPC != ""
+	check := ""
+	if p.Chain != nil {
+		check = p.Chain.Check
+	}
+	if err := node.CheckPath(check); err != nil {
+		return fmt.Errorf("%s: x-serv: check: %w", file, err)
+	}
 	var want privacy
 	var owner chain.Address
 	if onChain {
@@ -129,7 +137,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 		reading := evm.Reading{Confirmations: p.Chain.Confirmations, FromBlock: p.Chain.FromBlock}
 		rent, follow = p.Chain.Rent, 2*time.Second
 		if client, err = dialReady(ctx, p.Chain.RPC, p.Chain.Contract, reading, func(client *evm.Client) error {
-			return ready(ctx, client, rent, stdout, parcel{name: p.Name, owner: owner, want: want})
+			return ready(ctx, client, rent, runner(rt), stdout, parcel{name: p.Name, owner: owner, want: want, code: code, check: check})
 		}, stdout); err != nil {
 			return err
 		}
@@ -138,7 +146,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	if err != nil {
 		return err
 	}
-	if err := deployCode(ctx, n, p.Name, code, stdout); err != nil {
+	if err := deployCode(ctx, n, p.Name, code, check, stdout); err != nil {
 		return err
 	}
 	return serve(ctx, n, l, follow, stdout, banner)

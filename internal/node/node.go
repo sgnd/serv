@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -116,7 +117,7 @@ const perApp = 4
 // Rent tells the second up to which the rent of the node's app is paid.
 type Rent func(ctx context.Context) (uint64, error)
 
-// codeRefused is the error of code refused by its size or by the check:
+// codeRefused is the error of code refused by its size, by the check or by the trial:
 // nothing of it was written.
 type codeRefused struct{ error }
 
@@ -235,7 +236,14 @@ func (n *Node) SetReaders(ctx context.Context, readers []seal.Public) (changed b
 // its parts are paid for. Code that is the app already is deployed anew,
 // which starts its program anew; but not when it became the app by what an
 // earlier try sent, whose outcome was not known then.
+//
+// Before anything is written the code is tried on a copy of the data: see Try.
 func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
+	return n.DeployIf(ctx, code, "")
+}
+
+// DeployIf is Deploy for code that has to answer a request for path first.
+func (n *Node) DeployIf(ctx context.Context, code []byte, path string) ([32]byte, error) {
 	if len(code) == 0 || len(code) > state.MaxApp {
 		return [32]byte{}, codeRefused{fmt.Errorf("app code must be 1 to %d bytes", state.MaxApp)}
 	}
@@ -263,6 +271,9 @@ func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 	if now, ok := n.AppHash(); ok && now == sum && (unsure || before != sum) {
 		return sum, nil
 	}
+	if err := n.Try(ctx, code, path); err != nil {
+		return [32]byte{}, err
+	}
 	entries := state.EncodeApp(code)
 	n.View(func(m *state.Machine) { entries = entries[m.PartsOf(code):] })
 	for i, e := range entries {
@@ -279,6 +290,48 @@ func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 		}
 	}
 	return sum, nil
+}
+
+// CheckPath says why path is none that new code can be asked for before it
+// becomes the app. An empty one asks for nothing.
+func CheckPath(path string) error {
+	if path == "" {
+		return nil
+	}
+	if len(path) > maxCheckPath || path[0] != '/' || strings.ContainsFunc(path, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return fmt.Errorf("the request new code has to answer is a path such as /health, not %.80q", path)
+	}
+	return nil
+}
+
+const maxCheckPath = 1024
+
+// Try says why code would not do as the app, with the data as this node has
+// it now: it is started on a copy of the data, which is thrown away, and
+// writes nothing. Code does not do when it does not start, or when path is
+// given and the code does not answer a GET for it with a status from 200 to
+// 399. The site is not looked at. Between a trial and a deploy others may
+// write: what the code does then, a trial cannot tell.
+func (n *Node) Try(ctx context.Context, code []byte, path string) error {
+	if err := CheckPath(path); err != nil {
+		return codeRefused{err}
+	}
+	var payload, answer []byte
+	if path != "" {
+		payload = []byte(http.MethodGet + " " + path + "\n")
+	}
+	var failed error
+	if err := n.Ask(ctx, func(m *state.Machine) { answer, failed = m.Try(code, payload, n.Now()) }); err != nil {
+		return fmt.Errorf("trying the code: %w", err)
+	}
+	const said = "the code was tried on a copy of the data and is refused; nothing was written, and what ran before goes on"
+	if failed != nil {
+		return codeRefused{fmt.Errorf("%s: %w", said, failed)}
+	}
+	if status := answeredWith(answer); path != "" && (status < 200 || status > 399) {
+		return codeRefused{fmt.Errorf("%s: it answers GET %s with status %d, and has to with one from 200 to 399", said, path, status)}
+	}
+	return nil
 }
 
 // settler is a chain.Chain that can wait until all that its account sent

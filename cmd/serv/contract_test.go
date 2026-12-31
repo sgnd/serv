@@ -113,6 +113,8 @@ func TestOutputErrors(t *testing.T) {
 		{"deploy", "-app", "shop", "app.wasm"},
 		{"deploy", "-chain", "main", ""},
 		{"deploy", "-chain", "main", "-app", "", "app.wasm"},
+		{"deploy", "-chain", "main", "-check", "/health", "app.wasm"},
+		{"deploy", "-check", "health", "app.wasm"},
 		{"manifest"},
 		{"manifest", "-app", "shop", ""},
 		{"manifest", "-app", ""},

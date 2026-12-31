@@ -61,6 +61,25 @@ func TestAllIsAskedBeforeAnythingIsPaid(t *testing.T) {
 	})
 }
 
+// The code of an app that does not exist yet is tried before the app is
+// created: a program that ends without an answer is not paid for.
+func TestNewCodeIsTriedBeforeTheAppIsCreated(t *testing.T) {
+	alone(t)
+	t.Setenv("SERV_KEY", accountKey)
+	url, asked := askedChain(t, chain.Address{})
+	t.Chdir(folderWith(t, map[string]string{
+		"serv.yaml": fmt.Sprintf("chain: {rpc: %q, contract: %q}\napps: {shop: {listen: \"127.0.0.1:0\", code: program, check: /health}}\n", url, chain.Address{9}),
+		"program":   string(linuxCode),
+	}))
+	for _, args := range [][]string{{"up"}, {"deploy", "-chain", "default"}} {
+		err := run(t.Context(), args, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "tried on a copy of the data and is refused") {
+			t.Errorf("serv %v: %v; want the code to be refused", args, err)
+		}
+	}
+	onlyAsked(t, asked())
+}
+
 // onlyAsked checks that a chain was asked, and nothing was made ready to be sent.
 func onlyAsked(t *testing.T, methods []string) {
 	t.Helper()

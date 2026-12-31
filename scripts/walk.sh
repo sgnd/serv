@@ -194,6 +194,12 @@ expect_exit 0 "$serv" deploy -node http://127.0.0.1:7377 "$work/guestbook.wasm"
 has "serv deploy" "$(cat "$work/out")" "deployed, code hash"
 expect_exit 1 "$serv" deploy -node http://127.0.0.1:7377 "$work/input.txt"
 a=http://127.0.0.1:7378
+# New code is tried first: a path it does not answer well leaves all as it is.
+expect_exit 0 "$serv" deploy -node http://127.0.0.1:7377 -check /count "$work/guestbook.wasm"
+applied=$(curl -sS "$s/status" | jq .applied)
+expect_exit 1 "$serv" deploy -node http://127.0.0.1:7377 -check /nothing-here "$work/guestbook.wasm"
+has "serv deploy of code that fails its check" "$(cat "$work/err")" "GET /nothing-here with status 404"
+same "entries after code that was refused" "$(curl -sS "$s/status" | jq .applied)" "$applied"
 same "sign" "$(req POST "$a/sign" hello)" 200; same "sign number" "$(body)" 1
 same "an empty message" "$(req POST "$a/sign" '')" 400
 same "a call that fails" "$(req POST "$a/crash" x)" 422

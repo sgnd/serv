@@ -49,6 +49,7 @@ type Chain struct {
 	Front    string   `yaml:"front"`   // the service requests from outside go to
 	Public   bool     `yaml:"public"`  // everybody can read it on the chain
 	Readers  []string `yaml:"readers"` // who else can read a private one: public reading keys, or files with one
+	Check    string   `yaml:"check"`   // a path the app has to answer, on a copy of its data, before an update
 	Owner    string   `yaml:"owner"`   // the account the app belongs to, when it is not the one serv up writes with
 	// How the chain is read: see evm.Reading.
 	Confirmations uint64         `yaml:"confirmations"`

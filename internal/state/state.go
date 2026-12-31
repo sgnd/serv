@@ -436,15 +436,7 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		if sum != want {
 			return Result{}, ErrBadApp
 		}
-		m.set(pApp+"code", code)
-		m.set(pApp+"hash", sum[:])
-		m.data.del(pApp + "process") // of the code that was the app before
-		if s, ok := m.Runner.(Starter); ok {
-			tx := &overlay{m: m, writes: make(map[string][]byte), now: e.Time}
-			if start(s, sum, code, e.Time, tx) {
-				tx.commit()
-			}
-		}
+		m.become(sum, code, e.Time)
 		return Result{Value: sum[:], Found: true}, nil
 	case OpCall:
 		payload, headers := r.value(), r.value()

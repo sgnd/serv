@@ -37,6 +37,12 @@ An app on a chain is private: only its owner and the readers the owner names can
 
 To put an app on the chain from a computer that does not serve it, run `serv deploy -chain default` in the folder of `serv.yaml`: it writes what `serv up` would write, and ends. `serv deploy -chain test` takes the chain of that name under `chains:`, and `-app` names the app when the file has several. It spends money as `serv up` does, but makes no log contract: it refuses a chain without `contract`, which `serv up` makes and prints. When it ends early, run the same command again. Without `-chain`, `serv deploy app.wasm` gives the code to a running node.
 
+## Update an app
+
+New code is tried on a copy of the data first, by `serv up` and `serv deploy`: when it does not start, the old code goes on and nothing is paid. Give the app a path that shows it works, `check: /health` in the file (`serv deploy -check /health app.wasm` to a running node): the new code has to answer it with a status from 200 to 399. An app of WebAssembly needs one, since it is not started before a request. When a deploy says that the code was tried and is refused, the reason follows: mend the code, do not take the check out.
+
+## Check and pay
+
 To check that an app runs certain code, run `serv verify -rpc https://a...,https://b... -contract 0x... -app shop shop.wasm`. Name two or more nodes of the chain: the answer is as good as they are, and one alone could make it up. It is about the code, not the site or the readers. It names the owner of the app; have the user compare it. It needs no account and writes nothing; of a private app it needs a reading key that can read it. `serv manifest shop.wasm` prints what the code is and how it starts; that text can be given to `serv verify` in place of the code. It prints arguments whole, and its hash lets others test a guess of a variable: give the manifest of a private app only to those who may read the app.
 
 When the nodes ask rent, `/_serv/status` says how far the end is: `rent` is `paid`, `ending` (with `rent_warning_days`), `grace`, `stopped`, `released` or `never_paid`, and `paid_until`, `served_until` and `kept_until` are Unix seconds. Tell the user at `ending`. At `stopped` the data can still be read at the local addresses of the node, until `kept_until`; writes are refused. Paying brings the app back at every stage.
@@ -55,5 +61,6 @@ When the nodes ask rent, `/_serv/status` says how far the end is: `rent` is `pai
 | It says | It means |
 |---|---|
 | does not listen on the port requests go to | The program ended or waits for something; its last output follows |
+| the code was tried on a copy of the data and is refused | The new code does not start with the data of the app, or does not answer its `check:` path; the old code goes on. The reason follows |
 | did not answer in N steps | One request did more work than is allowed |
 | the image is for the processor "amd64", or an error of Docker for linux/riscv64 | That image does not exist for the processor of serv; look for an Alpine or Debian based one |

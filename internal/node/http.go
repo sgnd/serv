@@ -43,7 +43,8 @@ func (n *Node) Handler() http.Handler {
 //	GET  /_serv/queue/{name}   POST /_serv/queue/{name}  POST /_serv/queue/{name}/pop
 //	POST /_serv/blob           GET /_serv/blob/{sha256 hex}
 //	/_serv/s3/{bucket}/{key}   the S3 API (see s3.go)
-//	POST /_serv/deploy         the app's code (WebAssembly); answers with its hash
+//	POST /_serv/deploy         the app's code; answers with its hash. With ?check=<path>
+//	                           the code has to answer a GET for that path first
 //
 // The handler has no sign-in: whoever reaches it reads and changes all of the
 // app, and writes with the node's account. It is for a local address only,
@@ -145,15 +146,17 @@ func (n *Node) Services() http.Handler {
 			return
 		}
 		answer := unhurried(w)
-		sum, err := n.deployAsked(r.Context(), code)
+		sum, err := n.deployAsked(r.Context(), code, r.URL.Query().Get("check"))
 		answer()
 		if refused := (codeRefused{}); errors.As(err, &refused) {
 			http.Error(w, refused.Error(), http.StatusUnprocessableEntity)
 			return
 		}
-		if errors.Is(err, state.ErrOtherDeploy) {
-			http.Error(w, state.ErrOtherDeploy.Error(), http.StatusConflict)
-			return
+		for _, conflict := range []error{state.ErrOtherDeploy, errOtherCheck} {
+			if errors.Is(err, conflict) {
+				http.Error(w, conflict.Error(), http.StatusConflict)
+				return
+			}
 		}
 		if err != nil {
 			http.Error(w, "the deploy stopped; the node's log has the reason. Give the same code again: it goes on from there", http.StatusBadGateway) // the error may hold the RPC address
@@ -196,30 +199,41 @@ func (n *Node) writeAsked(w http.ResponseWriter, r *http.Request, entry []byte) 
 // deployRun is a deploy that was asked for over HTTP.
 type deployRun struct {
 	done chan struct{} // closed when it ended
+	path string        // what the code has to answer first
 	sum  [32]byte
 	err  error
 }
+
+// errOtherCheck is for who asks for a deploy that is in work, with another
+// path to answer: its outcome would say nothing about that path.
+var errOtherCheck = errors.New("a deploy of this code is in work that has another path to answer, or none: ask again when it is done")
 
 // deployAsked is Deploy for a request over HTTP. The deploy goes on when who
 // asked for it goes away: a part of it is of no use, and is paid for. Who asks
 // for the same code again gets the outcome of that deploy, also after it
 // ended, unless somebody was told before or the app is other code by now.
-func (n *Node) deployAsked(ctx context.Context, code []byte) ([32]byte, error) {
+//
+// path is what the code has to answer first: see DeployIf.
+func (n *Node) deployAsked(ctx context.Context, code []byte, path string) ([32]byte, error) {
 	key := sha256.Sum256(code)
 	n.mu.Lock()
 	current, _ := n.AppHash()
 	for k, r := range n.deploys {
 		select {
 		case <-r.done:
-			if r.err != nil || k != current { // it says nothing of the app as it is
+			if r.err != nil || k != current || k == key && r.path != path { // it says nothing of the app as it is, or of path
 				delete(n.deploys, k)
 			}
 		default:
 		}
 	}
 	run := n.deploys[key]
+	if run != nil && run.path != path {
+		n.mu.Unlock()
+		return [32]byte{}, errOtherCheck
+	}
 	if run == nil {
-		run = &deployRun{done: make(chan struct{})}
+		run = &deployRun{done: make(chan struct{}), path: path}
 		if n.deploys == nil {
 			n.deploys = map[[32]byte]*deployRun{}
 		}
@@ -227,7 +241,7 @@ func (n *Node) deployAsked(ctx context.Context, code []byte) ([32]byte, error) {
 		// It ends when the chain has answered, or with the process.
 		go func() {
 			defer close(run.done)
-			if run.sum, run.err = n.Deploy(context.WithoutCancel(ctx), code); run.err != nil {
+			if run.sum, run.err = n.DeployIf(context.WithoutCancel(ctx), code, path); run.err != nil {
 				slog.Error("a deploy stopped", "err", run.err)
 				return
 			}
@@ -527,6 +541,17 @@ func appAnswer(w http.ResponseWriter, out []byte) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	_, _ = w.Write(out)
+}
+
+// answeredWith is the status that appAnswer gives what an app answered.
+func answeredWith(out []byte) int {
+	head, _, _ := bytes.Cut(out, []byte("\n"))
+	if len(head) == 3 || len(head) > 4 && head[3] == ' ' {
+		if status, err := strconv.Atoi(string(head[:3])); err == nil && status >= 200 && status <= 599 {
+			return status
+		}
+	}
+	return http.StatusOK
 }
 
 // unknownOutcome is what a client is told of a write whose outcome is not known. The

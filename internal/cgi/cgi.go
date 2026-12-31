@@ -54,6 +54,7 @@ type kept struct {
 	pack    *pack    // the code that was started, read
 	broken  error    // why it could not be read
 	server  *server  // the program while it waits for a request; nil: it is started for every request
+	unready error    // why there is no server, unless the program ended well
 }
 
 // server is a program that waits for a request.
@@ -278,6 +279,15 @@ func (e Either) Process() []byte {
 func (e Either) Start(hash [32]byte, code []byte, now uint64, store state.Store) bool {
 	s, ok := e.Program.(state.Starter)
 	return ok && IsProgram(code) && s.Start(hash, code, now, store)
+}
+
+// Unready implements state.Reporter for a Linux program: other code is not
+// started before its first request.
+func (e Either) Unready(hash [32]byte, code []byte) error {
+	if r, ok := e.Program.(state.Reporter); ok && IsProgram(code) {
+		return r.Unready(hash, code)
+	}
+	return nil
 }
 
 // Picture implements state.Pictured.

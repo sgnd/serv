@@ -287,6 +287,7 @@ func TestTheFileIsCheckedBeforeTheChain(t *testing.T) {
 		{"no site", "", "site: sote", "sote"},
 		{"a site with a name that is too long", "", "site: long", "too long"},
 		{"a reader that is no key", "", "readers: [nobody.pub]", "nobody.pub"},
+		{"a check that is no path", "", "check: health", "a path such as /health"},
 		{"public, and readers", "", "public: true, readers: [nobody.pub]", `"readers" says nothing`},
 		{"an owner that is no address", "", "owner: me", "owner"},
 		{"a rent contract that is no address", ", rent: \"0x12\"", "site: site", "the address of the rent contract"},
@@ -410,7 +411,7 @@ func TestADeployThatFindsNoNode(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Chdir(folderWith(t, map[string]string{"serv.yaml": c.chains + "apps: {a: {code: app.wasm}}\n", "app.wasm": string(app())}))
-			failed := giveNode(t.Context(), nobody, "app.wasm", io.Discard)
+			failed := giveNode(t.Context(), nobody, "app.wasm", "", io.Discard)
 			if failed == nil {
 				t.Fatal("a node that is not there took the code")
 			}

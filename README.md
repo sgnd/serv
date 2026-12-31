@@ -50,6 +50,7 @@ apps:
 | `build`, `build_env` | Command that builds the code, and extra environment for it |
 | `code` | The WebAssembly file of the app |
 | `site` | Folder of the static site |
+| `check` | A path of the app, such as `/health`, that new code has to answer before it becomes the app (see "An update"). Absent: it only has to start |
 | `chain` | `rpc` and `contract` of an EVM chain; `confirmations` and `from_block` when it is not a local one (see "On an EVM chain"). Absent: a chain held in memory, lost on exit |
 | `chains` | More chains, each under a name of yours, with the same keys as `chain`; for `serv deploy -chain <name>` (see "Deploy without a node") |
 
@@ -58,6 +59,22 @@ apps:
 What only the chain or your computer can tell is asked before the first transaction too, for every app of the file: whether the addresses it listens on are free, whether each address under `rpc` answers, whom each app belongs to, whether its rent can be read, and whether there is a reading key. So a mistake in the second app is found before the first is paid for, and before a new log contract is.
 
 Run `serv up` again after a change: only files and code that changed are written.
+
+### An update
+
+New code is tried before it is written. The node that deploys starts it on a copy of the data the app has at that moment, and throws the copy away. When the code does not start, or does not answer a `GET` for the path under `check` with a status from 200 to 399, the deploy ends with the reason: nothing was written or paid for, and the code before goes on.
+
+```yaml
+apps:
+  shop:
+    code: shop.wasm
+    check: /health    # in a compose file under x-serv; serv deploy -check /health to a running node
+```
+
+- A server has to come to listen. A program that is started for every request, and ends with an error when there is none, has to answer `GET /` with any status. A module of WebAssembly is not started before its first request: name a `check` for it.
+- The path is asked of the code, not of the site.
+- The trial is about the data at that moment. What others write between the trial and the last entry of the deploy it cannot know.
+- An app that does not exist yet is tried without data, before it is created. With several apps in one file, one that comes first may be written before a later one that exists already is tried.
 
 Two deploys of one app at the same time do not mix their code: the deploy that began last becomes the app, and the other stops at its next write and says that another deploy began after it. A deploy that broke off half way changes nothing for the next one.
 
@@ -81,6 +98,7 @@ x-serv:
   front: web                # the service requests from outside go to, when several have ports
   readers: [node.pub]       # who else can read the app; see "Who can read an app"
   owner: "0x..."            # the account the app belongs to, when it is not yours
+  check: /health            # a path the app has to answer before an update; see "An update"
   # public: true            # instead of readers: everybody can read it, the images and all variables too
 ```
 

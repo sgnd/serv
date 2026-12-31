@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/sgnd/serv/internal/compose"
 	"github.com/sgnd/serv/internal/evm"
 	"github.com/sgnd/serv/internal/image"
+	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/wasm"
 )
@@ -42,6 +44,7 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	nodeURL := fs.String("node", localNode, "address of the services of a running node that writes the code")
 	chainName := fs.String("chain", "", "write the app to this chain without a node of your own: a name under \"chains\" in serv.yaml, or "+defaultChain+" for the one under \"chain\"")
 	file := fs.String("f", appsFile, "with -chain: file that names the chain and describes the app")
+	check := fs.String("check", "", "path the code has to answer with a status from 200 to 399, on a copy of the data, before it becomes the app; empty: it only has to start")
 	app := fs.String("app", "", "with -chain: name of the app in the file; empty: the only one it has")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -56,12 +59,14 @@ func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		return errors.New("-node has a running node write the code, and -chain writes it without one: give one of them")
 	case !given["chain"] && (given["f"] || given["app"]):
 		return errors.New("-f and -app go with -chain, which writes an app of serv.yaml to a chain")
+	case given["chain"] && given["check"]:
+		return errors.New("-check is for a running node; with -chain the file says it, under \"check\" of the app")
 	case fs.NArg() > 1, !given["chain"] && fs.NArg() != 1:
 		return errors.New("give one file: serv deploy app.wasm, or image.tar")
 	case given["chain"]:
 		return deployOnChain(ctx, *file, *chainName, *app, fs.Arg(0), stdout, stderr)
 	}
-	err := giveNode(ctx, *nodeURL, fs.Arg(0), stdout)
+	err := giveNode(ctx, *nodeURL, fs.Arg(0), *check, stdout)
 	if !given["node"] {
 		err = tellOfChain(err)
 	}
@@ -182,7 +187,7 @@ func deployOnChain(ctx context.Context, file, chainName, name, given string, std
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
 	client, err := dialReady(ctx, at.RPC, at.Contract, at.reading(), func(client *evm.Client) error {
-		return ready(ctx, client, at.Rent, stdout, p)
+		return ready(ctx, client, at.Rent, runner(rt), stdout, p)
 	}, stdout)
 	if err != nil {
 		return err
@@ -242,8 +247,12 @@ func readCode(ctx context.Context, file string, log io.Writer) ([]byte, error) {
 	return code, nil
 }
 
-// giveNode has the running node at nodeURL deploy the code of file.
-func giveNode(ctx context.Context, nodeURL, file string, stdout io.Writer) error {
+// giveNode has the running node at nodeURL deploy the code of file, once it
+// answers a request for the path check there; empty: once it starts.
+func giveNode(ctx context.Context, nodeURL, file, check string, stdout io.Writer) error {
+	if err := node.CheckPath(check); err != nil {
+		return fmt.Errorf("-check: %w", err)
+	}
 	code, err := readCode(ctx, file, stdout)
 	if err != nil {
 		return err
@@ -251,7 +260,11 @@ func giveNode(ctx context.Context, nodeURL, file string, stdout io.Writer) error
 	if err := checkCode(code); err != nil { // the node writes what it is given at once
 		return fmt.Errorf("%s: %w", file, err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(nodeURL, "/")+"/_serv/deploy", bytes.NewReader(code))
+	at := strings.TrimRight(nodeURL, "/") + "/_serv/deploy"
+	if check != "" {
+		at += "?check=" + url.QueryEscape(check)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, at, bytes.NewReader(code))
 	if err != nil {
 		return err
 	}

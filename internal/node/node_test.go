@@ -626,6 +626,90 @@ func TestDeployChecksTheCode(t *testing.T) {
 	})
 }
 
+// wanting is a runner whose code starts only with the data it wants: the
+// stored value "shape" is its first byte. It answers its code, and "/broken"
+// with an error.
+type wanting struct{ up bool }
+
+func (w *wanting) Start(_ [32]byte, code []byte, _ uint64, store state.Store) bool {
+	shape, _ := store.Get("shape")
+	w.up = len(shape) == 1 && shape[0] == code[0]
+	return w.up
+}
+
+func (w *wanting) Unready([32]byte, []byte) error {
+	if !w.up {
+		return errors.New("the data has another shape")
+	}
+	return nil
+}
+
+func (w *wanting) Picture() state.Runner { c := *w; return &c }
+
+func (w *wanting) Run(_ [32]byte, code []byte, req state.Request, _ state.Store) ([]byte, error) {
+	switch {
+	case !w.up:
+		return nil, errors.New("it does not run")
+	case bytes.HasPrefix(req.Payload, []byte("GET /broken")):
+		return []byte("500 text/plain\nno"), nil
+	}
+	return append([]byte("200 text/plain\n"), code...), nil
+}
+
+// New code is tried on the data the app has. Code that does not start with it,
+// or does not answer what it is asked, is refused before anything is written,
+// and the code before it goes on.
+func TestCodeIsTriedOnTheDataFirst(t *testing.T) {
+	logged(t)
+	ch := &chain.Mem{}
+	n := New(ch, app, chain.Address{0xa}, &wanting{})
+	n.SetCheck(anyCode)
+	if _, err := n.Write(t.Context(), state.EncodeKVSet("shape", []byte("a"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.Deploy(t.Context(), []byte("a, the first")); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(n.Services())
+	t.Cleanup(srv.Close)
+	post := func(query, code string) (int, string) {
+		t.Helper()
+		resp, err := srv.Client().Post(srv.URL+"/_serv/deploy"+query, "application/wasm", strings.NewReader(code))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		said, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(said)
+	}
+	before, entries := n.Status(), written(t, ch)
+	for _, c := range []struct{ name, query, code, says string }{
+		{"it does not start with this data", "", "b, for other data", "the data has another shape"},
+		{"it answers with an error", "?check=/broken", "a, the second", "GET /broken with status 500"},
+		{"no path", "?check=broken", "a, the second", "a path such as /health"},
+		{"a path with a line end", "?check=/a%0Ab", "a, the second", "a path such as /health"},
+	} {
+		if status, said := post(c.query, c.code); status != http.StatusUnprocessableEntity || !strings.Contains(said, c.says) {
+			t.Errorf("%s: %d %q; want 422 and %q", c.name, status, said, c.says)
+		}
+		if n.Status() != before || written(t, ch) != entries {
+			t.Errorf("%s: something was written", c.name)
+		}
+		if status, body := ask(n.Handler(), http.MethodGet, "/", ""); status != http.StatusOK || body != "a, the first" {
+			t.Errorf("%s: the app answers %d %q, want the code before to go on", c.name, status, body)
+		}
+	}
+	if status, said := post("?check=/health", "a, the second"); status != http.StatusOK {
+		t.Fatalf("code that starts and answers: %d %q", status, said)
+	}
+	if _, body := ask(n.Handler(), http.MethodGet, "/", ""); body != "a, the second" {
+		t.Errorf("the app answers %q after the deploy", body)
+	}
+}
+
 // Code that breaks the check is refused, and the node goes on; when it was
 // this computer that failed, the node stops.
 func TestACheckThatBreaks(t *testing.T) {

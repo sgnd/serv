@@ -336,6 +336,19 @@ block, so one that answers right is enough. Without `confirmations` that is the
 newest block, which a chain can take back. A private app is checked by those who can read it, since a hash in
 the open would let everybody test a guess.
 
+## A safe update
+
+**The trial.** A commit of code in the log makes it the app, whether it starts
+or not, and every node has to do the same with a log that exists. So the log
+is not where code is refused: the node that deploys tries it before it writes
+anything (`Node.Try`, `Machine.Try`). A picture of the state costs nothing to
+make. The code becomes the app of that picture by the same steps as on a
+commit, on the block time the node reads now, and is asked for a path when the
+owner names one. Then the picture is dropped. A trial takes one of the turns
+of the node for questions, so requests to read go on beside it. It writes no
+entry and changes no hash, and nodes of versions before and after agree on
+every log. What it cannot tell is what others write between it and the commit.
+
 ## Private apps
 
 Each app has a data key of 256 bits. An entry is sealed with it before it

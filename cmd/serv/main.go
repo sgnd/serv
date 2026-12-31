@@ -89,9 +89,12 @@ Usage:
         The services of a compose file become one app; docker builds them.
         The code of every app is checked first, as every node checks it
         before the first call: what fails is refused with the reason, and
-        nothing is written. Run it again after a change: only what changed
-        is written. An app of another account is written into only when the
-        file names it under "owner".
+        nothing is written. New code is then tried on a copy of the data of
+        the app: when it does not start, or does not answer the path under
+        "check", what ran before goes on, and the code is not paid for.
+        Run it again after a change: only what changed is written. An app of
+        another account is written into only when the file names it under
+        "owner".
 
   serv run [-input file] [-limit steps] program [arguments]
         Run a program in serv's own machine (RISC-V). The program is an
@@ -133,12 +136,14 @@ Usage:
         that runs it. Give this key to the owner of an app to be named. The
         secret part is in a file only you can read, or in SERV_READ_KEY.
 
-  serv deploy [-node url] file
+  serv deploy [-node url] [-check path] file
   serv deploy -chain name [-f serv.yaml] [-app name] [file]
         Put the code of an app on a chain; every node of the app then runs it.
         file is WebAssembly, a Linux program for RISC-V, a package, or the
         archive of a container image. Code the check of a node refuses is
-        refused first, with the reason, and nothing is written.
+        refused first, with the reason, and nothing is written. New code is
+        tried on a copy of the data of the app, as serv up does. -check names
+        a path it has to answer; with -chain the file says it, under "check".
         Without -chain: give it to a running node, at its -services address
         (http://127.0.0.1:7377 without -node), and the node writes it.
         With -chain: write it without a node of your own, with the account of
@@ -284,7 +289,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
 	want := privacy{public: *public, keep: true}
 	client, err := dialReady(ctx, *rpc, *contractHex, *reading, func(client *evm.Client) error {
-		return ready(ctx, client, *rent, stdout, parcel{name: *app, owner: owner, want: want})
+		return ready(ctx, client, *rent, runner(rt), stdout, parcel{name: *app, owner: owner, want: want})
 	}, stdout)
 	if err != nil {
 		return err
@@ -555,9 +560,12 @@ func dial(ctx context.Context, rpc, key, contractHex string, reading evm.Reading
 
 // ready checks of all the apps, before the first of them is paid for, what
 // only the chain and this computer can tell: that each belongs to the account
-// it has to, that its rent can be read, and that there is a reading key. A
+// it has to, that its rent can be read, and that there is a reading key. Then
+// it tries the code of those that do not exist yet, with no data; that of the
+// others is tried on their data before it is written, see node.Deploy. A
 // client that has no log contract yet will get a new one, with no app in it.
-func ready(ctx context.Context, client *evm.Client, rent string, stdout io.Writer, apps ...parcel) error {
+func ready(ctx context.Context, client *evm.Client, rent string, rt state.Runner, stdout io.Writer, apps ...parcel) error {
+	var fresh []parcel
 	for _, p := range apps {
 		var owner chain.Address
 		var err error
@@ -580,6 +588,14 @@ func ready(ctx context.Context, client *evm.Client, rent string, stdout io.Write
 		}
 		if _, err := readingKey(!p.want.public, stdout); err != nil {
 			return err
+		}
+		if owner == (chain.Address{}) && p.code != nil {
+			fresh = append(fresh, p)
+		}
+	}
+	for _, p := range fresh {
+		if err := newNode(&chain.Mem{}, appID(p.name), chain.Address{}, rt).Try(ctx, p.code, p.check); err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
 		}
 	}
 	return nil
@@ -678,6 +694,7 @@ type appConfig struct {
 	Public   bool     `yaml:"public"`    // everybody can read it on the chain; absent: it is private
 	Readers  []string `yaml:"readers"`   // who else can read it: public reading keys (serv key), or files with one
 	Owner    string   `yaml:"owner"`     // the account the app belongs to, when it is not this one
+	Check    string   `yaml:"check"`     // a path new code has to answer, on a copy of the data, before it becomes the app
 }
 
 func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -781,7 +798,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			for _, name := range slices.Sorted(maps.Keys(parcels)) {
 				all = append(all, parcels[name])
 			}
-			return ready(ctx, client, rent, stdout, all...)
+			return ready(ctx, client, rent, runner(rt), stdout, all...)
 		}, stdout); err != nil {
 			return err
 		}
@@ -860,13 +877,20 @@ type parcel struct {
 	want  privacy
 	code  []byte               // nil: the app has none
 	site  map[string]node.File // nil: the app has none
+	check string               // the path the code has to answer first; empty: none
 }
 
 // prepare reads and checks what is written of an app beside its code: all of
 // it before anything is sent, since what is on the chain stays there.
 func prepare(root *os.Root, name string, app appConfig, code []byte) (parcel, error) {
-	p := parcel{name: name, code: code}
+	p := parcel{name: name, code: code, check: app.Check}
 	var err error
+	if err := node.CheckPath(app.Check); err != nil {
+		return p, fmt.Errorf("app %q: check: %w", name, err)
+	}
+	if app.Check != "" && code == nil {
+		return p, fmt.Errorf("app %q: check: the app has no \"code\" that could answer; the site is not looked at", name)
+	}
 	if p.owner, err = ownerFrom(app.Owner); err != nil {
 		return p, fmt.Errorf("app %q: owner: %w", name, err)
 	}
@@ -892,7 +916,7 @@ func putApp(ctx context.Context, client *evm.Client, rt state.Runner, p parcel, 
 		return nil, "", err
 	}
 	if p.code != nil {
-		if err := deployCode(ctx, n, p.name, p.code, stdout); err != nil {
+		if err := deployCode(ctx, n, p.name, p.code, p.check, stdout); err != nil {
 			return nil, "", err
 		}
 	}
@@ -987,13 +1011,14 @@ func checkCode(code []byte) error {
 	return wasm.Check(code)
 }
 
-// deployCode puts code on the chain unless it is there.
-func deployCode(ctx context.Context, n *node.Node, app string, code []byte, stdout io.Writer) error {
+// deployCode puts code on the chain unless it is there. Before that the code
+// has to start, and to answer a request for the path check when there is one.
+func deployCode(ctx context.Context, n *node.Node, app string, code []byte, check string, stdout io.Writer) error {
 	if cur, ok := n.AppHash(); ok && cur == sha256.Sum256(code) {
 		fmt.Fprintf(stdout, "serv: %s: code unchanged\n", app)
 		return nil
 	}
-	sum, err := n.Deploy(ctx, code)
+	sum, err := n.DeployIf(ctx, code, check)
 	if err != nil {
 		return fmt.Errorf("%s: %w", app, err)
 	}
