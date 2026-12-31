@@ -36,14 +36,19 @@ func build(t *testing.T, example string) []byte {
 	return code
 }
 
-func newNode(t *testing.T, c chain.Chain, sender chain.Address) *node.Node {
+func newRuntime(t *testing.T) *wasm.Runtime {
 	t.Helper()
 	rt, err := wasm.New(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rt.Close(context.Background()) }) // nothing to do about a failed close in a test
-	n := node.New(c, chain.AppID{9}, sender, rt)
+	return rt
+}
+
+func newNode(t *testing.T, c chain.Chain, sender chain.Address) *node.Node {
+	t.Helper()
+	n := node.New(c, chain.AppID{9}, sender, newRuntime(t))
 	n.SetCheck(wasm.Check)
 	return n
 }

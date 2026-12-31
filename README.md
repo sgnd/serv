@@ -165,7 +165,7 @@ The S3 API is at `/_serv/s3` of the same address, in path style: `/_serv/s3/<buc
 
 ### Writing an app
 
-An app is a WebAssembly module. In Go it uses [the SDK](sdk/go/serv/serv.go): a `GET` is a question the node answers from its state; every other method is written to the chain first, then run by every node. See [the guestbook](examples/guestbook/main.go).
+An app is a WebAssembly module. In Go it uses [the SDK](sdk/go/serv/serv.go): a `GET` is a question the node answers from its state; every other method is written to the chain first, then run by every node. See [the guestbook](examples/guestbook/main.go), and [files](examples/files/main.go) for the services: `serv.Keys` lists the stored keys that start with a prefix, `serv.CacheGet` and `serv.CacheSet` keep values that run out, `serv.QueuePush` and `serv.QueuePop` are a queue, and `serv.BlobPut` and `serv.BlobGet` keep data under its hash. They are the services of the section above: what an app keeps there is read by hand too, and the other way round.
 
 A request may take 500 million steps, the same count as for a Linux program, though a step is not the same work in both. A step of WebAssembly is 64 plain instructions, about 10 ns, so a request has about five seconds; a host call, SQL and random bytes cost steps too. An app that runs longer, or calls deeper than it may, fails on every node at the same point and changes nothing. The time an app reads is that of its request, its random bytes come from the request, and a NaN it stores is always the same one, so every node gets the same result. How it is counted: "WebAssembly apps" in [`docs/design.md`](docs/design.md).
 
@@ -375,6 +375,7 @@ The Postgres protocol is in front of the SQL service, so the SQL is SQLite's, an
 | `internal/image`, `internal/compose` | Container images and compose files, made into one package |
 | `sdk/go/serv` | What an app written in Go imports |
 | `examples/guestbook` | A small app: static page, dynamic site, `serv.yaml` |
+| `examples/files` | A small app that keeps files with the services |
 | `examples/compose` | Three containers in a `docker-compose.yml` |
 | `contracts/` | The contracts (the log, the court, the rent) and their tests |
 | `docs/design.md` | The design |
