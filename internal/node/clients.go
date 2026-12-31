@@ -39,8 +39,12 @@ type served struct {
 	conn context.Context // of the connection: that of its writes
 }
 
-// Write implements wire.Store.
+// Write implements wire.Store. A client may read when it may not write: see
+// Unpaid.
 func (n served) Write(_ context.Context, entry []byte) (state.Result, error) {
+	if why, _ := n.refused(false); why != "" {
+		return state.Result{}, errors.New(why)
+	}
 	return n.Node.Write(n.conn, entry)
 }
 
@@ -53,9 +57,11 @@ func (p paced) Write(b []byte) (int, error) {
 	return p.Conn.Write(b)
 }
 
-// Unpaid says why the app is not served now (see refused), or nothing.
+// Unpaid says why nothing of the app is served now, or nothing. These
+// clients are at a local address: what they read is still answered when the
+// app is stopped (see refused), and Write refuses the rest.
 func (n served) Unpaid() string {
-	why, _ := n.refused()
+	why, _ := n.refused(true)
 	return why
 }
 

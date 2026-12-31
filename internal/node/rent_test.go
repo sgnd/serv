@@ -137,7 +137,7 @@ func TestANodeServesWhileTheRentIsPaid(t *testing.T) {
 	if err := n.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := get("/_serv/kv/a"); code != 402 || !strings.Contains(body, "ran out at ") {
+	if code, body := get("/"); code != 402 || !strings.Contains(body, "ran out at ") {
 		t.Errorf("ran out: %d %q", code, body)
 	}
 
@@ -165,12 +165,12 @@ func TestTheRentRunsOutByTheTimeOfTheChain(t *testing.T) {
 	if _, paid := n.Paid(); paid {
 		t.Error("paid at the second the rent ran out")
 	}
-	if why, _ := n.refused(); why != "" {
+	if why, _ := n.refused(false); why != "" {
 		t.Errorf("refused in the days of grace: %s", why)
 	}
 	now.clock = soon + 3*86_400
 	n.now.Store(&now)
-	if why, _ := n.refused(); why == "" {
+	if why, _ := n.refused(false); why == "" {
 		t.Error("served when the grace was over by the time of the chain")
 	}
 }
@@ -324,4 +324,95 @@ func TestTheAppGoesOnInGrace(t *testing.T) {
 		time.Sleep(time.Second)
 		at(http.StatusPaymentRequired, "stopped", "the app is stopped")
 	})
+}
+
+// When the app is stopped the data can still be read at the local addresses
+// of the node, and nowhere else; nothing is written.
+func TestTheDataOfAStoppedAppCanBeTakenOut(t *testing.T) {
+	ctx := t.Context()
+	n, _, redis := redisServer(t)
+	h := n.Services()
+	for path, body := range map[string]string{"/_serv/kv/a": "1", "/_serv/s3/pictures/cat": "meow", "/_serv/cache/c?ttl=3600": "2"} {
+		if code, got := ask(h, http.MethodPut, path, body); code != http.StatusOK {
+			t.Fatalf("PUT %s: %d %q", path, code, got)
+		}
+	}
+	for _, sql := range []string{"CREATE TABLE notes (body TEXT)", "INSERT INTO notes VALUES ('buy milk')"} {
+		if code, got := ask(h, http.MethodPost, "/_serv/sql", `{"sql":"`+sql+`"}`); code != http.StatusOK {
+			t.Fatalf("%s: %d %q", sql, code, got)
+		}
+	}
+	if got := redis("SET", "k", "v"); got != "+OK" {
+		t.Fatalf("SET: %q", got)
+	}
+	stopped := uint64(time.Now().Unix()) - 4*86_400
+	if err := n.SetRent(ctx, func(context.Context) (uint64, error) { return stopped, nil }); err != nil {
+		t.Fatal(err)
+	}
+	applied := n.Status().Applied
+
+	for _, c := range []struct{ method, path, body, want string }{
+		{http.MethodGet, "/_serv/kv/a", "", "1"},
+		{http.MethodGet, "/_serv/cache/c", "", "2"},
+		{http.MethodGet, "/_serv/queue/q", "", "0"},
+		{http.MethodGet, "/_serv/s3/pictures", "", "<Key>cat</Key>"},
+		{http.MethodGet, "/_serv/s3/pictures/cat", "", "meow"},
+		{http.MethodPost, "/_serv/sql/query", `{"sql":"SELECT body FROM notes"}`, "buy milk"},
+	} {
+		if code, got := ask(h, c.method, c.path, c.body); code != http.StatusOK || !strings.Contains(got, c.want) {
+			t.Errorf("the owner: %s %s = %d %q, want %q", c.method, c.path, code, got, c.want)
+		}
+		if code, got := ask(n.Handler(), c.method, c.path, c.body); code != http.StatusPaymentRequired || strings.Contains(got, c.want) && c.want != "0" && c.want != "1" && c.want != "2" {
+			t.Errorf("a visitor: %s %s = %d %q, want 402", c.method, c.path, code, got)
+		}
+	}
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPut, "/_serv/kv/a", "2"},
+		{http.MethodDelete, "/_serv/kv/a", ""},
+		{http.MethodPut, "/_serv/cache/c?ttl=9", "2"},
+		{http.MethodPost, "/_serv/queue/q", "m"},
+		{http.MethodPost, "/_serv/queue/q/pop", ""},
+		{http.MethodPost, "/_serv/blob", "b"},
+		{http.MethodPost, "/_serv/sql", `{"sql":"DELETE FROM notes"}`},
+		{http.MethodPost, "/_serv/deploy", "code"},
+		{http.MethodPut, "/_serv/s3/pictures/dog", "woof"},
+		{http.MethodDelete, "/_serv/s3/pictures/cat", ""},
+	} {
+		if code, got := ask(h, c.method, c.path, c.body); code != http.StatusPaymentRequired || !strings.Contains(got, "ran out at ") {
+			t.Errorf("a write: %s %s = %d %q, want 402", c.method, c.path, code, got)
+		}
+	}
+	// A question that writes is no way around it.
+	if code, got := ask(h, http.MethodPost, "/_serv/sql/query", `{"sql":"DELETE FROM notes"}`); code == http.StatusOK {
+		t.Errorf("a question that writes: %d %q", code, got)
+	}
+	if got := redis("GET", "k"); got != `"v"` {
+		t.Errorf("redis GET: %q", got)
+	}
+	for _, words := range [][]string{{"SET", "k", "w"}, {"DEL", "k"}, {"LPUSH", "q", "m"}} {
+		if got := redis(words...); !strings.HasPrefix(got, "-ERR") || !strings.Contains(got, "ran out at ") {
+			t.Errorf("redis %v: %q", words, got)
+		}
+	}
+	if n.Status().Applied != applied {
+		t.Error("a stopped app wrote to the log")
+	}
+}
+
+func TestAPostgresClientReadsAStoppedApp(t *testing.T) {
+	n, addr := pgServer(t)
+	p := pgDial(t, addr)
+	p.query("CREATE TABLE notes (body TEXT)")
+	p.query("INSERT INTO notes VALUES ('buy milk')")
+	stopped := uint64(time.Now().Unix()) - 4*86_400
+	if err := n.SetRent(t.Context(), func(context.Context) (uint64, error) { return stopped, nil }); err != nil {
+		t.Fatal(err)
+	}
+	applied := n.Status().Applied
+	if got := p.query("SELECT body FROM notes"); !strings.Contains(got, "D(buy milk)") {
+		t.Errorf("a question: %s", got)
+	}
+	if got := p.query("DELETE FROM notes"); !strings.Contains(got, "E(ERROR") || !strings.Contains(got, "ran out at ") || n.Status().Applied != applied {
+		t.Errorf("a write: %s", got)
+	}
 }
