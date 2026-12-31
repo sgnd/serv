@@ -133,8 +133,12 @@ func TestDeployOnAChain(t *testing.T) {
 	if out, err := serv("deploy", "-chain", "default", "-f", "one.yaml"); err == nil || !strings.Contains(err.Error(), "SERV_KEY") {
 		t.Errorf("a deploy without an account: %v, %s", err, out)
 	}
+	where := fmt.Sprintf("chain %s, contract %s", mine.ChainID(), contract)
 	verify := func(app, file string) error {
-		_, err := serv("verify", "-rpc", url, "-contract", contract, "-app", app, file)
+		out, err := serv("verify", "-rpc", url, "-contract", contract, "-app", app, file)
+		if err == nil && !strings.Contains(out, where) {
+			t.Errorf("serv verify says %q, and not that it is about %s", out, where)
+		}
 		return err
 	}
 	text := manifestOf(t, code)
@@ -459,7 +463,11 @@ func TestADeployWhoseOutcomeIsNotKnown(t *testing.T) {
 		"serv.yaml": fmt.Sprintf("chain: {rpc: %q, contract: %q}\napps: {shop: {public: true, code: app.wasm}}\n", srv.URL, chain.Address{9}),
 		"app.wasm":  string(app()),
 	}))
-	err = run(ctx, []string{"deploy", "-chain", "default"}, io.Discard, io.Discard)
+	var said bytes.Buffer
+	err = run(ctx, []string{"deploy", "-chain", "default"}, &said, io.Discard)
+	if want := fmt.Sprintf("to chain 1, contract %s, paid by %s\n", chain.Address{9}, me); !strings.Contains(said.String(), want) {
+		t.Errorf("it said %q before it spent anything, want %q", said.String(), want)
+	}
 	if !errors.Is(err, chain.ErrSent) || !strings.Contains(err.Error(), "may still count") || !strings.Contains(err.Error(), "run the same command again") {
 		t.Errorf("%v; want an error that says what was sent may count, and what to do", err)
 	}

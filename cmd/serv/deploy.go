@@ -17,6 +17,7 @@ import (
 
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/compose"
+	"github.com/sgnd/serv/internal/evm"
 	"github.com/sgnd/serv/internal/image"
 	"github.com/sgnd/serv/internal/sqldb"
 	"github.com/sgnd/serv/internal/wasm"
@@ -184,6 +185,9 @@ func deployOnChain(ctx context.Context, file, chainName, name, given string, std
 	if err != nil {
 		return err
 	}
+	// Before anything is spent: contracts on two chains can have one address.
+	where := whereOf(client)
+	fmt.Fprintf(stdout, "serv: writing app %q to %s, paid by %s\n", name, where, client.Address())
 	// What a deploy before this one sent may not count yet, the app itself and
 	// who may read it among it: only then is it known what is missing.
 	if err := client.Settle(ctx); err != nil {
@@ -198,8 +202,13 @@ func deployOnChain(ctx context.Context, file, chainName, name, given string, std
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "serv: app %q is on the chain: contract %s, %d entries\n", name, client.Contract(), n.Status().Applied)
+	fmt.Fprintf(stdout, "serv: app %q is on %s, %d entries\n", name, where, n.Status().Applied)
 	return nil
+}
+
+// whereOf names the chain and the log contract client writes to and reads.
+func whereOf(client *evm.Client) string {
+	return fmt.Sprintf("chain %s, contract %s", client.ChainID(), client.Contract())
 }
 
 // codeOf is the code of an app, checked and as it goes to the chain: that of

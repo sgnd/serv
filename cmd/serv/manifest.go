@@ -198,13 +198,14 @@ func verify(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	if err != nil {
 		return err
 	}
+	where := whereOf(client)
 	id := appID(*name)
 	owner, err := client.Owner(ctx, id)
 	if err != nil {
 		return err
 	}
 	if owner == (chain.Address{}) {
-		return fmt.Errorf("there is no app %q in the log contract %s", *name, client.Contract())
+		return fmt.Errorf("there is no app %q on %s", *name, where)
 	}
 	key, err := readingKey(false, stderr)
 	if err != nil {
@@ -220,9 +221,9 @@ func verify(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	runs, ok := n.AppHash()
 	switch {
 	case !ok:
-		return fmt.Errorf("app %q of %s has no code on the chain", *name, owner)
+		return fmt.Errorf("app %q of %s has no code on %s", *name, owner, where)
 	case runs != sum:
-		return fmt.Errorf("app %q of %s runs other code: its hash is %x, that of %s is %x", *name, owner, runs, fs.Arg(0), sum)
+		return fmt.Errorf("app %q of %s runs other code on %s: its hash is %x, that of %s is %x", *name, owner, where, runs, fs.Arg(0), sum)
 	}
 	if isManifest {
 		want, err := manifest(n.AppCode())
@@ -233,6 +234,6 @@ func verify(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 			return fmt.Errorf("%s: %w", fs.Arg(0), err)
 		}
 	}
-	fmt.Fprintf(stdout, "serv: app %q of %s runs this code, hash %x (contract %s, %d entries read)\n", *name, owner, sum, client.Contract(), n.Status().Applied)
+	fmt.Fprintf(stdout, "serv: app %q of %s runs this code, hash %x (%s, %d entries read)\n", *name, owner, sum, where, n.Status().Applied)
 	return nil
 }
