@@ -118,7 +118,7 @@ What a client sees of a write that waits for confirmations:
 
 A deploy that stopped, because `serv up` or the node ended or the chain stood still, goes on where it stopped when you give the same code again: Serv waits first for what your account sent before, so nothing is paid for twice.
 
-A write ends with an error when no block takes it for five minutes, or when the chain stands still that long before the confirmations are there. The error says that the write may still count (over HTTP status 504, for Postgres code 08007): look for what it does before you send it again.
+A write ends with an error when no block takes it for five minutes, or when the chain stands still that long before the confirmations are there. The error says that the write may still count (over HTTP status 504, for Postgres code 08007): look for what it does before you send it again. Writes that waited in line behind one that no block took end with it. They were not sent, and their error does not say that they may count.
 
 Services that sell access to a chain limit how many blocks one question for logs may span. Serv asks for all blocks at first, and when that is refused, for 10,000 at once and fewer until the service answers. Set `from_block` there: without it a node that starts searches the whole chain in such parts.
 

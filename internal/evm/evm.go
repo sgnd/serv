@@ -110,6 +110,10 @@ var confirmPoll = time.Second
 // had it, or the chain did not grow. It comes with chain.ErrSent.
 var ErrNotConfirmed = errors.New("it does not have the confirmations asked for yet")
 
+// ErrStalled means that a transaction was not sent: while it waited for its
+// turn, no block took the one before it for the time a client waits.
+var ErrStalled = errors.New("not sent: no block took the transaction before it")
+
 // LimitCost makes the client refuse to send a transaction that could take
 // more than max wei from the account.
 func (c *Client) LimitCost(max *big.Int) { c.maxCost = max }
@@ -152,7 +156,8 @@ type Client struct {
 	reading  Reading
 	others   []*Client // nodes of the same chain that must give the same owner and head; see Agree
 
-	send sync.Mutex // one transaction at a time, so nonces do not collide
+	send    sync.Mutex // one transaction at a time, so nonces do not collide
+	stalled time.Time  // when the last one was given up that no block took; send is held
 
 	mu      sync.Mutex
 	cursors map[chain.AppID][]cursor // in the order of next
@@ -879,14 +884,19 @@ func (c *Client) transact(ctx context.Context, to *chain.Address, data []byte, v
 }
 
 // sendOne sends a transaction and waits until a block has it. One is sent
-// after the other, so that nonces do not collide. The hash is empty when the
-// transaction was not sent.
+// after the other, so that nonces do not collide; those that wait for their
+// turn while no block comes end together, with ErrStalled. The hash is empty
+// when the transaction was not sent.
 func (c *Client) sendOne(ctx context.Context, to *chain.Address, data []byte, value *big.Int) (txHash string, r *receipt, err error) {
 	if c.key == nil {
 		return "", nil, ErrNoKey
 	}
+	asked := time.Now()
 	c.send.Lock()
 	defer c.send.Unlock()
+	if c.stalled.After(asked) {
+		return "", nil, ErrStalled
+	}
 
 	call := map[string]string{"from": c.from.String(), "data": "0x" + hex.EncodeToString(data)}
 	if to != nil {
@@ -929,6 +939,9 @@ func (c *Client) sendOne(ctx context.Context, to *chain.Address, data []byte, va
 		return "", nil, fmt.Errorf("sending the transaction: %w", err)
 	}
 	r, err = c.receiptOf(ctx, txHash)
+	if errors.Is(err, ErrNoReceipt) {
+		c.stalled = time.Now()
+	}
 	return txHash, r, err
 }
 

@@ -208,6 +208,37 @@ func TestTheWaitForAReceiptEnds(t *testing.T) {
 	}
 }
 
+// While no block comes, the writes that wait for their turn end with the one
+// before them: each would wait as long again, and hold its client.
+func TestWritesInLineEndTogether(t *testing.T) {
+	defer func(was time.Duration) { receiptWait = was }(receiptWait)
+	receiptWait = 2 * time.Second
+	first := make(chan struct{})
+	var once sync.Once
+	s := sent{receipt: func() any {
+		once.Do(func() { close(first) })
+		return json.RawMessage("null")
+	}}
+	c, err := Dial(t.Context(), s.node(t, "0x0", "0x1", nil), keyOf46, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 3)
+	send := func() { ended <- c.Send(t.Context(), to35, nil) }
+	go send()
+	<-first // it is sent, and waits for its block
+	go send()
+	go send()
+	if err := <-ended; !errors.Is(err, ErrNoReceipt) {
+		t.Errorf("the first: %v, want ErrNoReceipt", err)
+	}
+	for range 2 {
+		if err := <-ended; !errors.Is(err, ErrStalled) || errors.Is(err, chain.ErrSent) {
+			t.Errorf("one in line: %v, want ErrStalled, and not that it was sent", err)
+		}
+	}
+}
+
 // A transaction that the node of the chain refused was not sent; one it gave
 // no answer about may have been.
 func TestWhatMayHaveBeenSent(t *testing.T) {
