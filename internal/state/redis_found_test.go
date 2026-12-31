@@ -1,6 +1,7 @@
 package state
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -100,5 +101,60 @@ func TestPatternsArePaidFor(t *testing.T) {
 		if got := c.matches(c.pattern(c2.pattern), c2.name); got != c2.want {
 			t.Errorf("%q fits %q: %t", c2.name, c2.pattern, got)
 		}
+	}
+}
+
+// INCRBYFLOAT and HINCRBYFLOAT answer and keep what Redis on x86-64 does: the
+// sum has 64 binary digits, and at most 17 digits after the point are written.
+// The wanted values are worked out by hand from that rule. A float64 gives
+// another answer to every line but those that say so.
+func TestRedisCountsInLongDoubles(t *testing.T) {
+	for _, c := range []struct{ was, by, want string }{
+		{"0", "9223372036854775807", "9223372036854775807"},
+		{"9223372036854775807", "0.25", "9223372036854775807"}, // half way to ..807.5, and the even one of two
+		{"9223372036854775807", "0.5", "9223372036854775807.5"},
+		{"9223372036854775807", "-3", "9223372036854775804"},
+		{"9223372036854775807", "1", "9223372036854775808"},    // a float64 too
+		{"9223372036854775807", "10.5", "9223372036854775818"}, // half way between ..817 and ..818
+		{"-9223372036854775807", "-0.25", "-9223372036854775807"},
+		{"0", "18446744073709551615", "18446744073709551615"},
+		{"744428711892128384", "0.1", "744428711892128384.125"},
+		{"0.1", "0.2", "0.3"},
+		{"1000", "0.1", "1000.09999999999999998"},
+		{"0", "0.000003814697265625", "0.00000381469726562"}, // 2^-18: half way, to the even digit below
+		{"0", "0.000011444091796875", "0.00001144409179688"}, // 3 * 2^-18: half way, to the even digit above
+		{"0", "-0.000003814697265625", "-0.00000381469726562"},
+		{"0", "1e-20", "0"},
+		{"0", "-1e-20", "0"},
+		{"1e400", "-1e400", "0"}, // larger than any float64
+		{"+.5e1", "007", "12"},   // a float64 too
+		{"10.6", "-10.6", "0"},   // a float64 too
+	} {
+		_, do := commanded(t)
+		bulk := fmt.Sprintf("$%d %s ", len(c.want), c.want)
+		if got := do(0, "SET k "+c.was, "INCRBYFLOAT k "+c.by, "GET k"); got != "+OK "+bulk+bulk {
+			t.Errorf("INCRBYFLOAT: %s and %s: %s, want %s", c.was, c.by, got, c.want)
+		}
+		if got := do(0, "HSET h f "+c.was, "HINCRBYFLOAT h f "+c.by, "HGET h f"); got != ":1 "+bulk+bulk {
+			t.Errorf("HINCRBYFLOAT: %s and %s: %s, want %s", c.was, c.by, got, c.want)
+		}
+	}
+}
+
+// What a long double does not hold is refused, and costs no work with
+// numbers of that size.
+func TestRedisCountsWithNoOtherNumbers(t *testing.T) {
+	for _, by := range []string{"1e5000", "-1e5000", "1e-5000", "1e99999999999999999999", "1e-99999999999999999999", "inf", "-Infinity", "nan", "x", "1x", "0x10", "1_0", "1e", ".", "-", "1.2.3", "0." + strings.Repeat("0", 5<<10) + "1"} {
+		_, do := commanded(t)
+		if got, want := do(0, "SET k 1", "INCRBYFLOAT k "+by, "GET k"), "+OK -ERR value is not a valid float $1 1 "; got != want {
+			t.Errorf("%.40s: %s, want %s", by, got, want)
+		}
+	}
+	_, do := commanded(t)
+	if got, want := do(0, "SET k 1e4932", "INCRBYFLOAT k 1e4932"), "+OK -ERR increment would produce NaN or Infinity "; got != want {
+		t.Errorf("a sum that is too large: %.80s, want %s", got, want)
+	}
+	if got, want := do(0, "SET k 0e99999999999999999999", "INCRBYFLOAT k 2"), "+OK $1 2 "; got != want {
+		t.Errorf("0 with a large exponent: %s, want %s", got, want)
 	}
 }
