@@ -86,7 +86,11 @@ jobs:
           done
           exit 1
       - name: Compare with it
-        run: go test -v -run '^TestRedisAnswersLikeRedis$' ./internal/node
+        run: |
+          set -o pipefail
+          go test -v -run '^TestRedisAnswersLikeRedis$' ./internal/node | tee "$RUNNER_TEMP/test.log"
+          # A test that was skipped or has another name ends well too.
+          grep -q '^--- PASS: TestRedisAnswersLikeRedis ' "$RUNNER_TEMP/test.log"
         env:
           SERV_TEST_REDIS: 127.0.0.1:6390
           SERV_TEST_SEED: "71171"
