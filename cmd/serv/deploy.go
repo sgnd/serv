@@ -132,6 +132,8 @@ func deployOnChain(ctx context.Context, file, chainName, name, given string, std
 		return fmt.Errorf("%s names no chain %q under \"chains\"; it has: %s", file, chainName, strings.Join(slices.Sorted(maps.Keys(cfg.Chains)), ", "))
 	case at.RPC == "":
 		return fmt.Errorf("%s: the chain has no \"rpc\"", file)
+	case at.Contract == "": // dialEVM would pay for a new one, at each run
+		return fmt.Errorf("%s: the chain has no \"contract\", the address of the log contract. When you have none yet, serv up or serv node without one puts it on the chain and prints its address and block: write them into the file", file)
 	}
 	if name, err = cfg.pick(file, name); err != nil {
 		return err

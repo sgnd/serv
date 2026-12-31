@@ -139,7 +139,8 @@ Usage:
         (http://127.0.0.1:7377 without -node), and the node writes it.
         With -chain: write it without a node of your own, with the account of
         SERV_KEY, and end. The name is one under "chains" in serv.yaml, or
-        default for the one under "chain". What the file says of the app
+        default for the one under "chain"; it needs a "contract" there, which
+        serv up and serv node make and print. What the file says of the app
         holds as for serv up: its owner, readers and site. -app names the app
         when the file has several. Without file, the app is built as serv up
         builds it. A deploy that broke off goes on when it is run again.

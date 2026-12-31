@@ -226,8 +226,8 @@ func TestDeployNamesItsTarget(t *testing.T) {
 	t.Chdir(folderWith(t, map[string]string{
 		"none.yaml":   "apps: {a: {code: app.wasm}}\n",
 		"taken.yaml":  "chain: {rpc: x}\nchains: {default: {rpc: x}}\napps: {a: {code: app.wasm}}\n",
-		"serv.yaml":   "chain: {rpc: \"http://127.0.0.1:1\"}\napps: {a: {code: app.wasm}}\n",
-		"many.yaml":   "chain: {rpc: \"http://127.0.0.1:1\"}\nchains: {test: {rpc: \"http://127.0.0.1:1\"}, empty: }\napps: {a: {code: app.wasm}, b: {listen: x}}\n",
+		"serv.yaml":   "chain: {rpc: \"http://127.0.0.1:1\", contract: \"0x0900000000000000000000000000000000000000\"}\napps: {a: {code: app.wasm}}\n",
+		"many.yaml":   "chain: {rpc: \"http://127.0.0.1:1\"}\nchains: {test: {rpc: \"http://127.0.0.1:1\", contract: \"0x0900000000000000000000000000000000000000\"}, empty: }\napps: {a: {code: app.wasm}, b: {listen: x}}\n",
 		"no-rpc":      "chain: {contract: \"\"}\napps: {a: {code: app.wasm}}\n",
 		"wrong":       "chain: {rpc: x, name: y}\napps: {a: {code: app.wasm}}\n",
 		"compose.yml": "services: {web: {image: x}}\n",
@@ -260,6 +260,27 @@ func TestDeployNamesItsTarget(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("serv deploy %s: %v; want %q", c.args, err, c.says)
 		}
+	}
+}
+
+// Without the address of a log contract nothing is sent: a new contract, and
+// all of the app in it, would be paid for at each run.
+func TestADeployNeedsTheContract(t *testing.T) {
+	alone(t)
+	t.Setenv("SERV_KEY", accountKey)
+	url, asked := askedChain(t, chain.Address{})
+	t.Chdir(folderWith(t, map[string]string{
+		"serv.yaml": fmt.Sprintf("chain: {rpc: %q, contract: \"\"}\nchains: {test: {rpc: %q}}\napps: {shop: {code: app.wasm}}\n", url, url),
+		"app.wasm":  string(app()),
+	}))
+	for _, name := range []string{"default", "test"} {
+		err := run(t.Context(), []string{"deploy", "-chain", name}, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), `has no "contract"`) || !strings.Contains(err.Error(), "serv up") {
+			t.Errorf("-chain %s: %v; want an error that says how to get a contract", name, err)
+		}
+	}
+	if got := asked(); len(got) > 0 {
+		t.Errorf("the chain was asked %v", got)
 	}
 }
 

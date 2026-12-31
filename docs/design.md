@@ -273,7 +273,8 @@ could differ from it. Nodes of versions before and after agree on every log.
 
 **The deploy.** It spends money, so it never happens without `-chain`: `serv deploy`
 alone gives the code to a running node. `serv deploy -chain` is a node that ends when the code is
-there: it reads the log, and writes with the same calls as `serv up` (`putApp`
+there. It makes no log contract, since each run would pay for another one and
+for the whole app in it: it refuses a chain without one. It reads the log, and writes with the same calls as `serv up` (`putApp`
 in `cmd/serv/main.go`, `Node.Deploy`). So the check of the code, the owner, the
 readers, the confirmations and going on after a deploy that broke off are the
 same ones. First it waits until all that its account sent before has a block.
