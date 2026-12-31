@@ -1,0 +1,156 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sgnd/serv/internal/cgi"
+)
+
+// manifestOf is the manifest of code, which must have one.
+func manifestOf(t *testing.T, code []byte) string {
+	t.Helper()
+	text, err := manifest(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := manifest(bytes.Clone(code))
+	if err != nil || !bytes.Equal(text, again) {
+		t.Errorf("the same code has two manifests: %q, %q, %v", text, again, err)
+	}
+	return string(text)
+}
+
+// The manifest is a contract: people keep it, and compare it byte for byte
+// with one that another serv makes. A change of a line here is a new form,
+// with another number in the first line.
+func TestTheManifest(t *testing.T) {
+	head := func(code []byte) string {
+		return fmt.Sprintf("serv-manifest 1\nhash %x\nsize %d\n", sha256.Sum256(code), len(code))
+	}
+	imports := []byte("\x02\x04serv\x05blob_\x00\x00\x04serv\x03sql\x00\x00")
+	module := append([]byte("\x00asm\x01\x00\x00\x00"), section(2, imports...)...)
+	module = append(module, section(5, 1, 1, 1, 16)...) // a memory of 1 to 16 pages
+	if got, want := manifestOf(t, module), head(module)+"kind webassembly\nmemory 1048576\nservice blob\nservice sql\n"; got != want {
+		t.Errorf("a module: %q, want %q", got, want)
+	}
+	if got, want := manifestOf(t, linuxCode), head(linuxCode)+"kind linux\nmemory 134217728\narg /app\nfolder \n"; got != want {
+		t.Errorf("a Linux program: %q, want %q", got, want)
+	}
+
+	pack := func(starts ...cgi.Start) []byte {
+		files := map[string][]byte{cgi.StartName: cgi.StartFile(starts...)}
+		for _, s := range starts {
+			if s.Container != "" {
+				files[s.Container+"/main"] = linuxCode
+			}
+		}
+		code, err := cgi.Pack(linuxCode, files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code
+	}
+	// The values of variables are not in it: one may be a password.
+	one := pack(cgi.Start{Args: []string{"/app", "two\nlines"}, Env: []string{"TOKEN=hunter2", "PATH=/bin", "TOKEN=again"}})
+	if got, want := manifestOf(t, one), head(one)+"kind linux\nmemory 134217728\narg /app\narg two\\nlines\nenv TOKEN\nenv PATH\nfolder \n"; got != want {
+		t.Errorf("a package: %q, want %q", got, want)
+	}
+	two := pack(cgi.Start{Container: "web", Ready: []string{"db"}, Front: 8080, Args: []string{"/main"}}, cgi.Start{Container: "db", Args: []string{"/main"}})
+	if got, want := manifestOf(t, two), head(two)+"kind linux\nmemory 268435456\ncontainer web\nready db\nfront 8080\narg /main\nfolder \ncontainer db\narg /main\nfolder \n"; got != want {
+		t.Errorf("a package of two containers: %q, want %q", got, want)
+	}
+	if text, err := manifest([]byte("an app, honestly")); err == nil {
+		t.Errorf("what is no code has the manifest %q", text)
+	}
+}
+
+// A manifest is read strictly: another form, and any line that is not the one
+// of the code, is refused.
+func TestAManifestIsReadStrictly(t *testing.T) {
+	right := manifestOf(t, linuxCode)
+	if sum, err := manifestHash([]byte(right)); err != nil || sum != sha256.Sum256(linuxCode) {
+		t.Fatalf("%x, %v", sum, err)
+	}
+	digits := fmt.Sprintf("%x", sha256.Sum256(linuxCode))
+	for name, text := range map[string]string{
+		"a later form":        strings.Replace(right, "serv-manifest 1", "serv-manifest 2", 1),
+		"only its first line": "serv-manifest 1\n",
+		"no hash":             strings.Replace(right, "hash ", "size ", 1),
+		"half a hash":         strings.Replace(right, digits, digits[:32], 1),
+		"capital digits":      strings.Replace(right, digits, strings.ToUpper(digits), 1),
+		"a line end of DOS":   strings.ReplaceAll(right, "\n", "\r\n"),
+		"cut in the hash":     "serv-manifest 1\nhash " + digits,
+	} {
+		if _, err := manifestHash([]byte(text)); err == nil {
+			t.Errorf("%s is taken", name)
+		}
+	}
+	if err := sameManifest([]byte(right), []byte(right)); err != nil {
+		t.Error(err)
+	}
+	for name, c := range map[string]struct{ text, says string }{
+		"a line that is unknown": {right + "network yes\n", `"network yes\n"`},
+		"a line less":            {strings.TrimSuffix(right, "folder \n"), "line 7"},
+		"another value":          {strings.Replace(right, "memory 134217728", "memory 1", 1), "line 5"},
+		"no line end":            {strings.TrimSuffix(right, "\n"), "line 7"},
+	} {
+		if err := sameManifest([]byte(c.text), []byte(right)); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// serv manifest prints the manifest of a file, and of the code that serv
+// deploy would write for an app of serv.yaml, its files packed with it.
+func TestServManifest(t *testing.T) {
+	alone(t)
+	dir := t.TempDir()
+	for name, data := range map[string][]byte{
+		"program": linuxCode, "bad.wasm": []byte("an app, honestly"), "files/page.html": []byte("<h1>"),
+		"serv.yaml": []byte("apps:\n  shop:\n    code: program\n    files: files\n  bare:\n    site: files\n"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+	packed, err := cgi.Pack(linuxCode, map[string][]byte{"page.html": []byte("<h1>")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args []string
+		code []byte
+		says string
+	}{
+		{[]string{"program"}, linuxCode, ""},
+		{[]string{"-app", "shop"}, packed, ""},
+		{[]string{"-f", filepath.Join(dir, "serv.yaml"), "-app", "shop", "program"}, packed, ""},
+		{nil, nil, "several apps"},
+		{[]string{"-app", "bare"}, nil, `has no "code"`},
+		{[]string{"-app", "none"}, nil, `has no app "none"`},
+		{[]string{"bad.wasm"}, nil, "not a valid WebAssembly module"},
+		{[]string{"program", "program"}, nil, "give one file"},
+	} {
+		var out, log bytes.Buffer
+		err := run(t.Context(), append([]string{"manifest"}, c.args...), &out, &log)
+		if c.says != "" {
+			if err == nil || !strings.Contains(err.Error(), c.says) || out.Len() > 0 {
+				t.Errorf("serv manifest %v: %v, it printed %q", c.args, err, out.String())
+			}
+			continue
+		}
+		if err != nil || out.String() != manifestOf(t, c.code) {
+			t.Errorf("serv manifest %v: %q, %v", c.args, out.String(), err)
+		}
+	}
+}

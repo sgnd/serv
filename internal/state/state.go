@@ -755,6 +755,9 @@ func (m *Machine) AppHash() ([32]byte, bool) {
 	return [32]byte(h), true
 }
 
+// AppCode returns the deployed app code. It is not to be changed.
+func (m *Machine) AppCode() ([]byte, bool) { return m.data.get(pApp + "code") }
+
 // ErrThisComputer is in what a runner panics with when this computer failed
 // it, and not the app: another node goes on, so this one must stop.
 var ErrThisComputer = errors.New("this computer failed")

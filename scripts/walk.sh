@@ -15,8 +15,8 @@
 #
 # Walked: the commands at the door, the reading key, serv run, serv dev with
 # the services by hand and serv deploy, serv up in memory, serv up on a chain
-# and a second run of it, a second node that the owner named, serv host, and
-# rent. Not walked, with the reason:
+# and a second run of it, serv deploy without a node, serv manifest, serv
+# verify, a second node that the owner named, serv host, and rent. Not walked, with the reason:
 #   - a compose file: Docker builds its images for linux/riscv64, about a
 #     minute and a half under emulation; internal/compose and cmd/serv test it.
 #   - serv court: it judges bare RV64IM machine code, and the repository has no
@@ -266,6 +266,46 @@ same "count after a second run" "$(req GET "$c/count")" 200; same "count" "$(bod
 same "sign on the chain" "$(req POST "$c/sign" three)" 200; same "sign number" "$(body)" 3
 stop "$up"
 ok "serv up on a chain, and a second run"
+
+# --- serv deploy without a node, to a chain that serv.yaml names, and the
+# check of what an app runs: by its owner, and by who has no account.
+cat >"$chain/deploy.yaml" <<EOF
+chains:
+  local:
+    rpc: $rpc
+    contract: "$contract"
+apps:
+  guestbook:
+    code: guestbook.wasm
+    readers: [friend.pub]
+  open:
+    public: true
+    code: guestbook.wasm
+    site: site
+EOF
+# Without -chain the code goes to a node, though serv.yaml there names a chain.
+free 127.0.0.1:7377
+expect_exit 1 as owner env -C "$chain" SERV_KEY=$key0 "$serv" deploy guestbook.wasm
+has "serv deploy without a node and without -chain" "$(cat "$work/err")" "add -chain default"
+expect_exit 0 as owner env SERV_KEY=$key0 "$serv" deploy -f "$chain/deploy.yaml" -chain local -app guestbook
+has "serv deploy of what is there" "$(cat "$work/out")" "code unchanged"
+expect_exit 0 as owner env SERV_KEY=$key0 "$serv" deploy -f "$chain/deploy.yaml" -chain local -app open
+has "serv deploy -chain" "$(cat "$work/out")" "open: code deployed"
+expect_exit 1 as friend env SERV_KEY=$key1 "$serv" deploy -f "$chain/deploy.yaml" -chain local -app open
+has "serv deploy into an app of somebody else" "$(cat "$work/err")" "belongs to"
+expect_exit 0 "$serv" manifest "$work/guestbook.wasm"
+cp "$work/out" "$work/guestbook.manifest"
+has "serv manifest" "$(cat "$work/guestbook.manifest")" "hash $(sha256sum "$work/guestbook.wasm" | cut -d' ' -f1)"
+for f in guestbook.wasm guestbook.manifest; do
+  expect_exit 0 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app open "$work/$f"
+  has "serv verify of $f" "$(cat "$work/out")" "runs this code"
+  expect_exit 0 as friend "$serv" verify -rpc "$rpc" -contract "$contract" -app guestbook "$work/$f"
+done
+expect_exit 1 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app open "$work/guest"
+has "serv verify of other code" "$(cat "$work/err")" "runs other code"
+expect_exit 1 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app guestbook "$work/guestbook.wasm"
+has "serv verify of a private app by a stranger" "$(cat "$work/err")" "the app is private"
+ok "serv deploy without a node, serv manifest, serv verify"
 
 # --- A node of somebody else: refused unless the owner is named, refused
 # when the owner did not name its reading key, and the same answers when both hold.

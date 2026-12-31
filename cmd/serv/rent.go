@@ -144,12 +144,34 @@ func paidText(until uint64, now time.Time) string {
 	}
 }
 
+// rentFrom reads the address of a rent contract; nobody when it is empty.
+func rentFrom(text string) (chain.Address, error) {
+	if text == "" {
+		return chain.Address{}, nil
+	}
+	a, err := evm.ParseAddress(text)
+	if err != nil {
+		return a, fmt.Errorf("the address of the rent contract: %w", err)
+	}
+	return a, nil
+}
+
+// checkRent says why the rent of app cannot be read from the contract rentHex.
+func checkRent(ctx context.Context, client *evm.Client, rentHex, app string) error {
+	rent, err := rentFrom(rentHex)
+	if err != nil {
+		return err
+	}
+	_, err = client.PaidUntil(ctx, rent, client.Contract(), appID(app))
+	return err
+}
+
 // askRent makes n serve its app only while its rent at the contract rentHex
 // is paid, and in the grace after that.
 func askRent(ctx context.Context, n *node.Node, client *evm.Client, rentHex, app string, stdout io.Writer) error {
-	rent, err := evm.ParseAddress(rentHex)
+	rent, err := rentFrom(rentHex)
 	if err != nil {
-		return fmt.Errorf("the address of the rent contract: %w", err)
+		return err
 	}
 	id := appID(app)
 	log := client.Contract()

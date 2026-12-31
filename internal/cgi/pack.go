@@ -196,6 +196,24 @@ func Check(code []byte) error {
 	return err
 }
 
+// About tells how the programs of code, for which IsProgram is true, are
+// started, as the file StartName of the package has it or would have it, and
+// the most bytes of memory they may hold together.
+func About(code []byte) (starts []Start, memory uint64, err error) {
+	p, err := unpack(code)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, r := range p.runs {
+		s := r.Start
+		if len(s.Args) == 0 { // a bare program
+			s.Args = []string{"/" + ProgramName}
+		}
+		starts = append(starts, s)
+	}
+	return starts, uint64(p.room(DefaultPages)) * rv.PageSize, nil
+}
+
 func isTar(code []byte) bool {
 	return len(code) >= tarBlock && string(code[257:262]) == "ustar"
 }

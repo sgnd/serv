@@ -51,6 +51,7 @@ apps:
 | `code` | The WebAssembly file of the app |
 | `site` | Folder of the static site |
 | `chain` | `rpc` and `contract` of an EVM chain; `confirmations` and `from_block` when it is not a local one (see "On an EVM chain"). Absent: a chain held in memory, lost on exit |
+| `chains` | More chains, each under a name of yours, with the same keys as `chain`; for `serv deploy -chain <name>` (see "Deploy without a node") |
 
 `serv up` checks the code of every app before it writes anything, as every node does before the first call: it rewrites a module so that it counts its steps, compiles it and makes an instance of it, without running any of its code. A module that fails there (one with SIMD, say, one whose types are wrong, one that imports what no node has, or one above a limit, such as code that would take too long to compile) is refused with the reason, and nothing goes to the chain. A Linux program or a package is loaded as Serv's machine loads it when the app starts, and none of it runs: a program for another processor, or one whose loader is not among its files, is refused with the reason too. `serv deploy` checks the same way.
 
@@ -78,7 +79,7 @@ x-serv:
   front: web                # the service requests from outside go to, when several have ports
   readers: [node.pub]       # who else can read the app; see "Who can read an app"
   owner: "0x..."            # the account the app belongs to, when it is not yours
-  public: true              # everybody can read it, the images and all variables too
+  # public: true            # instead of readers: everybody can read it, the images and all variables too
 ```
 
 What of a compose file works is in [`docs/compatibility.md`](docs/compatibility.md).
@@ -113,12 +114,12 @@ What a client sees of a write that waits for confirmations:
 | Who writes | What happens |
 |---|---|
 | Every client | The answer comes when the write counts: with `confirmations: 3` and a block every 12 seconds after about 50 seconds. Serv has no time limit for that, but clients have: many of Redis give up after a few seconds, so set their limit above that time, and turn off that they send a command again by themselves. A write that a client gave up on counts all the same |
-| `serv deploy` | It waits until the whole deploy is on the chain, which for 2 MB of code is about 46 writes: with the numbers above some 40 minutes. End it, and the node goes on with the deploy. Give the same code again to the same running node, and you get the outcome of that deploy |
-| `serv up` | The same wait. End it, and the deploy stops |
+| `serv deploy` to a node | It waits until the whole deploy is on the chain, which for 2 MB of code is about 46 writes: with the numbers above some 40 minutes. End it, and the node goes on with the deploy. Give the same code again to the same running node, and you get the outcome of that deploy |
+| `serv up`, `serv deploy -chain` | The same wait. End it, and the deploy stops |
 
-A deploy that stopped, because `serv up` or the node ended or the chain stood still, goes on where it stopped when you give the same code again: Serv waits first for what your account sent before, and no part that is there is paid for again.
+A deploy that stopped, because `serv up`, `serv deploy -chain` or the node ended or the chain stood still, goes on where it stopped when you give the same code again: Serv waits first for what your account sent before, and no part that is there is paid for again.
 
-One case is left to you. When you ended `serv deploy`, the node finished the deploy, and the node was started anew since, it does not know that you were not told. It takes the same code for a deploy on purpose: all of it is written and paid for again, and the program starts anew. So look in the log of the node first: it says `code deployed`, with the hash, when a deploy is done. `serv up` writes nothing when the code is the app already.
+One case is left to you. When you ended `serv deploy` to a node, the node finished the deploy, and the node was started anew since, it does not know that you were not told. It takes the same code for a deploy on purpose: all of it is written and paid for again, and the program starts anew. So look in the log of the node first: it says `code deployed`, with the hash, when a deploy is done. `serv up`, and `serv deploy -chain`, write nothing when the code is the app already.
 
 A write ends with an error when no block takes it for five minutes, or when the chain stands still that long before the confirmations are there. The error says that the write may still count (over HTTP status 504, for Postgres code 08007): look for what it does before you send it again. Writes that waited in line behind one that no block took end with it. They were not sent, and their error does not say that they may count.
 
@@ -131,6 +132,57 @@ SERV_KEY=<another key> go run ./cmd/serv node -rpc http://127.0.0.1:8545 -contra
 ```
 
 When the owner named its reading key (see below), it replays the log and serves the same site and the same answers. It cannot write until the owner allows its account in the contract.
+
+### Deploy without a node
+
+`serv up` stays and serves the app. `serv deploy -chain` only writes it to the chain and ends: for a computer that builds, while others run the nodes. It needs no node of yours, only a node of the chain (`rpc`):
+
+```sh
+SERV_KEY=<private key> serv deploy -chain default              # the app of serv.yaml, to the chain under chain
+SERV_KEY=<private key> serv deploy -chain test -app shop       # to the one named test under chains
+SERV_KEY=<private key> serv deploy -chain default shop.wasm    # this file in place of the one under code
+```
+
+```yaml
+chain:                       # where serv up runs; -chain default
+  rpc: https://...
+  contract: "0x..."
+chains:                      # others, for -chain and their name
+  test:
+    rpc: http://127.0.0.1:8545
+    contract: "0x..."
+apps:
+  shop:
+    code: shop.wasm
+```
+
+It does what `serv up` does before it serves: it builds the app, checks the code, the site, the readers and the addresses in the file, and only then writes: it creates the app when there is none, names its readers, and writes the code and the site, of each only what changed. An app of another account is refused unless `owner:` names that account. When it ends early, run it again: it waits for what was sent, and goes on where it stopped. A compose file is brought up by `serv up` only.
+
+It never puts a new log contract on the chain, and refuses a chain without `contract`. When you have none yet, start `serv up` or `serv node` once without one: it makes the contract and prints its address and its block, for `contract` and `from_block`.
+
+Without `-chain`, `serv deploy app.wasm` gives the code to a running node, also in a folder whose `serv.yaml` names a chain: the one at 127.0.0.1:7377, where `serv dev` listens, or the one `-node` names.
+
+### Check what an app runs
+
+Whoever knows the address of the log contract and the name of an app can check that it runs the code they have, without the key of an account:
+
+```sh
+serv verify -rpc https://a...,https://b... -contract 0x... -app shop shop.wasm      # or image.tar
+serv manifest shop.wasm > shop.manifest                                              # what the code is, in a few lines
+serv verify -rpc https://a...,https://b... -contract 0x... -app shop shop.manifest  # the same check, without the code
+```
+
+`serv verify` reads the log from the chain and compares the hash of the code. It ends with an error when the app runs other code. A public app can be checked by everybody; a private one by its owner and its readers, with their reading key.
+
+What the answer holds for:
+
+- It is as good as the nodes of the chain that are asked. With one address, that node alone says who owns the app and what its log is, and one that makes up both is believed. With several, all must agree, so one that answers right is enough.
+- It names the account the app belongs to. Compare it with the one you expect.
+- It is about the code. It does not check the site, the data or the readers.
+- It says what is in the log of the app, not which node keeps to it.
+- It goes by the newest block, which a chain can take back. `-confirmations` has it go by an older one.
+
+A manifest has the hash of the code, its kind, the memory and services it may use, and how it starts: every argument, whole, and of variables the names only. Give the manifest of a private app only to those who may read the app: who can make the rest of the package can test a guess of a value, such as a short password, against the hash. The same code has the same manifest. For an app with `files:`, `serv manifest -app shop` in the folder of `serv.yaml` makes it of the package that goes to the chain; it runs the `build` of the app first, as `serv up` does. Each line is described in "A deploy without a node" in [`docs/design.md`](docs/design.md).
 
 ### Many apps in one node
 

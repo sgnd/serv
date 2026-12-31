@@ -265,6 +265,77 @@ with any version of wazero.
 | The check before a deploy | `serv up`, `serv deploy` and a node's deploy do what a node does before the first call: the rewrite, the compile and an instance whose code does not run (`wasm.Check`). What fails there is refused before anything is written: the reason is the one a call would give |
 | Processors | amd64 with SSE4.1, and arm64. Elsewhere wazero has only an interpreter, which stops calls at a depth of its own, and its compiled code for amd64 uses SSE4.1 |
 
+## A deploy without a node
+
+What an image and a registry do elsewhere, the log of an app does here. So
+little was missing:
+
+| An image and its registry | In Serv | Was it missing |
+|---|---|---|
+| The image is kept where everybody finds it | The code is in the log of the app, on the chain | no |
+| It is named by its hash | Each part and the commit name the SHA-256 of the whole code, and every node checks it | no |
+| Only its owner replaces it | The log contract takes entries of the accounts the owner allowed, and no others | no |
+| It is pushed with one command | Only a node could write it: `serv up`, `serv node`, `serv dev` | yes: `serv deploy -chain` |
+| A manifest says what it is and how it starts | A package says how it starts, in the file `.serv/start`. A module and a bare program say nothing that a person can read | in part: `serv manifest` |
+| Anybody can compare what they have with what runs | Only a node knew the hash of the code it runs | yes: `serv verify` |
+
+No contract was added or changed for this, and no entry of the log: a list of
+images on the chain would say a second time what the log says, cost gas, and
+could differ from it. Nodes of versions before and after agree on every log.
+
+**The deploy.** It spends money, so it never happens without `-chain`: `serv deploy`
+alone gives the code to a running node. `serv deploy -chain` is a node that ends when the code is
+there. It makes no log contract, since each run would pay for another one and
+for the whole app in it: it refuses a chain without one. It reads the log, and writes with the same calls as `serv up` (`putApp`
+in `cmd/serv/main.go`, `Node.Deploy`). So the check of the code, the owner, the
+readers, the confirmations and going on after a deploy that broke off are the
+same ones. First it waits until all that its account sent before has a block.
+When it ends without knowing what became of a transaction, it says so, and the
+same command finds out and writes only what is missing.
+
+**The manifest** is made from the code and says nothing that is not in it. So
+it is not in the log, nobody has to sign it, and the same code has the same
+manifest, byte for byte, on every computer. It is text, a line for each thing,
+in this order:
+
+| Line | How often | What |
+|---|---|---|
+| `serv-manifest 1` | once, first | The form. A line that is added or changes its meaning makes form 2; a Serv that does not know a form refuses it |
+| `hash` | once | SHA-256 of the code, as it is in the log: 64 lower-case hex digits |
+| `size` | once | Bytes of the code |
+| `kind` | once | `webassembly`, or `linux` for a program or a package of them |
+| `memory` | once | The most bytes of memory the app may hold: of a module what its memory may grow to, at most 128 MiB; of a Linux program 128 MiB, for each container up to four |
+| `service` | once for each, in the order of the alphabet | Only `webassembly`: a service the module imports a function of (`blob`, `cache`, `kv`, `queue`, `sql`). What a Linux program uses, it says when it runs: every service is at its port |
+| `container` | once for each container, when there are several | Only `linux`, as all that follow: the name of the container the lines after it are about. Requests from outside go to the first |
+| `after`, `ready` | any number | A container that has to end well, or to listen, before this one starts |
+| `front` | at most once | The port requests from outside go to; without it, the port the program listens on |
+| `arg` | at least once | The program, and then each of its arguments, whole: a password in one is printed |
+| `env` | any number | The name of a variable that is set. Its value is not printed. The hash covers it all the same: who can make the rest of the package can test a guess of it. So the manifest of a private app is for those who may read the app |
+| `folder` | once for each container | Where the program is started; empty is the top |
+
+The lines from `container` on are those of the file `.serv/start` of a package,
+which has the values of the variables too; a line end inside one is `\n` and a
+backslash `\\`. That file is the part of the description that nodes obey. It has
+no number: every node has to read it in the same way for good, and refuses a
+package whose file has a line it does not know. A later form begins with a line
+that nodes of today do not know.
+
+**The check.** `serv verify` reads the log from the chain, checks it against
+the head in the contract as a node does, and compares the hash of the code
+with that of the file. It runs none of the app, since which code is the app
+follows from the parts and commits alone. An archive of an image is made a
+package first; that gives the same bytes with the same version of Serv, built
+with the same Go. A manifest is compared whole, with the one made of the code
+on the chain: a line that is unknown, missing or different is refused. What the
+check cannot tell: whether a certain node really runs that code, what the code
+does, or anything about the site, the data and the readers. And it is as good
+as the nodes of the chain that are asked: the owner, the head and the entries of
+one address come from that node alone, and hash to each other also when it made
+up all of them. Several addresses must agree on the owner and the head at one
+block, so one that answers right is enough. Without `confirmations` that is the
+newest block, which a chain can take back. A private app is checked by those who can read it, since a hash in
+the open would let everybody test a guess.
+
 ## Private apps
 
 Each app has a data key of 256 bits. An entry is sealed with it before it
@@ -378,7 +449,7 @@ names another owner than before starts the app anew.
 |---|---|---|
 | Static site | The files go into the log as blobs; a node serves them over HTTP | done |
 | Dynamic site | An app answers HTTP requests | done, with a short list of request headers and the app's own answer headers |
-| Deploy like a compose file | One file names the app, its code and its site; `serv up` writes it to the chain | done: `serv.yaml` with several apps, and a `docker-compose.yml` whose services become one app |
+| Deploy like a compose file | One file names the app, its code and its site; `serv up` writes it to the chain | done: `serv.yaml` with several apps, and a `docker-compose.yml` whose services become one app. `serv deploy -chain` does it for an app of `serv.yaml` without serving it |
 | Database (SQL) | SQLite inside the state machine | done, also for Postgres drivers |
 | Any container, any Linux software | Serv's own RISC-V machine answers Linux system calls itself, so an unchanged program runs the same on every node. Slower than a normal server | works, in part: programs, servers and container images, with several processes; what exactly is in `docs/compatibility.md`. Not yet: a network, disputes on the chain |
 | A cluster nobody owns | Node operators register and are paid on the chain; a client finds nodes through the chain and checks their answers against state roots | planned, large |

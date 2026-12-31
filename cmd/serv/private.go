@@ -112,6 +112,23 @@ type privacy struct {
 	keep    bool          // nothing is said about readers: they stay who they are
 }
 
+// privacyFrom is what a file says about who may read app: public, or the
+// readers of list.
+func privacyFrom(app string, public bool, list []string, read func(string) ([]byte, error)) (privacy, error) {
+	if public && len(list) > 0 {
+		return privacy{}, fmt.Errorf("app %q is public: everybody reads it, and \"readers\" says nothing", app)
+	}
+	readers, err := readersFrom(list, read)
+	if err != nil {
+		return privacy{}, fmt.Errorf("%s: %w", app, err)
+	}
+	// The account that makes the app private is a reader too.
+	if len(readers) >= seal.MaxReaders {
+		return privacy{}, fmt.Errorf("%s: %d readers: an app has at most %d beside its owner", app, len(readers), seal.MaxReaders-1)
+	}
+	return privacy{public: public, readers: readers}, nil
+}
+
 // readersFrom reads the public keys of readers: each is the text serv key
 // prints, or the name of a file with it.
 func readersFrom(list []string, read func(string) ([]byte, error)) ([]seal.Public, error) {
@@ -181,8 +198,6 @@ func settle(ctx context.Context, n *node.Node, app string, owner, me chain.Addre
 	switch {
 	case want.public && n.Private():
 		return fmt.Errorf("app %q is private and stays so: take \"public\" out, or use another name", app)
-	case want.public && len(want.readers) > 0:
-		return fmt.Errorf("app %q is public: everybody reads it, and \"readers\" says nothing", app)
 	case want.public:
 		n.Public()
 		return nil

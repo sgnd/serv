@@ -108,6 +108,15 @@ func TestOutputErrors(t *testing.T) {
 		{"rent", "status"},
 		{"rent", "status", "extra"},
 		{"deploy"},
+		{"deploy", "-node", "http://127.0.0.1:1", "-chain", "main", "app.wasm"},
+		{"deploy", "-chain", "", "app.wasm"},
+		{"deploy", "-app", "shop", "app.wasm"},
+		{"deploy", "-chain", "main", ""},
+		{"deploy", "-chain", "main", "-app", "", "app.wasm"},
+		{"manifest"},
+		{"manifest", "-app", "shop", ""},
+		{"manifest", "-app", ""},
+		{"verify"},
 	}
 	var out strings.Builder
 	for _, args := range cases {

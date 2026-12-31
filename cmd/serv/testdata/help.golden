@@ -90,9 +90,40 @@ Usage:
         secret part is in a file only you can read, or in SERV_READ_KEY.
 
   serv deploy [-node url] file
-        Give a running node, at its -services address, the code of the app: WebAssembly, a Linux program
-        for RISC-V, a package, or the archive of a container image. The node writes it to the
-        chain; every node of the app then runs it. Code the check of a node
-        refuses is refused first, with the reason, and the node gets nothing.
+  serv deploy -chain name [-f serv.yaml] [-app name] [file]
+        Put the code of an app on a chain; every node of the app then runs it.
+        file is WebAssembly, a Linux program for RISC-V, a package, or the
+        archive of a container image. Code the check of a node refuses is
+        refused first, with the reason, and nothing is written.
+        Without -chain: give it to a running node, at its -services address
+        (http://127.0.0.1:7377 without -node), and the node writes it.
+        With -chain: write it without a node of your own, with the account of
+        SERV_KEY, and end. The name is one under "chains" in serv.yaml, or
+        default for the one under "chain"; it needs a "contract" there, which
+        serv up and serv node make and print. What the file says of the app
+        holds as for serv up: its owner, readers and site. -app names the app
+        when the file has several. Without file, the app is built as serv up
+        builds it. A deploy that broke off goes on when it is run again.
+
+  serv manifest [-f serv.yaml] [-app name] [file]
+        Print the manifest of the code of an app: its hash, its kind, how it
+        starts, and the memory and the services it may use. The same code has
+        the same manifest. Of variables it has the names, not the values;
+        arguments are printed whole. Give the manifest of a private app only
+        to those who may read the app: its hash lets others test a guess of
+        a value. With -f or -app, or without file, the code is that of
+        serv.yaml; without file its "build" command is run first, as serv up
+        runs it.
+
+  serv verify -rpc url -contract 0x... -app name [-confirmations n]
+              [-from-block n] file
+        Check that file is what an app on a chain runs: its code, the archive
+        of its image, or its manifest. It reads the log of the app from the
+        chain, needs no SERV_KEY, and writes nothing. It ends with an error
+        when the app runs other code. A private app can be checked by those
+        who can read it: see serv key. The answer is as good as the nodes of
+        the chain that are asked: name several with -rpc, separated by commas,
+        and all must agree. It is about the code, not the site or the readers,
+        and about the newest block unless -confirmations says otherwise.
 
   serv version
