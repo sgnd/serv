@@ -167,6 +167,24 @@ func TestWhichImagesArePostgres(t *testing.T) {
 	}
 }
 
+// What is left out of an image is found in every version of it, where Debian
+// puts it and where Alpine does.
+func TestWhatAPostgresDoesNotNeed(t *testing.T) {
+	for name, want := range map[string]bool{
+		"usr/local/lib/postgresql/bitcode/postgres.index.bc":  true,
+		"usr/lib/postgresql/18/lib/bitcode/postgres.index.bc": true,
+		"usr/local/lib/postgresql/llvmjit.so":                 true,
+		"usr/lib/postgresql/16/lib/llvmjit.so":                true,
+		"usr/local/lib/postgresql/plpgsql.so":                 false,
+		"usr/lib/postgresql/18/bin/postgres":                  false,
+		"srv/bitcode/mine":                                    false,
+	} {
+		if got := unused(name); got != want {
+			t.Errorf("%s: %v, want %v", name, got, want)
+		}
+	}
+}
+
 // What makes a database small gives way to what the file and the image say.
 func TestADatabaseIsKeptSmall(t *testing.T) {
 	small := []string{"postgres", "-c", "shared_buffers=8MB", "-c", "max_connections=50"}
@@ -247,12 +265,12 @@ func TestPostgresItself(t *testing.T) {
 	a.says(`SHOW dynamic_shared_memory_type`, "two posix")
 	a.says(`SET min_parallel_table_scan_size = 0; SET parallel_setup_cost = 0; SET parallel_tuple_cost = 0; SELECT count(*) FROM t`, "two 5002")
 
-	t.Run("psql", func(t *testing.T) { outside(t, code) })
+	t.Run("psql", func(t *testing.T) { fromOutside(t, code) })
 }
 
-// outside has psql, which SERV_TEST_PSQL names, speak to the database of a
+// fromOutside has psql, which SERV_TEST_PSQL names, speak to the database of a
 // deployed app through a node. Then another node reads the same log.
-func outside(t *testing.T, code []byte) {
+func fromOutside(t *testing.T, code []byte) {
 	client := os.Getenv("SERV_TEST_PSQL")
 	if client == "" {
 		t.Skip("SERV_TEST_PSQL names no psql")

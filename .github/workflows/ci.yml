@@ -194,12 +194,22 @@ jobs:
 
   # The official image of Postgres for riscv64, unchanged, as the database of
   # an app: deployed, asked, deployed again in the middle, asked again.
+  # Then psql asks it from outside, through a node, and a second node that
+  # reads the same log has the same state.
   postgres:
+    strategy:
+      fail-fast: false
+      matrix: # the manifests for linux/riscv64
+        include:
+          - version: 17 # postgres:17-alpine (17.12-alpine3.25)
+            image: postgres@sha256:e088b536bc7a5d5603613028182e43ea08a875aab57584859559254bcfd1da8d
+          - version: 18 # postgres:18-alpine (18.7-alpine3.25)
+            image: postgres@sha256:f722ce7e0592c7867871efb7b0b95b482caebe676ac97a5b23da6786697faed3
+    name: postgres ${{ matrix.version }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      # postgres:17-alpine (17.12-alpine3.25), the manifest for linux/riscv64
-      POSTGRES: postgres@sha256:e088b536bc7a5d5603613028182e43ea08a875aab57584859559254bcfd1da8d
+      POSTGRES: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -223,9 +233,11 @@ jobs:
       - name: Run it
         run: |
           set -o pipefail
-          SERV_TEST_POSTGRES="$RUNNER_TEMP/postgres.tar" go test -v -timeout 17m -run '^TestPostgresItself$' ./internal/image | tee "$RUNNER_TEMP/test.log"
+          psql --version # it comes with the runner
+          SERV_TEST_PSQL=psql SERV_TEST_POSTGRES="$RUNNER_TEMP/postgres.tar" go test -v -timeout 17m -run '^TestPostgresItself$' ./internal/image | tee "$RUNNER_TEMP/test.log"
           # A test that was skipped or has another name ends well too.
           grep -q '^--- PASS: TestPostgresItself ' "$RUNNER_TEMP/test.log"
+          grep -q '^    --- PASS: TestPostgresItself/psql ' "$RUNNER_TEMP/test.log"
 
   # Images of Python and Node.js for riscv64, unchanged, each with a small web
   # server: it answers, and two nodes that read the same log have the same

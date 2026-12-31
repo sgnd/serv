@@ -176,6 +176,7 @@ func (c Container) prepare(ctx context.Context, log io.Writer) (Container, error
 func unused(name string) bool {
 	base := path.Base(name)
 	return strings.HasPrefix(base, "libLLVM") || strings.HasPrefix(base, "llvmjit") ||
-		strings.Contains("/"+name, "/lib/postgresql/bitcode/") || strings.Contains("/"+name, "/include/") && strings.HasPrefix(name, "usr/") ||
+		strings.Contains("/"+name, "/lib/postgresql/") && strings.Contains(name, "/bitcode/") || // Debian has the version in between
+		strings.Contains("/"+name, "/include/") && strings.HasPrefix(name, "usr/") ||
 		strings.HasPrefix(name, "usr/local/share/doc/") || strings.HasPrefix(name, "usr/local/share/man/") || strings.HasSuffix(name, ".a")
 }
