@@ -328,6 +328,36 @@ func TestAnOutcomeThatIsNotKnown(t *testing.T) {
 	}
 }
 
+// moving is a chain that moves to another branch at the first reads.
+type moving struct {
+	chain.Chain
+	moves int
+}
+
+func (m *moving) Read(ctx context.Context, id chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
+	if m.moves > 0 {
+		m.moves--
+		return nil, chain.ErrMoved
+	}
+	return m.Chain.Read(ctx, id, from, limit)
+}
+
+// A sync outlasts a chain that moves to another branch while it reads: a node
+// that starts would end with it. One that never stops moving ends it.
+func TestASyncOutlastsAChainThatMoves(t *testing.T) {
+	mem := &chain.Mem{}
+	if _, err := New(mem, app, chain.Address{1}, nil).Write(t.Context(), state.EncodeKVSet("a", []byte("v"))); err != nil {
+		t.Fatal(err)
+	}
+	n := New(&moving{mem, 3}, app, chain.Address{2}, nil)
+	if err := n.Sync(t.Context()); err != nil || n.Status().Applied != 1 {
+		t.Errorf("sync: %v, %d entries applied; want 1", err, n.Status().Applied)
+	}
+	if err := New(&moving{mem, 1000}, app, chain.Address{2}, nil).Sync(t.Context()); !errors.Is(err, chain.ErrMoved) {
+		t.Errorf("a chain that never stops moving: %v, want ErrMoved", err)
+	}
+}
+
 // sending counts the entries sent to the chain.
 type sending struct {
 	chain.Chain

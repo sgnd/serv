@@ -27,9 +27,13 @@ type ledger struct {
 	mu     sync.Mutex
 	newest uint64
 	at     []uint64
-	branch string   // two hex digits; another one makes all blocks other blocks
+	branch string // two hex digits; another one makes all blocks from fork on other blocks
+	fork   uint64
 	most   uint64   // the most blocks it gives logs of at once; 0: any number
 	refuse *refusal // its answer to every question for logs, when set
+	tired  int      // once it answered as many it says that it was asked too often, naps times; 0: never
+	naps   int
+	during func() // runs at each question for logs, when set
 
 	answered [][2]uint64 // the first and the last block of each question for logs it answered
 	refused  int         // how many it refused
@@ -66,15 +70,15 @@ func (l *ledger) url(t *testing.T) string {
 			if err := json.Unmarshal(params[0], &text); err != nil {
 				return nil
 			}
-			return map[string]any{"number": quantity(number(text)), "hash": fmt.Sprintf("0x%s%062x", l.branch, number(text))}
+			return map[string]any{"number": quantity(number(text)), "hash": l.hash(number(text))}
 		case "eth_call":
 			block := l.newest
 			var by struct{ BlockHash string }
 			if json.Unmarshal(params[1], &by) == nil {
-				if !strings.HasPrefix(by.BlockHash, "0x"+l.branch) {
+				block = number("0x" + by.BlockHash[4:])
+				if by.BlockHash != l.hash(block) {
 					return nil
 				}
-				block = number("0x" + by.BlockHash[4:])
 			}
 			var count uint64
 			var head chain.Hash
@@ -95,6 +99,13 @@ func (l *ledger) url(t *testing.T) string {
 				return nil
 			}
 			first, last := number(filter.FromBlock), number(filter.ToBlock)
+			if l.during != nil {
+				l.during()
+			}
+			if l.tired > 0 && len(l.answered) >= l.tired && l.naps > 0 {
+				l.naps--
+				return refusal{429, "too many requests"}
+			}
 			if l.refuse != nil {
 				l.refused++
 				return *l.refuse
@@ -115,6 +126,14 @@ func (l *ledger) url(t *testing.T) string {
 		}
 		return nil
 	})
+}
+
+// hash is the hash of a block of the branch the chain is on.
+func (l *ledger) hash(number uint64) string {
+	if number < l.fork {
+		return fmt.Sprintf("0x%064x", number)
+	}
+	return fmt.Sprintf("0x%s%062x", l.branch, number)
 }
 
 // change changes the chain, and forgets what it was asked.
@@ -152,13 +171,16 @@ func reads(t *testing.T, c *Client, from, count uint64) {
 	if err != nil || got != count {
 		t.Fatalf("head: %d entries, %v; want %d", got, err, count)
 	}
-	entries, err := c.Read(t.Context(), ledgerApp, from, int(count-from))
-	if err != nil || uint64(len(entries)) != count-from {
-		t.Fatalf("read from entry %d: %d entries, %v; want %d", from, len(entries), err, count-from)
-	}
-	for i, e := range entries {
-		if e.Seq != from+uint64(i) {
-			t.Fatalf("read from entry %d: entry %d is at place %d", from, e.Seq, i)
+	for from < count {
+		entries, err := c.Read(t.Context(), ledgerApp, from, int(count-from))
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("read from entry %d: %d entries, %v; want some of %d", from, len(entries), err, count-from)
+		}
+		for _, e := range entries {
+			if e.Seq != from {
+				t.Fatalf("read entry %d, want %d", e.Seq, from)
+			}
+			from++
 		}
 	}
 }
@@ -207,6 +229,98 @@ func TestABlockThatLeftTheChainIsSearchedAgain(t *testing.T) {
 	}
 	l.change(func() { l.newest, l.branch, l.at = 5010, "22", append(l.at, 4990) })
 	reads(t, c, 1, 2)
+}
+
+// quick makes questions that failed be asked again at once.
+func quick(t *testing.T) {
+	t.Helper()
+	was := askAgainAfter
+	askAgainAfter = time.Millisecond
+	t.Cleanup(func() { askAgainAfter = was })
+}
+
+// A long search that ends in an error is not begun anew: the next read goes
+// on at the block where it ended, also for a node that starts anew.
+func TestALongReadKeepsItsProgress(t *testing.T) {
+	quick(t)
+	l := &ledger{newest: 100_000, at: []uint64{90_000}, branch: "11", most: 1000, tired: 40, naps: 1000}
+	c := l.open(t, Reading{})
+	if _, _, err := c.Head(t.Context(), ledgerApp); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := c.Read(t.Context(), ledgerApp, 0, 1); err == nil || !strings.Contains(err.Error(), "too many requests") {
+		t.Fatalf("read: %d entries, %v; want the error of the service", len(entries), err)
+	}
+	answered, _ := l.was()
+	if len(answered) != 40 {
+		t.Fatalf("%d questions were answered, want 40", len(answered))
+	}
+	next := answered[39][1] + 1
+	l.change(func() { l.tired = 0 })
+	c.Forget(ledgerApp)
+	reads(t, c, 0, 1)
+	if answered, _ := l.was(); len(answered) == 0 || answered[0][0] != next {
+		t.Errorf("the next read asked for blocks %v, want from block %d on", answered[:min(1, len(answered))], next)
+	}
+}
+
+// A question that fails once in a long search is asked again.
+func TestAQuestionThatFailsIsAskedAgain(t *testing.T) {
+	quick(t)
+	l := &ledger{newest: 100_000, at: []uint64{90_000}, branch: "11", most: 1000, tired: 40, naps: 2}
+	reads(t, l.open(t, Reading{}), 0, 1)
+}
+
+// What was found before the error is given.
+func TestEntriesBeforeAnErrorAreRead(t *testing.T) {
+	quick(t)
+	l := &ledger{newest: 100_000, at: []uint64{5000, 90_000}, branch: "11", most: 1000, tired: 10, naps: 1000}
+	c := l.open(t, Reading{})
+	if _, _, err := c.Head(t.Context(), ledgerApp); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := c.Read(t.Context(), ledgerApp, 0, 2); err != nil || len(entries) != 1 || entries[0].Seq != 0 {
+		t.Errorf("read: %v, %v; want entry 0", entries, err)
+	}
+}
+
+// The newest blocks leave the chain while the log is searched: what was found
+// is not used, and the next read begins at the block it was found in.
+func TestAReadWhileTheChainMoves(t *testing.T) {
+	l := &ledger{newest: 100_000, at: []uint64{90_000}, branch: "11", fork: 99_990, most: 1000}
+	l.during = func() {
+		if len(l.answered) == 40 {
+			l.branch = "22"
+		}
+	}
+	c := l.open(t, Reading{})
+	if _, _, err := c.Head(t.Context(), ledgerApp); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := c.Read(t.Context(), ledgerApp, 0, 1); !errors.Is(err, chain.ErrMoved) {
+		t.Fatalf("read: %d entries, %v; want ErrMoved", len(entries), err)
+	}
+	l.change(func() { l.during = nil })
+	reads(t, c, 0, 1)
+	if answered, _ := l.was(); len(answered) != 1 || answered[0][0] != 90_000 {
+		t.Errorf("the next read asked for blocks %v, want one question from block 90000 on", answered)
+	}
+}
+
+// What is remembered of a long log does not grow with each entry.
+func TestCursorsDoNotPileUp(t *testing.T) {
+	c := &Client{cursors: map[chain.AppID][]cursor{}}
+	for next := range uint64(6400) {
+		c.learn(ledgerApp, cursor{next: next, block: next + 1})
+	}
+	if n := len(c.cursors[ledgerApp]); n > 300 {
+		t.Errorf("%d cursors for 6400 entries, want about 200", n)
+	}
+	for _, from := range []uint64{0, 100, 6399, 9000} {
+		if cur := c.cursorOf(ledgerApp, from); cur.next > from || from-cur.next > 2*maxReadBatch && from < 6400 {
+			t.Errorf("the cursor for entry %d is that of %d", from, cur.next)
+		}
+	}
 }
 
 // A service that was asked too often, or that does not know the call, is not

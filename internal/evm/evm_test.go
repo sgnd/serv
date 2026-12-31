@@ -370,7 +370,7 @@ func TestOnAChain(t *testing.T) {
 
 // Two reads of one app at the same time: the one that ends last was behind.
 func TestTheReadCursorOnlyGoesForward(t *testing.T) {
-	c := &Client{contract: chain.Address{1}, cursors: map[chain.AppID]cursor{}}
+	c := &Client{contract: chain.Address{1}, cursors: map[chain.AppID][]cursor{}}
 	app := chain.AppID{1}
 	var from []string
 	entries := func(seqs ...uint64) (logs []rpcLog) {

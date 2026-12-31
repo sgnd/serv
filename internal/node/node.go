@@ -365,6 +365,7 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 			n.diverged.Store(true)
 		}
 	}()
+	moves := 0
 	for began, tries := time.Now(), 0; ; tries++ {
 		before := n.counted.Load() // of answers that came before this one was asked for
 		count, head, err := n.chain.Head(ctx, n.app)
@@ -373,7 +374,12 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 		}
 		n.counting(before, count)
 		from := n.now.Load().next
-		if err := n.readLog(ctx, enough, count); err != nil {
+		err = n.readLog(ctx, enough, count)
+		if errors.Is(err, chain.ErrMoved) && moves < maxMoves {
+			moves++
+			continue // to a head of the chain as it is now; what was applied and searched before stays
+		}
+		if err != nil {
 			return err
 		}
 		now := n.now.Load()
@@ -431,6 +437,10 @@ func (n *Node) counting(before, count uint64) {
 		}
 	}
 }
+
+// maxMoves is how often one sync begins with another head because the chain
+// moved to another branch. A long read outlasts many of the newest blocks.
+const maxMoves = 10
 
 // patience is how long a node of the chain may take to show the entries it
 // counts.

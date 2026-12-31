@@ -462,7 +462,7 @@ func TestEntriesAreReadWhileTheBlockOfTheHeadHolds(t *testing.T) {
 	}
 	hash = "0x" + strings.Repeat("22", 32) // block 0x10 is another one now
 	mu.Unlock()
-	if entries, err := c.Read(ctx, app, 0, 10); !errors.Is(err, ErrMoved) {
+	if entries, err := c.Read(ctx, app, 0, 10); !errors.Is(err, chain.ErrMoved) {
 		t.Errorf("read after the block of the head left the chain: %v, %v; want ErrMoved", entries, err)
 	}
 }

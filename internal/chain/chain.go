@@ -24,6 +24,10 @@ var (
 	// yet what became of it: it may still count. Who sends the same again may
 	// have both, and pays for both.
 	ErrSent = errors.New("it was sent to the chain and may still count: look for it before you send the same again")
+	// ErrMoved means that the block the head of an app was read at is not on
+	// the chain any more: the entries just read are not used. The next head is
+	// read at a block of the chain as it is now.
+	ErrMoved = errors.New("the chain moved to another branch while the log was read")
 )
 
 type (

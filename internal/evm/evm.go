@@ -4,6 +4,7 @@ package evm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/binary"
@@ -41,7 +42,14 @@ const (
 
 	firstPart = 10_000 // blocks a log is read in at first when all of them at once are refused: the limit of many services
 	growAfter = 16     // parts of the largest size that are answered before a larger one is tried
+	fewParts  = 16     // parts a read asks for before it gives back what it found
+	proofDeep = 64     // blocks below the newest one that the proof of a long read is: see cursor
+	askTimes  = 5      // times a question in the middle of a read is asked again
 )
+
+// askAgainAfter is the first wait before a question is asked again; it
+// doubles. A service that was asked too often answers after a while.
+var askAgainAfter = time.Second
 
 // Reading is how a client reads the chain. The zero value reads all of it, up
 // to its newest block.
@@ -109,11 +117,6 @@ var ErrDisagree = errors.New("the nodes of the chain that are asked do not agree
 // nodes are a block or two apart while a block goes round.
 const MaxBlocksApart = 8
 
-// ErrMoved means that the block the head of an app was read at is not on
-// the chain any more: the entries just read are not used. The next head is
-// read at a block of the chain as it is now.
-var ErrMoved = errors.New("the chain moved to another branch while the log was read")
-
 var (
 	selCreate   = selector("create(bytes32)")
 	selAppend   = selector("append(bytes32,bytes)")
@@ -136,11 +139,11 @@ type Client struct {
 	send sync.Mutex // one transaction at a time, so nonces do not collide
 
 	mu      sync.Mutex
-	cursors map[chain.AppID]cursor
-	agreed  uint64                // the newest block the nodes to agree with were asked about: never an older one after it
-	pins    map[chain.AppID]block // the block the newest head of each app was read at; a read checks it is still on the chain
-	part    uint64                // the most blocks asked for logs of at once; 0: nothing was refused yet
-	full    int                   // how many parts of that size were answered since it was set
+	cursors map[chain.AppID][]cursor // in the order of next
+	agreed  uint64                   // the newest block the nodes to agree with were asked about: never an older one after it
+	pins    map[chain.AppID]block    // the block the newest head of each app was read at; a read checks it is still on the chain
+	part    uint64                   // the most blocks asked for logs of at once; 0: nothing was refused yet
+	full    int                      // how many parts of that size were answered since it was set
 }
 
 // block is one block of the chain.
@@ -167,15 +170,76 @@ func (c *Client) blockAt(ctx context.Context, at string) (block, error) {
 	return block{number.Uint64(), "0x" + hex.EncodeToString(raw)}, nil
 }
 
-// cursor remembers in which block the entry before next was, so the next read
-// does not search the chain from its first block.
+// cursor remembers where the entries of an app from next on begin, so that a
+// read does not search the chain from its first block.
 type cursor struct {
 	next  uint64
-	block uint64
-	// clear is a later block at which the log had no entry from next on, as a
-	// head said that was read there. An app that nobody wrote to for long is
-	// not searched for from its last entry on. No hash: not known.
-	clear block
+	block uint64 // the block of the entry before next: no later one is in an older block. 0: not known
+	// No entry from next on is in the block clear or an older one. That holds
+	// while proof is on the chain, a block that is not older than clear. No
+	// hash: nothing of it is known.
+	clear uint64
+	proof block
+}
+
+// find is where the cursor of next is among those of app, or would be. c.mu
+// is held.
+func (c *Client) find(app chain.AppID, next uint64) (i int, there bool) {
+	return slices.BinarySearchFunc(c.cursors[app], next, func(cur cursor, next uint64) int { return cmp.Compare(cur.next, next) })
+}
+
+// cursorOf is the newest cursor of app that helps to read from entry from on.
+func (c *Client) cursorOf(app chain.AppID, from uint64) cursor {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	i, there := c.find(app, from)
+	switch {
+	case there:
+		return c.cursors[app][i]
+	case i > 0:
+		return c.cursors[app][i-1]
+	}
+	return cursor{}
+}
+
+// learn adds what cur says to what is known of its next. It keeps about two
+// cursors for as many entries as one read gives.
+func (c *Client) learn(app chain.AppID, cur cursor) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	i, there := c.find(app, cur.next)
+	all := c.cursors[app]
+	if there {
+		old := all[i]
+		if cur.block == 0 {
+			cur.block = old.block
+		}
+		if cur.proof.hash == "" || old.proof.hash != "" && old.clear >= cur.clear {
+			cur.clear, cur.proof = old.clear, old.proof
+		}
+		all[i] = cur
+		return
+	}
+	all = slices.Insert(all, i, cur)
+	if i >= 2 && cur.next-all[i-2].next <= maxReadBatch {
+		all = slices.Delete(all, i-1, i)
+	}
+	c.cursors[app] = all
+}
+
+// unlearn takes back what cur says about clear: its proof left the chain, or
+// nothing was found after it.
+func (c *Client) unlearn(app chain.AppID, cur cursor) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	i, there := c.find(app, cur.next)
+	if !there || c.cursors[app][i].proof != cur.proof {
+		return // another read knows better by now
+	}
+	c.cursors[app][i].clear, c.cursors[app][i].proof = 0, block{}
+	if c.cursors[app][i].block == 0 {
+		c.cursors[app] = slices.Delete(c.cursors[app], i, i+1)
+	}
 }
 
 // Dial connects to the node at url. keyHex is the account's private key as
@@ -185,7 +249,7 @@ func Dial(ctx context.Context, url, keyHex string, contract chain.Address) (*Cli
 		url:      url,
 		http:     &http.Client{Timeout: 30 * time.Second},
 		contract: contract,
-		cursors:  make(map[chain.AppID]cursor),
+		cursors:  make(map[chain.AppID][]cursor),
 	}
 	if keyHex != "" { // without a key the client can read but not send
 		raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(keyHex), "0x"))
@@ -274,30 +338,35 @@ func (c *Client) Append(ctx context.Context, app chain.AppID, _ chain.Address, d
 }
 
 // Forget has the next read of an app begin anew: for a node that starts
-// with its first entry again. Else every part of the log it reads is looked
-// for from the first block.
+// with its first entry again. It keeps what the chain can prove, since a long
+// search is not to be made twice.
 func (c *Client) Forget(app chain.AppID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.cursors, app)
+	var proven []cursor
+	for _, cur := range c.cursors[app] {
+		if cur.proof.hash != "" {
+			cur.block = 0
+			proven = append(proven, cur)
+		}
+	}
+	c.cursors[app] = proven
 }
 
 // Read implements chain.Chain. It asks for the logs of all blocks at once,
-// and when the node of the chain refuses that, in parts (see readParts).
+// and when the node of the chain refuses that, in parts (see readParts). It
+// may give fewer entries than there are: the next read goes on after them.
 func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
 	limit = min(limit, maxReadBatch)
+	cur := c.cursorOf(app, from)
 	c.mu.Lock()
-	cur := c.cursors[app]
 	pin, pinned := c.pins[app]
 	part := c.part
 	c.mu.Unlock()
-	first := c.reading.FromBlock
-	if cur.next <= from {
-		first = max(first, cur.block)
-	}
+	first := max(c.reading.FromBlock, cur.block)
 	seqs := make([]string, limit)
 	for i := range seqs {
 		seqs[i] = "0x" + hex.EncodeToString(word(from+uint64(i)))
@@ -306,30 +375,62 @@ func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit i
 		"address": c.contract.String(),
 		"topics":  []any{"0x" + hex.EncodeToString(topicAppend), "0x" + hex.EncodeToString(app[:]), seqs},
 	}
-	var logs []rpcLog
+	var got search
+	var failed error
 	inParts, skipped := part > 0 || c.reading.Confirmations > 0, false
 	if !inParts {
-		var err error
-		if logs, err = c.logs(ctx, filter, first, "latest"); tooMuch(err) {
+		got.logs, failed = c.logs(ctx, filter, first, "latest")
+		if tooMuch(failed) {
 			inParts, part = true, firstPart
-		} else if err != nil {
-			return nil, err
+		} else if failed != nil {
+			return nil, failed
 		}
 	}
 	if inParts {
-		if cur.next <= from && cur.clear.hash != "" && cur.clear.number >= first {
-			now, err := c.blockAt(ctx, quantity(cur.clear.number))
+		for !skipped && cur.proof.hash != "" && cur.clear >= first {
+			now, err := c.blockAt(ctx, quantity(cur.proof.number))
 			if err != nil {
 				return nil, err
 			}
-			if skipped = now.hash == cur.clear.hash; skipped {
-				first = cur.clear.number + 1
+			if skipped = now.hash == cur.proof.hash; skipped {
+				first = cur.clear + 1
+			} else {
+				c.unlearn(app, cur)
+				cur = c.cursorOf(app, from)
+				first = max(c.reading.FromBlock, cur.block)
 			}
 		}
-		var err error
-		if logs, err = c.readParts(ctx, filter, first, part, limit); err != nil {
-			return nil, err
+		got, failed = c.readParts(ctx, filter, first, part, limit)
+	}
+	blocks := make(map[uint64]uint64, len(got.logs))
+	entries := make([]chain.Entry, 0, len(got.logs))
+	clear := got.upTo // the last block without an entry from from on, as far as it was searched
+	for _, l := range got.logs {
+		e, ok := c.entryOf(l, app)
+		if !ok {
+			continue
 		}
+		b, err := parseQuantity(l.BlockNumber)
+		if err != nil || !b.IsUint64() {
+			return nil, fmt.Errorf("the log of entry %d has no block number", e.Seq)
+		}
+		blocks[e.Seq] = b.Uint64()
+		clear = min(clear, max(b.Uint64(), 1)-1)
+		entries = append(entries, e)
+	}
+	slices.SortFunc(entries, func(a, b chain.Entry) int { return cmp.Compare(a.Seq, b.Seq) })
+	// Keep the unbroken run that starts at from; the node checks the rest.
+	n := 0
+	for n < len(entries) && entries[n].Seq == from+uint64(n) {
+		n++
+	}
+	// What was searched is remembered, also when the read fails.
+	proven := got.proof.hash != ""
+	if proven && clear >= first && (n > 0 || failed != nil || !skipped) {
+		c.learn(app, cursor{next: from, block: cur.block, clear: min(clear, got.proof.number), proof: got.proof})
+	}
+	if n == 0 && failed != nil {
+		return nil, failed
 	}
 	// The entries a head counts are all at or below its block: while that
 	// block is on the chain, they are what the newest block holds too.
@@ -339,46 +440,22 @@ func (c *Client) Read(ctx context.Context, app chain.AppID, from uint64, limit i
 			return nil, err
 		}
 		if now.hash != pin.hash {
-			return nil, fmt.Errorf("%w: block %d", ErrMoved, pin.number)
+			return nil, fmt.Errorf("%w: block %d", chain.ErrMoved, pin.number)
 		}
 	}
-	blocks := make(map[uint64]uint64, len(logs))
-	entries := make([]chain.Entry, 0, len(logs))
-	for _, l := range logs {
-		e, ok := c.entryOf(l, app)
-		if !ok {
-			continue
+	if n == 0 {
+		if skipped { // maybe what was skipped was not empty: the next read looks there too
+			c.unlearn(app, cur)
 		}
-		b, err := parseQuantity(l.BlockNumber)
-		if err != nil {
-			return nil, fmt.Errorf("log block number: %w", err)
-		}
-		blocks[e.Seq] = b.Uint64()
-		entries = append(entries, e)
+		return nil, nil
 	}
-	slices.SortFunc(entries, func(a, b chain.Entry) int { return int(a.Seq) - int(b.Seq) })
-	// Keep the unbroken run that starts at from; the node checks the rest.
-	n := 0
-	for n < len(entries) && entries[n].Seq == from+uint64(n) {
-		n++
+	last := entries[n-1].Seq
+	after := cursor{next: last + 1, block: blocks[last]}
+	if up := min(got.upTo, got.proof.number); proven && n == len(entries) && n < limit && up > after.block {
+		after.clear, after.proof = up, got.proof // it was searched for the entries after last too
 	}
-	entries = entries[:n]
-	if n > 0 {
-		last := entries[n-1].Seq
-		c.mu.Lock()
-		if last >= c.cursors[app].next { // else another read got further in the meantime
-			c.cursors[app] = cursor{next: last + 1, block: blocks[last]}
-		}
-		c.mu.Unlock()
-	} else if skipped { // maybe what was skipped was not empty: the next read looks there too
-		c.mu.Lock()
-		if now, ok := c.cursors[app]; ok && now.clear == cur.clear {
-			now.clear = block{}
-			c.cursors[app] = now
-		}
-		c.mu.Unlock()
-	}
-	return entries, nil
+	c.learn(app, after)
+	return entries[:n], nil // what failed after them, the next read finds
 }
 
 // logs asks for the logs of filter in the blocks first to last, a number in
@@ -400,26 +477,40 @@ func tooMuch(err error) bool {
 	return errors.As(err, &e) && e.status != http.StatusTooManyRequests && e.code != http.StatusTooManyRequests && e.code != -32601
 }
 
+// search is what readParts found.
+type search struct {
+	logs  []rpcLog
+	upTo  uint64 // every block from the first one to this was searched
+	proof block  // a block that was on the chain before the search: see cursor. No hash: the search was short
+}
+
 // readParts reads the logs of filter from block first on, up to the newest
-// block that has the confirmations asked for, until it has limit of them. It
-// asks for at most part blocks at once (0: all of them), and for fewer when
-// that is refused. What was answered is remembered for the next read. After
-// growAfter parts twice as many blocks are tried: a refusal may have had
-// another reason, and must not make every later read slow.
-func (c *Client) readParts(ctx context.Context, filter map[string]any, first, part uint64, limit int) ([]rpcLog, error) {
+// block that has the confirmations asked for, until it has limit of them, or
+// some after fewParts parts. It asks for at most part blocks at once (0: all
+// of them), and for fewer when that is refused. What was answered is
+// remembered for the next read. After growAfter parts twice as many blocks
+// are tried: a refusal may have had another reason, and must not make every
+// later read slow. A question that fails after others were answered is asked
+// again a few times. What was found is given also with an error.
+func (c *Client) readParts(ctx context.Context, filter map[string]any, first, part uint64, limit int) (got search, err error) {
 	last, err := c.newestHeld(ctx)
 	if err != nil {
-		return nil, err
+		return got, err
 	}
 	if last < c.reading.Confirmations {
-		return nil, nil
+		return got, nil
 	}
 	last -= c.reading.Confirmations
-	var logs []rpcLog
-	for first <= last && len(logs) < limit {
+	asked, again := 0, 0
+	for first <= last && len(got.logs) < limit && (asked < fewParts || len(got.logs) == 0) {
 		to := last
 		if part > 0 && last-first >= part {
 			to = first + part - 1
+			if asked == 0 && got.proof.hash == "" && last-first >= proofDeep {
+				if got.proof, err = c.blockAt(ctx, quantity(last-proofDeep)); err != nil {
+					return search{}, err
+				}
+			}
 		}
 		some, err := c.logs(ctx, filter, first, quantity(to))
 		if tooMuch(err) && to > first {
@@ -431,16 +522,26 @@ func (c *Client) readParts(ctx context.Context, filter map[string]any, first, pa
 			continue
 		}
 		if err != nil {
-			return nil, err
+			if asked == 0 || again == askTimes {
+				return got, err
+			}
+			select {
+			case <-ctx.Done():
+				return got, err
+			case <-time.After(askAgainAfter << again):
+			}
+			again++
+			continue
 		}
-		logs = append(logs, some...)
+		asked, again = asked+1, 0
+		got.logs, got.upTo = append(got.logs, some...), to
 		part = c.answered(part, to-first+1)
 		if to == last {
 			break
 		}
 		first = to + 1
 	}
-	return logs, nil
+	return got, nil
 }
 
 // answered remembers that logs were given for a number of blocks at once,
@@ -460,7 +561,7 @@ func (c *Client) answered(part, blocks uint64) uint64 {
 	return c.part
 }
 
-// Head implements chain.Chain. A read of app after it gives ErrMoved when
+// Head implements chain.Chain. A read of app after it gives chain.ErrMoved when
 // the block the head was read at is not on the chain any more: the entries
 // it read may not be those the head counts.
 func (c *Client) Head(ctx context.Context, app chain.AppID) (uint64, chain.Hash, error) {
@@ -475,12 +576,11 @@ func (c *Client) Head(ctx context.Context, app chain.AppID) (uint64, chain.Hash,
 	if old, ok := c.pins[app]; !ok || at.number >= old.number { // a head that comes later may have been read earlier
 		c.pins[app] = at
 	}
-	count := binary.BigEndian.Uint64(raw[56:64])
-	if cur := c.cursors[app]; cur.next == count && at.number >= max(cur.block, cur.clear.number) {
-		cur.clear = at
-		c.cursors[app] = cur
-	}
 	c.mu.Unlock()
+	count := binary.BigEndian.Uint64(raw[56:64])
+	// The entries it does not count are in later blocks. An app that nobody
+	// wrote to for long is not searched for from its last entry on.
+	c.learn(app, cursor{next: count, clear: at.number, proof: at})
 	return count, chain.Hash(raw[64:96]), nil
 }
 
