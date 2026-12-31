@@ -113,10 +113,12 @@ What a client sees of a write that waits for confirmations:
 | Who writes | What happens |
 |---|---|
 | Every client | The answer comes when the write counts: with `confirmations: 3` and a block every 12 seconds after about 50 seconds. Serv has no time limit for that, but clients have: many of Redis give up after a few seconds, so set their limit above that time, and turn off that they send a command again by themselves. A write that a client gave up on counts all the same |
-| `serv deploy` | It waits until the whole deploy is on the chain, which for 2 MB of code is about 46 writes: with the numbers above some 40 minutes. End it, and the node goes on with the deploy. Give the same code again, and you get the outcome of that deploy |
+| `serv deploy` | It waits until the whole deploy is on the chain, which for 2 MB of code is about 46 writes: with the numbers above some 40 minutes. End it, and the node goes on with the deploy. Give the same code again to the same running node, and you get the outcome of that deploy |
 | `serv up` | The same wait. End it, and the deploy stops |
 
-A deploy that stopped, because `serv up` or the node ended or the chain stood still, goes on where it stopped when you give the same code again: Serv waits first for what your account sent before, so nothing is paid for twice.
+A deploy that stopped, because `serv up` or the node ended or the chain stood still, goes on where it stopped when you give the same code again: Serv waits first for what your account sent before, and no part that is there is paid for again.
+
+One case is left to you. When you ended `serv deploy`, the node finished the deploy, and the node was started anew since, it does not know that you were not told. It takes the same code for a deploy on purpose: all of it is written and paid for again, and the program starts anew. So look in the log of the node first: it says `code deployed`, with the hash, when a deploy is done. `serv up` writes nothing when the code is the app already.
 
 A write ends with an error when no block takes it for five minutes, or when the chain stands still that long before the confirmations are there. The error says that the write may still count (over HTTP status 504, for Postgres code 08007): look for what it does before you send it again. Writes that waited in line behind one that no block took end with it. They were not sent, and their error does not say that they may count.
 
