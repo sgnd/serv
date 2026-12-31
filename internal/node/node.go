@@ -69,6 +69,7 @@ type Node struct {
 	writers   map[*writer]bool
 	unsealed  unsealed
 	deploys   map[[32]byte]*deployRun // by the hash of the code; see deployAsked
+	unsure    [32]byte                // the code whose commit was sent last without a known outcome
 
 	// See Ask: the questions in work, and whether one of them is the first.
 	slots, first chan struct{}
@@ -206,7 +207,8 @@ func (n *Node) SetReaders(ctx context.Context, readers []seal.Public) (changed b
 //
 // A deploy of the same code that broke off goes on from where it stopped:
 // its parts are paid for. Code that is the app already is deployed anew,
-// which starts its program anew.
+// which starts its program anew; but not when it became the app by what an
+// earlier try sent, whose outcome was not known then.
 func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 	if len(code) == 0 || len(code) > state.MaxApp {
 		return [32]byte{}, codeRefused{fmt.Errorf("app code must be 1 to %d bytes", state.MaxApp)}
@@ -220,23 +222,37 @@ func (n *Node) Deploy(ctx context.Context, code []byte) ([32]byte, error) {
 	if err := check(code); err != nil {
 		return [32]byte{}, codeRefused{err}
 	}
+	sum := sha256.Sum256(code)
+	before, _ := n.AppHash()
 	if err := n.settle(ctx); err != nil {
 		return [32]byte{}, err
 	}
 	if err := n.syncLog(ctx, nil); err != nil {
 		return [32]byte{}, err
 	}
+	n.mu.Lock()
+	unsure := n.unsure == sum
+	n.unsure = [32]byte{}
+	n.mu.Unlock()
+	if now, ok := n.AppHash(); ok && now == sum && (unsure || before != sum) {
+		return sum, nil
+	}
 	entries := state.EncodeApp(code)
 	n.View(func(m *state.Machine) { entries = entries[m.PartsOf(code):] })
 	for i, e := range entries {
 		if _, err := n.Write(ctx, e); err != nil {
 			if i == len(entries)-1 {
+				if errors.Is(err, chain.ErrSent) {
+					n.mu.Lock()
+					n.unsure = sum
+					n.mu.Unlock()
+				}
 				return [32]byte{}, fmt.Errorf("committing the code: %w", err)
 			}
 			return [32]byte{}, fmt.Errorf("writing the code: %w", err)
 		}
 	}
-	return sha256.Sum256(code), nil
+	return sum, nil
 }
 
 // settler is a chain.Chain that can wait until all that its account sent

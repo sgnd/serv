@@ -706,6 +706,32 @@ func TestADeployGoesOnFromWhereItStopped(t *testing.T) {
 	}
 }
 
+// The commit of a deploy was sent, and nobody knew that it arrived. The same
+// code again finds it, and sends nothing.
+func TestADeployWhoseCommitWasNotSeen(t *testing.T) {
+	c := &chain.Mem{}
+	n := New(&cutIn{Mem: c, at: 4, then: func() error {
+		if _, err := c.Append(t.Context(), app, chain.Address{0xa}, state.EncodeApp(codeOf('a'))[3]); err != nil {
+			return err
+		}
+		return chain.ErrSent
+	}}, app, chain.Address{0xa}, nil)
+	n.SetCheck(anyCode)
+	if _, err := n.Deploy(t.Context(), codeOf('a')); !errors.Is(err, chain.ErrSent) {
+		t.Fatalf("the deploy: %v, want ErrSent", err)
+	}
+	if err := n.Sync(t.Context()); err != nil { // the node follows the chain meanwhile
+		t.Fatal(err)
+	}
+	if sum, err := n.Deploy(t.Context(), codeOf('a')); err != nil || sum != sha256.Sum256(codeOf('a')) {
+		t.Fatalf("the same code again: %x, %v", sum, err)
+	}
+	if got := written(t, c); got != 4 {
+		t.Errorf("%d entries were written, want 4: the commit is there", got)
+	}
+	deploysAgree(t, c, codeOf('a'), n)
+}
+
 // unsettled is a chain that says what its account sent before counts only
 // after a while, and then has it.
 type unsettled struct {
