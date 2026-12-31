@@ -3,6 +3,7 @@ package state
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,8 @@ type overlay struct {
 	size   uint64 // bytes written so far, without the database
 	work   uint64 // see SQLWork
 }
+
+var _ Services = (*overlay)(nil) // a runner asks the Store of a call for them
 
 // MaxWritten is the most bytes one call may write, the database aside: every
 // write counts, also one over another.
@@ -175,6 +178,97 @@ func (o *overlay) Keys(prefix string) ([]string, int) {
 	return keys, o.m.data.len + len(o.writes)
 }
 
+// List implements Services. It looks at every write of the call, which are in
+// no order, and of the machine only at the keys it passes.
+func (o *overlay) List(prefix, after string, yield func(key string) bool) (looked int) {
+	start := prefix
+	if after >= prefix {
+		start = after + "\x00" // the first key there can be after it
+	}
+	prefix, start = pKV+prefix, pKV+start
+	var written []string
+	for k, v := range o.writes {
+		if v != nil && k >= start && strings.HasPrefix(k, prefix) {
+			written = append(written, k)
+		}
+	}
+	slices.Sort(written)
+	looked = len(o.writes)
+	for k := range o.m.data.since(start) {
+		if !strings.HasPrefix(k, prefix) {
+			break
+		}
+		looked++
+		for len(written) > 0 && written[0] < k {
+			if !yield(written[0][len(pKV):]) {
+				return looked
+			}
+			written = written[1:]
+		}
+		if _, changed := o.writes[k]; !changed && !yield(k[len(pKV):]) {
+			return looked
+		}
+	}
+	for _, k := range written {
+		if !yield(k[len(pKV):]) {
+			break
+		}
+	}
+	return looked
+}
+
+// enter carries out an entry for one of the services as a part of the call,
+// so that it takes, refuses and writes the same as from the log.
+func (o *overlay) enter(entry []byte) (Result, error) {
+	if err := o.grows(len(entry)); err != nil {
+		return Result{}, err
+	}
+	return serve(o, o.now, entry)
+}
+
+// CacheGet implements Services.
+func (o *overlay) CacheGet(key string) ([]byte, bool) { return cached(o, key, o.now) }
+
+// CacheSet implements Services.
+func (o *overlay) CacheSet(key string, value []byte, ttl uint64) error {
+	if ttl == 0 {
+		return errors.New("a cached value is kept for 1 second or more")
+	}
+	_, err := o.enter(EncodeCacheSet(key, value, ttl))
+	return err
+}
+
+// QueuePush implements Services.
+func (o *overlay) QueuePush(name string, message []byte) error {
+	_, err := o.enter(EncodeQueuePush(name, message))
+	return err
+}
+
+// QueuePop implements Services.
+func (o *overlay) QueuePop(name string, room int) ([]byte, bool, error) {
+	if head, tail, _ := queueBounds(o, name, o.now); head != tail {
+		if message, _ := o.get(queueKey(name, head)); len(message) > room {
+			return message, true, nil
+		}
+	}
+	r, err := o.enter(EncodeQueuePop(name))
+	return r.Value, r.Found, err
+}
+
+// BlobGet implements Services.
+func (o *overlay) BlobGet(sum [32]byte) ([]byte, bool) {
+	return o.get(pBlob + string(sum[:]))
+}
+
+// BlobPut implements Services.
+func (o *overlay) BlobPut(data []byte) ([32]byte, error) {
+	r, err := o.enter(EncodeBlobPut(data))
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return [32]byte(r.Value), nil
+}
+
 func (o *overlay) Get(key string) ([]byte, bool) {
 	if v, ok := o.writes[pKV+key]; ok {
 		return bytes.Clone(v), v != nil
@@ -182,7 +276,7 @@ func (o *overlay) Get(key string) ([]byte, bool) {
 	return o.m.KV(key)
 }
 
-// Shared is Get for who does not change the value: it is not copied.
+// Shared implements Services.
 func (o *overlay) Shared(key string) ([]byte, bool) {
 	if v, ok := o.writes[pKV+key]; ok {
 		return v, v != nil

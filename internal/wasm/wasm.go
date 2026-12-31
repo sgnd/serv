@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"runtime"
@@ -25,7 +26,8 @@ import (
 const (
 	memoryPages = 2048    // 128 MiB per call, as a Linux server has
 	maxResponse = 4 << 20 // bytes an app may answer with
-	notFound    = -1      // kv_get: no such key
+	maxKeys     = 1000    // keys one kv_list gives
+	notFound    = -1      // no such value
 )
 
 // The ways a call stops that serv tells apart from a failure of the app's own.
@@ -148,6 +150,13 @@ func newEngine(ctx context.Context) (wazero.Runtime, error) {
 	b.NewFunctionBuilder().WithFunc(hostKVGet).Export("kv_get")
 	b.NewFunctionBuilder().WithFunc(hostKVSet).Export("kv_set")
 	b.NewFunctionBuilder().WithFunc(hostKVDel).Export("kv_del")
+	b.NewFunctionBuilder().WithFunc(hostKVList).Export("kv_list")
+	b.NewFunctionBuilder().WithFunc(hostCacheGet).Export("cache_get")
+	b.NewFunctionBuilder().WithFunc(hostCacheSet).Export("cache_set")
+	b.NewFunctionBuilder().WithFunc(hostQueuePush).Export("queue_push")
+	b.NewFunctionBuilder().WithFunc(hostQueuePop).Export("queue_pop")
+	b.NewFunctionBuilder().WithFunc(hostBlobGet).Export("blob_get")
+	b.NewFunctionBuilder().WithFunc(hostBlobPut).Export("blob_put")
 	b.NewFunctionBuilder().WithFunc(hostSQL).Export("sql")
 	b.NewFunctionBuilder().WithFunc(hostSQLResult).Export("sql_result")
 	if _, err := b.Instantiate(ctx); err != nil {
@@ -512,16 +521,27 @@ func hostSender(ctx context.Context, m api.Module, ptr uint32) {
 	fill(m, ptr, uint32(len(c.req.Sender)), c.req.Sender[:])
 }
 
-// hostKVGet costs a look at a stored value besides the bytes of its key and
-// those it copies, which are known only once it looked.
-func hostKVGet(ctx context.Context, m api.Module, kptr, klen, ptr, size uint32) int64 {
-	c := current(ctx)
-	v, ok := c.store.Get(string(read(m, kptr, klen)))
+// give ends a host call that looked for the value of a key of klen bytes. It
+// costs a look at a stored value besides the bytes of the key and those it
+// copies, which are known only once it looked. v may be the value as the state
+// holds it: the app gets a copy of what fits into its buffer, and nothing here
+// changes it.
+func (c *call) give(m api.Module, v []byte, ok bool, klen, ptr, size uint32) int64 {
 	c.charge(moved(int(klen)+copied(v, size)) + state.ValueSteps)
 	if !ok {
 		return notFound
 	}
 	return fill(m, ptr, size, v)
+}
+
+func hostKVGet(ctx context.Context, m api.Module, kptr, klen, ptr, size uint32) int64 {
+	c := current(ctx)
+	get := c.store.Get
+	if s, can := c.store.(state.Services); can {
+		get = s.Shared
+	}
+	v, ok := get(string(read(m, kptr, klen)))
+	return c.give(m, v, ok, klen, ptr, size)
 }
 
 func hostKVSet(ctx context.Context, m api.Module, kptr, klen, vptr, vlen uint32) {
@@ -538,6 +558,119 @@ func hostKVDel(ctx context.Context, m api.Module, kptr, klen uint32) {
 	if err := c.store.Del(string(read(m, kptr, klen))); err != nil {
 		panic(err.Error())
 	}
+}
+
+// services is the store of the call with the services beside the stored values.
+func (c *call) services() state.Services {
+	s, ok := c.store.(state.Services)
+	if !ok {
+		panic("this app has no services but its stored values")
+	}
+	return s
+}
+
+// hostKVList gives the keys that start with a prefix and come after the key
+// after (empty: from the first), in order: each as its length in 2 bytes, the
+// lower first, and the key. It gives as many as fit into the buffer, which has
+// room for the longest key, and at most maxKeys, and returns how many bytes
+// they take: 0 when there are no more. It costs a look at a stored value, and
+// state.KeySteps for each key it looked at, which is known only afterwards;
+// what the call wrote itself is looked at each time.
+func hostKVList(ctx context.Context, m api.Module, pptr, plen, aptr, alen, ptr, size uint32) int64 {
+	c := current(ctx)
+	c.charge(moved(int(plen)+int(alen)) + state.ValueSteps)
+	if plen > state.MaxKey || alen > state.MaxKey {
+		panic(fmt.Sprintf("a prefix and a key are at most %d bytes", state.MaxKey))
+	}
+	if size < 2+state.MaxKey {
+		panic(fmt.Sprintf("a buffer for keys is at least %d bytes", 2+state.MaxKey))
+	}
+	var out []byte
+	keys := 0
+	looked := c.services().List(string(read(m, pptr, plen)), string(read(m, aptr, alen)), func(key string) bool {
+		if len(out)+2+len(key) > int(size) {
+			return false
+		}
+		out = append(binary.LittleEndian.AppendUint16(out, uint16(len(key))), key...)
+		keys++
+		return keys < maxKeys
+	})
+	c.charge(uint64(looked)*state.KeySteps + uint64(len(out))/rv.BytesAStep)
+	return fill(m, ptr, size, out)
+}
+
+// value is what an app gives a service to keep: at most what an entry of the
+// log for that service holds.
+func value(m api.Module, ptr, size uint32) []byte {
+	if size > state.MaxValue {
+		panic(fmt.Sprintf("a value of %d bytes is above the limit of %d", size, state.MaxValue))
+	}
+	return read(m, ptr, size)
+}
+
+// hostCacheGet gives a cached value until the second at which it runs out.
+func hostCacheGet(ctx context.Context, m api.Module, kptr, klen, ptr, size uint32) int64 {
+	c := current(ctx)
+	v, ok := c.services().CacheGet(string(read(m, kptr, klen)))
+	return c.give(m, v, ok, klen, ptr, size)
+}
+
+// hostCacheSet keeps a value for ttl seconds from the time of the request.
+func hostCacheSet(ctx context.Context, m api.Module, kptr, klen, vptr, vlen uint32, ttl uint64) {
+	c := current(ctx)
+	c.charge(written(int(klen) + int(vlen)))
+	if err := c.services().CacheSet(string(read(m, kptr, klen)), value(m, vptr, vlen), ttl); err != nil {
+		panic(err.Error())
+	}
+}
+
+// hostQueuePush costs two writes: the message, and where the queue ends.
+func hostQueuePush(ctx context.Context, m api.Module, nptr, nlen, vptr, vlen uint32) {
+	c := current(ctx)
+	c.charge(written(int(nlen)+int(vlen)) + state.WriteSteps(0))
+	if err := c.services().QueuePush(string(read(m, nptr, nlen)), value(m, vptr, vlen)); err != nil {
+		panic(err.Error())
+	}
+}
+
+// hostQueuePop takes the first message of a queue when it fits into the
+// buffer. When it does not, the message stays where it is and only its length
+// is returned, so the app can ask again with a larger buffer. It costs a look
+// at a stored value, and two writes when it takes a message: the message, and
+// where the queue begins.
+func hostQueuePop(ctx context.Context, m api.Module, nptr, nlen, ptr, size uint32) int64 {
+	c := current(ctx)
+	c.charge(moved(int(nlen)) + state.ValueSteps)
+	message, ok, err := c.services().QueuePop(string(read(m, nptr, nlen)), int(size))
+	switch {
+	case err != nil:
+		panic(err.Error())
+	case !ok:
+		return notFound
+	case len(message) > int(size):
+		return int64(len(message))
+	}
+	c.charge(2*state.WriteSteps(0) + uint64(len(message))/rv.BytesAStep)
+	return fill(m, ptr, size, message)
+}
+
+// hostBlobGet gives the data whose SHA-256 is the 32 bytes at sptr.
+func hostBlobGet(ctx context.Context, m api.Module, sptr, ptr, size uint32) int64 {
+	c := current(ctx)
+	v, ok := c.services().BlobGet([32]byte(read(m, sptr, sha256.Size)))
+	return c.give(m, v, ok, sha256.Size, ptr, size)
+}
+
+// hostBlobPut keeps data and writes its SHA-256, under which it is found, to
+// sptr. It costs a write and the hash.
+func hostBlobPut(ctx context.Context, m api.Module, ptr, size, sptr uint32) {
+	c := current(ctx)
+	c.charge(written(sha256.Size+int(size)) + state.HashSteps(uint64(size)))
+	sum, err := c.services().BlobPut(value(m, ptr, size))
+	if err != nil {
+		panic(err.Error())
+	}
+	fill(m, sptr, sha256.Size, sum[:])
 }
 
 // hostSQL runs one SQL request of the app: statements that write (write is

@@ -12,9 +12,17 @@ const MaxRequestSteps = 500_000_000
 // ValueSteps is what a look at a stored value costs beside its bytes.
 const ValueSteps = 300
 
+// KeySteps is what a listing costs for each key it looks at: it is found,
+// compared and put in order.
+const KeySteps = 50
+
 // WriteSteps is what a write of n bytes of stored values costs a request: it
 // is looked at, written, kept in the log and in the state.
 func WriteSteps(n uint64) uint64 { return 4*ValueSteps + n/4 }
+
+// HashSteps is what the SHA-256 of n bytes costs, on a processor without
+// instructions for it.
+func HashSteps(n uint64) uint64 { return n / 4 }
 
 const (
 	// What one statement of SQL costs a request: the work of opening the

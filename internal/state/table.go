@@ -123,22 +123,26 @@ func join(a, b *node) *node {
 
 // from gives the keys that begin with prefix and their values, in order.
 func (t table) from(prefix string) iter.Seq2[string, []byte] {
-	return func(yield func(string, []byte) bool) { t.root.from(prefix, yield) }
+	return func(yield func(string, []byte) bool) {
+		for k, v := range t.since(prefix) {
+			if !strings.HasPrefix(k, prefix) || !yield(k, v) {
+				return
+			}
+		}
+	}
 }
 
-func (n *node) from(prefix string, yield func(string, []byte) bool) bool {
+// since gives the keys that are not before start and their values, in order.
+func (t table) since(start string) iter.Seq2[string, []byte] {
+	return func(yield func(string, []byte) bool) { t.root.since(start, yield) }
+}
+
+func (n *node) since(start string, yield func(string, []byte) bool) bool {
 	if n == nil {
 		return true
 	}
-	has := strings.HasPrefix(n.key, prefix)
-	if n.key >= prefix && !n.left.from(prefix, yield) {
+	if n.key >= start && (!n.left.since(start, yield) || !yield(n.key, n.value)) {
 		return false
 	}
-	if has && !yield(n.key, n.value) {
-		return false
-	}
-	if n.key < prefix || has {
-		return n.right.from(prefix, yield)
-	}
-	return true
+	return n.right.since(start, yield)
 }
