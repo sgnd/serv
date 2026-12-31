@@ -114,12 +114,12 @@ What a client sees of a write that waits for confirmations:
 | Who writes | What happens |
 |---|---|
 | Every client | The answer comes when the write counts: with `confirmations: 3` and a block every 12 seconds after about 50 seconds. Serv has no time limit for that, but clients have: many of Redis give up after a few seconds, so set their limit above that time, and turn off that they send a command again by themselves. A write that a client gave up on counts all the same |
-| `serv deploy -node` | It waits until the whole deploy is on the chain, which for 2 MB of code is about 46 writes: with the numbers above some 40 minutes. End it, and the node goes on with the deploy. Give the same code again to the same running node, and you get the outcome of that deploy |
-| `serv up`, `serv deploy` to a chain | The same wait. End it, and the deploy stops |
+| `serv deploy` to a node | It waits until the whole deploy is on the chain, which for 2 MB of code is about 46 writes: with the numbers above some 40 minutes. End it, and the node goes on with the deploy. Give the same code again to the same running node, and you get the outcome of that deploy |
+| `serv up`, `serv deploy -chain` | The same wait. End it, and the deploy stops |
 
-A deploy that stopped, because `serv up`, `serv deploy` or the node ended or the chain stood still, goes on where it stopped when you give the same code again: Serv waits first for what your account sent before, and no part that is there is paid for again.
+A deploy that stopped, because `serv up`, `serv deploy -chain` or the node ended or the chain stood still, goes on where it stopped when you give the same code again: Serv waits first for what your account sent before, and no part that is there is paid for again.
 
-One case is left to you. When you ended `serv deploy -node`, the node finished the deploy, and the node was started anew since, it does not know that you were not told. It takes the same code for a deploy on purpose: all of it is written and paid for again, and the program starts anew. So look in the log of the node first: it says `code deployed`, with the hash, when a deploy is done. `serv up`, and `serv deploy` to a chain, write nothing when the code is the app already.
+One case is left to you. When you ended `serv deploy` to a node, the node finished the deploy, and the node was started anew since, it does not know that you were not told. It takes the same code for a deploy on purpose: all of it is written and paid for again, and the program starts anew. So look in the log of the node first: it says `code deployed`, with the hash, when a deploy is done. `serv up`, and `serv deploy -chain`, write nothing when the code is the app already.
 
 A write ends with an error when no block takes it for five minutes, or when the chain stands still that long before the confirmations are there. The error says that the write may still count (over HTTP status 504, for Postgres code 08007): look for what it does before you send it again. Writes that waited in line behind one that no block took end with it. They were not sent, and their error does not say that they may count.
 
@@ -135,19 +135,19 @@ When the owner named its reading key (see below), it replays the log and serves 
 
 ### Deploy without a node
 
-`serv up` stays and serves the app. `serv deploy` only writes it to the chain and ends: for a computer that builds, while others run the nodes. It needs no node of yours, only a node of the chain (`rpc`):
+`serv up` stays and serves the app. `serv deploy -chain` only writes it to the chain and ends: for a computer that builds, while others run the nodes. It needs no node of yours, only a node of the chain (`rpc`):
 
 ```sh
-SERV_KEY=<private key> serv deploy                          # the app of serv.yaml, to its chain
-SERV_KEY=<private key> serv deploy -chain test -app shop    # to the chain named test
-SERV_KEY=<private key> serv deploy shop.wasm                # this file in place of the one under code
+SERV_KEY=<private key> serv deploy -chain default              # the app of serv.yaml, to the chain under chain
+SERV_KEY=<private key> serv deploy -chain test -app shop       # to the one named test under chains
+SERV_KEY=<private key> serv deploy -chain default shop.wasm    # this file in place of the one under code
 ```
 
 ```yaml
-chain:                       # where serv up runs, and serv deploy without -chain
+chain:                       # where serv up runs; -chain default
   rpc: https://...
   contract: "0x..."
-chains:                      # others, for serv deploy -chain
+chains:                      # others, for -chain and their name
   test:
     rpc: http://127.0.0.1:8545
     contract: "0x..."
@@ -158,7 +158,7 @@ apps:
 
 It does what `serv up` does before it serves: it builds the app, checks the code, creates the app when there is none, names its readers, and writes the code and the site, of each only what changed. An app of another account is refused unless `owner:` names that account. When it ends early, run it again: it waits for what was sent, and goes on where it stopped. A compose file is brought up by `serv up` only.
 
-Without `-node`, and when no `serv.yaml` in the folder names a chain, `serv deploy app.wasm` gives the code to a running node at 127.0.0.1:7377, where `serv dev` listens. `-node` names another one.
+Without `-chain`, `serv deploy app.wasm` gives the code to a running node, also in a folder whose `serv.yaml` names a chain: the one at 127.0.0.1:7377, where `serv dev` listens, or the one `-node` names.
 
 ### Check what an app runs
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -123,13 +124,13 @@ func TestDeployOnAChain(t *testing.T) {
 
 	// An app of another account is not written into, unless the file names it.
 	t.Setenv("SERV_KEY", otherKey)
-	if out, err := serv("deploy", "-f", "one.yaml"); err == nil || !strings.Contains(err.Error(), "belongs to "+mine.Address().String()) || count("shop") != before {
+	if out, err := serv("deploy", "-chain", "default", "-f", "one.yaml"); err == nil || !strings.Contains(err.Error(), "belongs to "+mine.Address().String()) || count("shop") != before {
 		t.Errorf("an app of somebody else: %v, %d entries more, %s", err, count("shop")-before, out)
 	}
 
 	// From here on there is no account: who checks needs none.
 	t.Setenv("SERV_KEY", "")
-	if out, err := serv("deploy", "-f", "one.yaml"); err == nil || !strings.Contains(err.Error(), "SERV_KEY") {
+	if out, err := serv("deploy", "-chain", "default", "-f", "one.yaml"); err == nil || !strings.Contains(err.Error(), "SERV_KEY") {
 		t.Errorf("a deploy without an account: %v, %s", err, out)
 	}
 	verify := func(app, file string) error {
@@ -181,12 +182,12 @@ func TestDeployOnAChain(t *testing.T) {
 	}
 	t.Setenv("SERV_READ_KEY", "")
 
-	// The chain of the file is where a deploy goes when nothing else is said.
+	// The chain under "chain" of the serv.yaml that is here.
 	t.Setenv("SERV_KEY", accountKey)
 	if err := os.Rename("one.yaml", "serv.yaml"); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := serv("deploy"); err != nil || !strings.Contains(out, "shop: code deployed") {
+	if out, err := serv("deploy", "-chain", "default"); err != nil || !strings.Contains(out, "shop: code deployed") {
 		t.Errorf("serv deploy in the folder of serv.yaml: %v, %s", err, out)
 	}
 	if err := verify("shop", "other.wasm"); err != nil {
@@ -205,7 +206,7 @@ func TestDeployOnAChainChecksTheCodeFirst(t *testing.T) {
 				"serv.yaml": fmt.Sprintf("chain: {rpc: %q, contract: %q}\napps: {shop: {code: bad}}\n", url, chain.Address{9}),
 				"bad":       string(c.code),
 			}))
-			for _, args := range [][]string{{"deploy"}, {"deploy", "bad"}} {
+			for _, args := range [][]string{{"deploy", "-chain", "default"}, {"deploy", "-chain", "default", "bad"}} {
 				if err := run(t.Context(), args, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), c.reason) {
 					t.Errorf("serv %v does not refuse the code for %q: %v", args, c.reason, err)
 				}
@@ -223,7 +224,9 @@ func TestDeployNamesItsTarget(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel() // a case that goes on to a node or a chain stops there
 	t.Chdir(folderWith(t, map[string]string{
-		"serv.yaml":   "apps: {a: {code: app.wasm}}\n",
+		"none.yaml":   "apps: {a: {code: app.wasm}}\n",
+		"taken.yaml":  "chain: {rpc: x}\nchains: {default: {rpc: x}}\napps: {a: {code: app.wasm}}\n",
+		"serv.yaml":   "chain: {rpc: \"http://127.0.0.1:1\"}\napps: {a: {code: app.wasm}}\n",
 		"many.yaml":   "chain: {rpc: \"http://127.0.0.1:1\"}\nchains: {test: {rpc: \"http://127.0.0.1:1\"}, empty: }\napps: {a: {code: app.wasm}, b: {listen: x}}\n",
 		"no-rpc":      "chain: {contract: \"\"}\napps: {a: {code: app.wasm}}\n",
 		"wrong":       "chain: {rpc: x, name: y}\napps: {a: {code: app.wasm}}\n",
@@ -234,26 +237,66 @@ func TestDeployNamesItsTarget(t *testing.T) {
 		args string
 		says string
 	}{
-		{"app.wasm", "reaching the node"}, // the file names no chain: a running node
-		{"-app a app.wasm", `has no "chain"`},
+		{"app.wasm", "reaching the node"}, // never to the chain of serv.yaml by itself
+		{"-chain default", "set SERV_KEY"},
+		{"-chain default app.wasm", "set SERV_KEY"},
 		{"-chain test", `names no chain "test"`},
-		{"-f many.yaml -chain main -app a", `names no chain "main"`},
-		{"-f many.yaml -chain empty -app a", `names no chain "empty"`},
-		{"-f many.yaml", "name one with -app (a, b)"},
-		{"-f many.yaml -app c", `has no app "c"`},
-		{"-f many.yaml -app b", "nothing to deploy"},
-		{"-f many.yaml -app a", "set SERV_KEY"},
-		{"-f many.yaml -chain test -app a app.wasm", "set SERV_KEY"},
-		{"-f no-rpc", `no "rpc"`},
-		{"-f wrong", "field name not found"},
-		{"-f compose.yml", "compose file"},
-		{"-f missing", "missing"},
-		{"a b", "give one file"},
+		{"-chain default -f none.yaml", `has no "chain"`},
+		{"-chain default -f taken.yaml", "give it another name"},
+		{"-chain main -f many.yaml -app a", `names no chain "main"`},
+		{"-chain empty -f many.yaml -app a", `names no chain "empty"`},
+		{"-chain test -f many.yaml", "name one with -app (a, b)"},
+		{"-chain test -f many.yaml -app c", `has no app "c"`},
+		{"-chain test -f many.yaml -app b", "nothing to deploy"},
+		{"-chain test -f many.yaml -app a app.wasm", "set SERV_KEY"},
+		{"-chain default -f no-rpc", `no "rpc"`},
+		{"-chain default -f wrong", "field name not found"},
+		{"-chain default -f compose.yml", "compose file"},
+		{"-chain default -f missing", "missing"},
+		{"-chain default a b", "give one file"},
+		{"-f many.yaml app.wasm", "go with -chain"},
 	} {
 		err := run(ctx, append([]string{"deploy"}, strings.Fields(c.args)...), io.Discard, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("serv deploy %s: %v; want %q", c.args, err, c.says)
 		}
+	}
+}
+
+// When no node answers, the error names -chain in a folder whose serv.yaml has
+// a chain, and only there. Another error is left as it is.
+func TestADeployThatFindsNoNode(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nobody := "http://" + ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, chains, says string }{
+		{"a chain", "chain: {rpc: x}\nchains: {test: {rpc: x}}\n", "add -chain default"},
+		{"chains alone", "chains: {test: {rpc: x}}\n", "add -chain test"},
+		{"none", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Chdir(folderWith(t, map[string]string{"serv.yaml": c.chains + "apps: {a: {code: app.wasm}}\n", "app.wasm": string(app())}))
+			failed := giveNode(t.Context(), nobody, "app.wasm", io.Discard)
+			if failed == nil {
+				t.Fatal("a node that is not there took the code")
+			}
+			got := tellOfChain(failed)
+			if !errors.Is(got, failed) || !strings.Contains(got.Error(), c.says) || c.says == "" && got.Error() != failed.Error() {
+				t.Errorf("%v; want %q", got, c.says)
+			}
+			refused := errors.New("node answered 422")
+			if got := tellOfChain(refused); got.Error() != refused.Error() {
+				t.Errorf("a node that answered: %v", got)
+			}
+		})
+	}
+	if tellOfChain(nil) != nil {
+		t.Error("a deploy that went well has an error")
 	}
 }
 
@@ -302,7 +345,7 @@ func TestADeployWhoseOutcomeIsNotKnown(t *testing.T) {
 		"serv.yaml": fmt.Sprintf("chain: {rpc: %q, contract: %q}\napps: {shop: {public: true, code: app.wasm}}\n", srv.URL, chain.Address{9}),
 		"app.wasm":  string(app()),
 	}))
-	err = run(ctx, []string{"deploy"}, io.Discard, io.Discard)
+	err = run(ctx, []string{"deploy", "-chain", "default"}, io.Discard, io.Discard)
 	if !errors.Is(err, chain.ErrSent) || !strings.Contains(err.Error(), "may still count") || !strings.Contains(err.Error(), "run the same command again") {
 		t.Errorf("%v; want an error that says what was sent may count, and what to do", err)
 	}

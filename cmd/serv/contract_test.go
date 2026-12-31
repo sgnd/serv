@@ -109,6 +109,8 @@ func TestOutputErrors(t *testing.T) {
 		{"rent", "status", "extra"},
 		{"deploy"},
 		{"deploy", "-node", "http://127.0.0.1:1", "-chain", "main", "app.wasm"},
+		{"deploy", "-chain", "", "app.wasm"},
+		{"deploy", "-app", "shop", "app.wasm"},
 		{"manifest"},
 		{"verify"},
 	}

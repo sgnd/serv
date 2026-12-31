@@ -271,7 +271,8 @@ No contract was added or changed for this, and no entry of the log: a list of
 images on the chain would say a second time what the log says, cost gas, and
 could differ from it. Nodes of versions before and after agree on every log.
 
-**The deploy.** `serv deploy -chain` is a node that ends when the code is
+**The deploy.** It spends money, so it never happens without `-chain`: `serv deploy`
+alone gives the code to a running node. `serv deploy -chain` is a node that ends when the code is
 there: it reads the log, and writes with the same calls as `serv up` (`putApp`
 in `cmd/serv/main.go`, `Node.Deploy`). So the check of the code, the owner, the
 readers, the confirmations and going on after a deploy that broke off are the

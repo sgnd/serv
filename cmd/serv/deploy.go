@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,53 +23,65 @@ import (
 )
 
 const (
-	// localNode is the node serv deploy gives code to when nothing says where
-	// it goes: serv dev as it starts without flags.
+	// localNode is the node serv deploy gives code to when no other is named:
+	// serv dev as it starts without flags.
 	localNode = "http://127.0.0.1:7377"
-	// appsFile is the file serv deploy looks for.
+	// appsFile is the file that names the chains and the apps.
 	appsFile = "serv.yaml"
+	// defaultChain is what -chain calls the chain under "chain" of that file.
+	defaultChain = "default"
 )
 
-// deploy puts the code of an app on a chain: by itself, as serv.yaml says, or
-// by a running node.
+// deploy gives the code of an app to a running node. Only with -chain, which
+// spends from the account of SERV_KEY, it writes an app of serv.yaml to a
+// chain by itself.
 func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("serv deploy", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	nodeURL := fs.String("node", "", "address of the services of a running node that writes the code; empty: serv deploy writes it to the chain of serv.yaml, and when no file here names one, "+localNode)
-	chainName := fs.String("chain", "", "name of a chain under \"chains\" in serv.yaml; empty: the one under \"chain\"")
-	file := fs.String("f", "", "file that names the chain and describes the app; empty: the serv.yaml that is here")
-	app := fs.String("app", "", "name of the app in the file; empty: the only one it has")
+	nodeURL := fs.String("node", localNode, "address of the services of a running node that writes the code")
+	chainName := fs.String("chain", "", "write the app to this chain without a node of your own: a name under \"chains\" in serv.yaml, or "+defaultChain+" for the one under \"chain\"")
+	file := fs.String("f", appsFile, "with -chain: file that names the chain and describes the app")
+	app := fs.String("app", "", "with -chain: name of the app in the file; empty: the only one it has")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	const oneFile = "give one file: serv deploy app.wasm, or image.tar"
-	if fs.NArg() > 1 {
-		return errors.New(oneFile)
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	switch {
+	case given["chain"] && *chainName == "": // such as a variable of the shell that is not set
+		return errors.New("-chain is empty: give the name of a chain in serv.yaml, or " + defaultChain)
+	case given["chain"] && given["node"]:
+		return errors.New("-node has a running node write the code, and -chain writes it without one: give one of them")
+	case !given["chain"] && (given["f"] || given["app"]):
+		return errors.New("-f and -app go with -chain, which writes an app of serv.yaml to a chain")
+	case fs.NArg() > 1, !given["chain"] && fs.NArg() != 1:
+		return errors.New("give one file: serv deploy app.wasm, or image.tar")
+	case given["chain"]:
+		return deployOnChain(ctx, *file, *chainName, *app, fs.Arg(0), stdout, stderr)
 	}
-	byFile := *chainName != "" || *file != "" || *app != ""
-	if *nodeURL != "" && byFile {
-		return errors.New("-node has a running node write the code; -chain, -f and -app are for a deploy without one: give one or the other")
+	err := giveNode(ctx, *nodeURL, fs.Arg(0), stdout)
+	if !given["node"] {
+		err = tellOfChain(err)
 	}
-	if *nodeURL == "" {
-		if *file == "" {
-			*file = appsFile
-		}
-		cfg, err := readConfig(*file)
-		switch {
-		case errors.Is(err, os.ErrNotExist) && !byFile: // no file says where: a running node
-		case err != nil:
-			return err
-		case *chainName != "" || cfg.Chain != nil:
-			return deployOnChain(ctx, *file, cfg, *chainName, *app, fs.Arg(0), stdout, stderr)
-		case byFile:
-			return fmt.Errorf("%s has no \"chain\"; name one of its \"chains\" with -chain", *file)
-		}
-		*nodeURL = localNode
+	return err
+}
+
+// tellOfChain adds to the error of a deploy that found no node that the
+// serv.yaml here names a chain, when it does.
+func tellOfChain(err error) error {
+	var failed *net.OpError
+	if !errors.As(err, &failed) || failed.Op != "dial" {
+		return err
 	}
-	if fs.NArg() != 1 {
-		return errors.New(oneFile)
+	cfg, unread := readConfig(appsFile)
+	if unread != nil || cfg.Chain == nil && len(cfg.Chains) == 0 {
+		return err
 	}
-	return giveNode(ctx, *nodeURL, fs.Arg(0), stdout)
+	name := defaultChain
+	if cfg.Chain == nil {
+		name = slices.Sorted(maps.Keys(cfg.Chains))[0]
+	}
+	return fmt.Errorf("%w; to write to a chain of %s without a node, with the account of SERV_KEY, add -chain %s", err, appsFile, name)
 }
 
 // readConfig reads a serv.yaml.
@@ -100,19 +113,27 @@ func (c config) pick(file, name string) (string, error) {
 // deployOnChain writes an app of the file to a chain the file names, with no
 // node that goes on: what serv up writes, and nothing is served. The code is
 // that of the file given, or, when none is, what the build of the app makes.
-func deployOnChain(ctx context.Context, file string, cfg config, chainName, name, given string, stdout, stderr io.Writer) error {
-	at := cfg.Chain
-	if chainName != "" {
-		at = cfg.Chains[chainName]
+func deployOnChain(ctx context.Context, file, chainName, name, given string, stdout, stderr io.Writer) error {
+	cfg, err := readConfig(file)
+	if err != nil {
+		return err
+	}
+	at := cfg.Chains[chainName]
+	if chainName == defaultChain {
+		if at != nil {
+			return fmt.Errorf("%s has a chain %q under \"chains\": give it another name, since -chain %s is the one under \"chain\"", file, defaultChain, defaultChain)
+		}
+		at = cfg.Chain
 	}
 	switch {
+	case at == nil && chainName == defaultChain:
+		return fmt.Errorf("%s has no \"chain\"; -chain takes one of its \"chains\" by name", file)
 	case at == nil:
 		return fmt.Errorf("%s names no chain %q under \"chains\"; it has: %s", file, chainName, strings.Join(slices.Sorted(maps.Keys(cfg.Chains)), ", "))
 	case at.RPC == "":
 		return fmt.Errorf("%s: the chain has no \"rpc\"", file)
 	}
-	name, err := cfg.pick(file, name)
-	if err != nil {
+	if name, err = cfg.pick(file, name); err != nil {
 		return err
 	}
 	app := cfg.Apps[name]

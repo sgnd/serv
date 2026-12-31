@@ -283,6 +283,10 @@ apps:
     code: guestbook.wasm
     site: site
 EOF
+# Without -chain the code goes to a node, though serv.yaml there names a chain.
+free 127.0.0.1:7377
+expect_exit 1 as owner env -C "$chain" SERV_KEY=$key0 "$serv" deploy guestbook.wasm
+has "serv deploy without a node and without -chain" "$(cat "$work/err")" "add -chain default"
 expect_exit 0 as owner env SERV_KEY=$key0 "$serv" deploy -f "$chain/deploy.yaml" -chain local -app guestbook
 has "serv deploy of what is there" "$(cat "$work/out")" "code unchanged"
 expect_exit 0 as owner env SERV_KEY=$key0 "$serv" deploy -f "$chain/deploy.yaml" -chain local -app open

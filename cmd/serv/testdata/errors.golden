@@ -38,7 +38,13 @@ $ serv deploy
 serv: give one file: serv deploy app.wasm, or image.tar
 
 $ serv deploy -node http://127.0.0.1:1 -chain main app.wasm
-serv: -node has a running node write the code; -chain, -f and -app are for a deploy without one: give one or the other
+serv: -node has a running node write the code, and -chain writes it without one: give one of them
+
+$ serv deploy -chain  app.wasm
+serv: -chain is empty: give the name of a chain in serv.yaml, or default
+
+$ serv deploy -app shop app.wasm
+serv: -f and -app go with -chain, which writes an app of serv.yaml to a chain
 
 $ serv manifest
 serv: there is no serv.yaml: give the code of an app or the archive of an image, or name the file that describes the app with -f
