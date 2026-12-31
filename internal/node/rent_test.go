@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -395,10 +396,15 @@ func TestTheDataOfAStoppedAppCanBeTakenOut(t *testing.T) {
 	if got := redis("GET", "k"); got != `"v"` {
 		t.Errorf("redis GET: %q", got)
 	}
-	for _, words := range [][]string{{"SET", "k", "w"}, {"DEL", "k"}, {"LPUSH", "q", "m"}} {
+	for _, words := range [][]string{{"SET", "k", "w"}, {"DEL", "k"}, {"LPUSH", "q", "m"}, {"GETDEL", "k"}, {"GETEX", "k", "EX", "9"}} {
 		if got := redis(words...); !strings.HasPrefix(got, "-ERR") || !strings.Contains(got, "ran out at ") {
 			t.Errorf("redis %v: %q", words, got)
 		}
+	}
+	redis("MULTI")
+	redis("SET", "k", "w")
+	if got := redis("EXEC"); !strings.HasPrefix(got, "-ERR") || !strings.Contains(got, "ran out at ") {
+		t.Errorf("redis EXEC of a write: %q", got)
 	}
 	if n.Status().Applied != applied {
 		t.Error("a stopped app wrote to the log")
@@ -663,4 +669,45 @@ func TestAReadForACopyThatIsGone(t *testing.T) {
 			t.Errorf("after the app is back: %d %q", code, body)
 		}
 	})
+}
+
+// noted is a runner that notes which code it was told to let go of.
+type noted struct{ dropped [][32]byte }
+
+func (*noted) Run([32]byte, []byte, state.Request, state.Store) ([]byte, error) {
+	return []byte("200 text/plain\nhi"), nil
+}
+
+func (r *noted) Drop(code [32]byte) { r.dropped = append(r.dropped, code) }
+
+// With the copy goes what the runner made of the code, and the app answers
+// again after it came back.
+func TestTheCodeGoesWithTheCopy(t *testing.T) {
+	ctx, r := t.Context(), &noted{}
+	n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{1}, r)
+	n.SetCheck(func([]byte) error { return nil })
+	code := []byte("code")
+	if _, err := n.Deploy(ctx, code); err != nil {
+		t.Fatal(err)
+	}
+	var until atomic.Uint64
+	until.Store(uint64(time.Now().Unix()) - 34*86_400)
+	if err := n.SetRent(ctx, func(context.Context) (uint64, error) { return until.Load(), nil }); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := n.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(r.dropped) != 1 || r.dropped[0] != sha256.Sum256(code) {
+		t.Errorf("let go of the code %x, want %x once", r.dropped, sha256.Sum256(code))
+	}
+	until.Store(uint64(time.Now().Unix()) + 3600)
+	if err := n.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := ask(n.Handler(), http.MethodGet, "/", ""); code != http.StatusOK || body != "hi" {
+		t.Errorf("after the app is back: %d %q", code, body)
+	}
 }
