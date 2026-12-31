@@ -34,11 +34,15 @@ On a chain that is not local, ask the user how many blocks it may take back and 
 
 An app on a chain is private: only its owner and the readers the owner names can read it. The first `serv up` makes a reading key on this computer and says in which file it is; tell the user to keep a copy of that file, since without it what the app holds can be lost for good. A node of somebody else runs the app only when it is named: they give what `serv key` prints, and it goes under `readers:`. `serv up`, `serv node` and `serv host` refuse an app that belongs to another account; `owner: "0x..."` under the app, `serv node -owner 0x...`, or the line `shop 0x...` in the list of `serv host` says that writing into it is meant. Every node that writes to a private app runs serv v0.21.0 or later.
 
+To put an app on the chain from a computer that does not serve it, run `serv deploy` in the folder of `serv.yaml`: it writes what `serv up` would write, and ends. `serv deploy -chain test` takes the chain of that name under `chains:`, and `-app` names the app when the file has several. It spends money as `serv up` does. When it ends early, run the same command again. In a folder whose `serv.yaml` names no chain, `serv deploy app.wasm` gives the code to a running node instead.
+
+To check that an app runs certain code, run `serv verify -rpc https://a... -contract 0x... -app shop shop.wasm`. It needs no account and writes nothing; of a private app it needs a reading key that can read it. `serv manifest shop.wasm` prints what the code is and how it starts; that text can be given to `serv verify` in place of the code.
+
 When the nodes ask rent, `/_serv/status` says how far the end is: `rent` is `paid`, `ending` (with `rent_warning_days`), `grace`, `stopped`, `released` or `never_paid`, and `paid_until`, `served_until` and `kept_until` are Unix seconds. Tell the user at `ending`. At `stopped` the data can still be read at the local addresses of the node, until `kept_until`; writes are refused. Paying brings the app back at every stage.
 
 ## Ask the user first
 
-- Before anything goes to a public chain. It costs money, and it stays there for good.
+- Before anything goes to a public chain, by `serv up` or `serv deploy`. It costs money, and it stays there for good.
 - Before a file says `public: true`: everybody can then read the app and all its variables, passwords too, for good.
 - Before a file says `owner:`, `serv node` gets `-owner`, or a line in the list of `serv host` names an account, for an account that is not the user's: what is written then is sealed for the readers that account names.
 - Before `serv rent pay`: it moves money that is not paid back.
