@@ -609,17 +609,27 @@ func (c *Client) Owner(ctx context.Context, app chain.AppID) (chain.Address, err
 	return chain.Address(raw[12:32]), nil
 }
 
-// MayWrite reports whether account may write to the log of app now, as the
-// node of this client says.
+// MayWrite reports whether account may write to the log of app: it may not
+// only when all the nodes of the chain that are asked (see Agree) say so, at
+// the block that Owner is asked at.
 func (c *Client) MayWrite(ctx context.Context, app chain.AppID, account chain.Address) (bool, error) {
-	out, err := c.Call(ctx, c.contract, CallData("writers(bytes32,address)", Bytes32(app), Word(account[:])))
+	tag, _, err := c.askedAt(ctx, false)
 	if err != nil {
 		return false, err
 	}
-	if len(out) != 32 {
-		return false, fmt.Errorf("writers() returned %d bytes, want 32: is %s a ServLog contract?", len(out), c.contract)
+	for _, n := range c.nodes() {
+		raw, err := c.callAt(ctx, n, CallData("writers(bytes32,address)", Bytes32(app), Word(account[:])), tag)
+		if err != nil {
+			return false, err
+		}
+		if len(raw) != 32 {
+			return false, fmt.Errorf("writers() returned %d bytes, want 32: is %s a ServLog contract?", len(raw), c.contract)
+		}
+		if raw[31] != 0 {
+			return true, nil
+		}
 	}
-	return out[31] != 0, nil
+	return false, nil
 }
 
 // Agree has Owner and Head answer only what the nodes of the chain at urls
@@ -647,12 +657,12 @@ func (c *Client) Agree(ctx context.Context, urls ...string) error {
 	return nil
 }
 
-// app asks apps(app) of the contract, and says at which block. With nodes
-// to agree with, all of them at the block they agree on. Alone, the node
-// of this client: at the newest block that has the confirmations asked for;
-// when that is none, at the newest block it holds, by its hash, when pin is
-// set; else at "latest", and the block is not known.
-func (c *Client) app(ctx context.Context, app chain.AppID, pin bool) (raw []byte, at block, err error) {
+// askedAt is the block to ask the contract at, and the tag that names it in
+// a call. With nodes to agree with, it is the block they agree on. Alone, the
+// newest block that has the confirmations asked for; when that is none, the
+// newest block the node of this client holds, by its hash, when pin is set;
+// else "latest", and the block is not known.
+func (c *Client) askedAt(ctx context.Context, pin bool) (tag any, at block, err error) {
 	switch {
 	case len(c.others) > 0 || c.reading.Confirmations > 0:
 		at, err = c.agreedBlock(ctx)
@@ -662,9 +672,18 @@ func (c *Client) app(ctx context.Context, app chain.AppID, pin bool) (raw []byte
 	if err != nil {
 		return nil, block{}, err
 	}
-	var tag any = "latest"
-	if at.hash != "" {
-		tag = map[string]string{"blockHash": at.hash} // EIP-1898
+	if at.hash == "" {
+		return "latest", at, nil
+	}
+	return map[string]string{"blockHash": at.hash}, at, nil // EIP-1898
+}
+
+// app asks apps(app) of the contract, and says at which block (see askedAt).
+// The nodes to agree with must give the same answer.
+func (c *Client) app(ctx context.Context, app chain.AppID, pin bool) (raw []byte, at block, err error) {
+	tag, at, err := c.askedAt(ctx, pin)
+	if err != nil {
+		return nil, block{}, err
 	}
 	if raw, err = c.appsAt(ctx, c, app, tag); err != nil {
 		return nil, block{}, err
@@ -682,19 +701,29 @@ func (c *Client) app(ctx context.Context, app chain.AppID, pin bool) (raw []byte
 }
 
 // appsAt asks the node of n for apps(app) of this client's contract, at the
-// block at.
-func (c *Client) appsAt(ctx context.Context, n *Client, app chain.AppID, at any) ([]byte, error) {
-	call := map[string]string{
-		"to":   c.contract.String(),
-		"data": "0x" + hex.EncodeToString(append(slices.Clone(selApps), app[:]...)),
+// block that tag names.
+func (c *Client) appsAt(ctx context.Context, n *Client, app chain.AppID, tag any) ([]byte, error) {
+	raw, err := c.callAt(ctx, n, append(slices.Clone(selApps), app[:]...), tag)
+	if err != nil {
+		return nil, err
 	}
+	if len(raw) != 96 {
+		return nil, fmt.Errorf("apps() returned %d bytes, want 96: is %s a ServLog contract?", len(raw), c.contract)
+	}
+	return raw, nil
+}
+
+// callAt runs a read on this client's contract on the node of n, at the block
+// that tag names.
+func (c *Client) callAt(ctx context.Context, n *Client, data []byte, tag any) ([]byte, error) {
+	call := map[string]string{"to": c.contract.String(), "data": "0x" + hex.EncodeToString(data)}
 	var out string
-	if err := n.rpc(ctx, &out, "eth_call", call, at); err != nil {
+	if err := n.rpc(ctx, &out, "eth_call", call, tag); err != nil {
 		return nil, err
 	}
 	raw, err := hex.DecodeString(strings.TrimPrefix(out, "0x"))
-	if err != nil || len(raw) != 96 {
-		return nil, fmt.Errorf("apps() returned %d bytes, want 96: is %s a ServLog contract?", len(raw), c.contract)
+	if err != nil {
+		return nil, fmt.Errorf("eth_call: answer is not hex: %w", err)
 	}
 	return raw, nil
 }
