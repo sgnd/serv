@@ -1,0 +1,7 @@
+# The Rust of the SDK and its examples. rustup reads this file in every folder
+# of the repository, and CI installs what it names.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["rustfmt"]
+targets = ["wasm32-wasip1"]

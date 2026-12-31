@@ -1,0 +1,17 @@
+[package]
+name = "guestbook"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"] # one WebAssembly module
+
+[dependencies]
+serv = { path = "../../sdk/rust/serv" }
+
+# Every byte of the code is written to the chain: make it small.
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
