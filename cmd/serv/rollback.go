@@ -102,7 +102,8 @@ func rollback(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	cost.Mul(cost, big.NewInt(node.RollbackEntries))
 	fmt.Fprintf(stdout, "serv: app %q on %s runs the code of hash %x; before it ran that of hash %x, %d bytes\n", *name, where, now, before, size)
-	fmt.Fprintf(stdout, "serv: to bring that back costs %d entries in the log, at most %s wei at the price of now, paid by %s; the code is not written again\n", node.RollbackEntries, cost, client.Address())
+	fmt.Fprintf(stdout, "serv: to bring that back costs %d entries in the log, at most %s wei for gas at the price of now, and what the chain takes for data beside the gas, if it does, paid by %s; the code is not written again\n", node.RollbackEntries, cost, client.Address())
+	fmt.Fprintln(stdout, "serv: every node of the app has to run a serv that knows serv rollback first: an older one fails every request until the next deploy, and after that answers from other data than the other nodes, without a word")
 	fmt.Fprintln(stdout, "serv: only the code goes back. What the newer code wrote stays as it is: stored values, files, the database, and what a migration step changed; so does the site. What the program held in memory is lost, as at every deploy")
 	if *toHex == "" {
 		fmt.Fprintf(stdout, "serv: nothing was written. To do it, run the same command with -to %x\n", before)

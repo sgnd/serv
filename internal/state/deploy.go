@@ -21,8 +21,10 @@ var ErrNotBefore = errors.New("the code to go back to is not the one that ran be
 // backMark begins what is deployed to bring back the code before. It is
 // deployed as code is, in a part and a commit, so that it is no new kind of
 // entry: a node that does not know it takes it for the code of the app, which
-// it cannot run, and fails every request instead of running other code than
-// the other nodes in silence.
+// it cannot run, and fails every request instead of going on with other code
+// than the other nodes. That holds until the next deploy only: from then on
+// such a node answers again, from data that lacks those requests, and does not
+// say so. So every node of an app has to know it before it is used.
 const backMark = "serv-back 1\n"
 
 // BackTo is what is deployed to bring back the code of this hash, when that

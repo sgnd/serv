@@ -93,7 +93,9 @@ Usage:
         the app: when it does not start, or does not answer the path under
         "check", what ran before goes on, and the code is not paid for.
         A program under "migrate" changes the data for the new code, once at
-        each deploy: both change together, or nothing does.
+        each deploy: both change together, or nothing does. Every node of
+        the app has to know "migrate" first, for the same reason as for serv
+        rollback.
         Run it again after a change: only what changed is written. An app of
         another account is written into only when the file names it under
         "owner".
@@ -145,7 +147,8 @@ Usage:
         archive of a container image. Code the check of a node refuses is
         refused first, with the reason, and nothing is written. New code is
         tried on a copy of the data of the app, as serv up does. -check names
-        a path it has to answer; with -chain the file says it, under "check".
+        a path it has to answer, and needs a node that knows it; with -chain
+        the file says it, under "check".
         Without -chain: give it to a running node, at its -services address
         (http://127.0.0.1:7377 without -node), and the node writes it.
         With -chain: write it without a node of your own, with the account of
@@ -165,8 +168,10 @@ Usage:
         a copy of the data, as new code is; -check names a path it has to
         answer. The data stays as the newer code left it, and so does the
         site: only the code goes back. One version is kept, the one before.
-        Every node of the app runs a serv that knows this command: an older
-        one fails every request to the app after it, until it is replaced.
+        Before it is used, every node of the app has to run a serv that knows
+        this command. An older one fails every request to the app until the
+        next deploy, and after that answers from other data than the other
+        nodes, without a word, until a newer serv is started in its place.
 
   serv manifest [-f serv.yaml] [-app name] [file]
         Print the manifest of the code of an app: its hash, its kind, how it

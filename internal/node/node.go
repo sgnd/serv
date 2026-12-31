@@ -280,6 +280,9 @@ func (n *Node) DeployIf(ctx context.Context, code []byte, path string) ([32]byte
 			n.unsure = sum
 			n.mu.Unlock()
 		}
+		if errors.Is(err, state.ErrMigration) {
+			err = fmt.Errorf("%w. It worked when it was tried, so the data changed since. The parts of the code are dropped: the next deploy writes and pays for all of them again", err)
+		}
 		return [32]byte{}, err
 	}
 	return sum, nil
@@ -370,7 +373,7 @@ func (n *Node) Try(ctx context.Context, code []byte, path string) error {
 	if err := n.Ask(ctx, func(m *state.Machine) { answer, failed = m.Try(code, payload, n.Now()) }); err != nil {
 		return fmt.Errorf("trying the code: %w", err)
 	}
-	const said = "the code was tried on a copy of the data and is refused; nothing was written, and the app goes on as it is"
+	const said = "the code was tried on a copy of the data and is refused; nothing of the code was written, and the app goes on as it is"
 	if failed != nil {
 		return codeRefused{fmt.Errorf("%s: %w", said, failed)}
 	}

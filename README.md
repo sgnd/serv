@@ -63,13 +63,13 @@ Run `serv up` again after a change: only files and code that changed are written
 
 ### An update
 
-New code is tried before it is written. The node that deploys starts it on a copy of the data the app has at that moment, and throws the copy away. When the code does not start, or does not answer a `GET` for the path under `check` with a status from 200 to 399, the deploy ends with the reason: nothing was written or paid for, and the code before goes on.
+New code is tried before it is written. The node that deploys starts it on a copy of the data the app has at that moment, and throws the copy away. When the code does not start, or does not answer a `GET` for the path under `check` with a status from 200 to 399, the deploy ends with the reason: nothing of the code was written or paid for, and the code before goes on. A changed list of `readers` is written before that, and stays.
 
 ```yaml
 apps:
   shop:
     code: shop.wasm
-    check: /health    # in a compose file under x-serv; serv deploy -check /health to a running node
+    check: /health    # in a compose file under x-serv; serv deploy -check /health to a running node, which has to know it
 ```
 
 - A server has to come to listen. A program that is started for every request, and ends with an error when there is none, has to answer `GET /` with any status. A module of WebAssembly is not started before its first request: name a `check` for it.
@@ -87,7 +87,7 @@ apps:
 ```
 
 - Code and data change together or not at all. When the step ends with an error, or takes more than 5,000 million steps (ten times what a request may, about a hundred seconds), nothing it did is kept, and the code before goes on.
-- It is tried on the copy of the data first, so a step that fails there costs nothing.
+- It is tried on the copy of the data first, so a step that fails there costs nothing. One that passes the trial and still fails on the chain, because the data changed in between, costs the whole code: its parts are dropped, and the next deploy writes and pays for all of them again.
 - It runs once at each deploy, also when the same code is deployed again, so it has to find out what is done already, as migration tools do. Every node runs it, also one that reads the log later.
 - What it writes may be 64 MiB, the SQL database aside.
 - An app of WebAssembly has no such step. A compose file has none either: there, let the services wait for one that ends (`depends_on` with `service_completed_successfully`), which runs at every deploy within the steps of a start.
@@ -105,7 +105,12 @@ It costs two small entries in the log, whatever the size of the code: the log is
 - What the program held in memory is lost, as at every deploy.
 - `serv up` with the newer code in its file deploys that again: put the older code there too.
 - What a migration step changed stays changed, and the step of the older code does not run again.
-- Every node of the app has to run a Serv that knows `serv rollback`, and `migrate`. An older one takes the rollback, or code with a step, for code it cannot run: from then on every request to the app fails there, with the reason in its log, until a newer Serv is started in its place and reads the log again.
+
+**Replace every older node first.** All nodes of an app have to run a Serv that knows `serv rollback` and `migrate` before either is used for the first time. An older one takes the rollback, or code with a step, for code it cannot run:
+
+- Until the next deploy, every request to the app fails there, with the reason in its log.
+- From the next ordinary deploy on it answers again, and says nothing: but from data that is not that of the other nodes. The requests that failed there are missing, and what the step changed.
+- Started anew with a newer Serv, it reads the log from its first entry and agrees with the others.
 
 Two deploys of one app at the same time do not mix their code: the deploy that began last becomes the app, and the other stops at its next write and says that another deploy began after it. A deploy that broke off half way changes nothing for the next one.
 
@@ -230,6 +235,7 @@ What the answer holds for:
 - It is as good as the nodes of the chain that are asked. With one address, that node alone says who owns the app and what its log is, and one that makes up both is believed. With several, all must agree, so one that answers right is enough.
 - It names the account the app belongs to. Compare it with the one you expect.
 - It is about the code. It does not check the site, the data or the readers.
+- It runs nothing of the app, unless code in the log has a migration step: then it runs all of it, to know whether the step worked, and takes as long as a node that starts.
 - It says what is in the log of the app, not which node keeps to it.
 - It goes by the newest block, which a chain can take back. `-confirmations` has it go by an older one.
 

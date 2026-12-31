@@ -273,9 +273,10 @@ func (n *Node) status(w http.ResponseWriter, _ *http.Request) {
 	s := n.Status()
 	w.Header().Set("Content-Type", "application/json")
 	status := map[string]any{
-		"applied": s.Applied,
-		"head":    hex.EncodeToString(s.Head[:]),
-		"root":    hex.EncodeToString(s.Root[:]),
+		"checks_deploys": true, // it knows ?check= of a deploy, which an older node passes over without a word
+		"applied":        s.Applied,
+		"head":           hex.EncodeToString(s.Head[:]),
+		"root":           hex.EncodeToString(s.Root[:]),
 	}
 	n.rentStatus(status)
 	if n.diverged.Load() {
@@ -547,15 +548,30 @@ func appAnswer(w http.ResponseWriter, out []byte) {
 	_, _ = w.Write(out)
 }
 
-// answeredWith is the status that appAnswer gives what an app answered.
+// answeredWith is the status a client gets for what an app answered.
 func answeredWith(out []byte) int {
-	head, _, _ := bytes.Cut(out, []byte("\n"))
-	if len(head) == 3 || len(head) > 4 && head[3] == ' ' {
-		if status, err := strconv.Atoi(string(head[:3])); err == nil && status >= 200 && status <= 599 {
-			return status
-		}
+	w := &statusOnly{header: http.Header{}}
+	appAnswer(w, out)
+	return w.status
+}
+
+// statusOnly is an http.ResponseWriter that keeps the status alone.
+type statusOnly struct {
+	header http.Header
+	status int
+}
+
+func (w *statusOnly) Header() http.Header { return w.header }
+
+func (w *statusOnly) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
 	}
-	return http.StatusOK
+}
+
+func (w *statusOnly) Write(b []byte) (int, error) {
+	w.WriteHeader(http.StatusOK) // when none was given before
+	return len(b), nil
 }
 
 // unknownOutcome is what a client is told of a write whose outcome is not known. The

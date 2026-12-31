@@ -367,14 +367,8 @@ A commit of exactly this text makes the code before the app and starts it, and
 the code that was the app is the one before from then on. A hash that is not
 that of the code before changes nothing, on every node. So there is no new
 kind of entry; what is new is the meaning of a commit of this text, which no
-check of code ever let through. A node of a version that does not know it
-does not go on in silence with the newer code, as it would after an entry of
-an unknown kind, which does nothing. It takes the text for the code of the
-app, which is no program and no WebAssembly, and each request to the app fails
-there with that reason. Its state is then another than that of the newer
-nodes; replaced by a newer version, it reads the log from the first entry and
-agrees again. The data is not touched: a state from before cannot come back
-without taking away what visitors wrote since.
+check of code ever let through. The data is not touched: a state from before
+cannot come back without taking away what visitors wrote since.
 
 **The migration step.** It is a part of the code: lines `migrate` in the file
 `.serv/start` of a package, the program and its arguments. At the commit every
@@ -382,17 +376,30 @@ node runs it first, as it starts a server: with the files of the package, the
 data and the services of the app, at the time of the block. What it writes
 waits apart from the state. When it ends with the code 0 within 5,000 million
 steps, that is taken in and the code becomes the app; else the commit changes
-nothing but that the parts of the code are dropped. A rollback runs no step.
+nothing but that the parts of the code are dropped: who deploys it again
+writes and pays for all of them again. A rollback runs no step.
 So the meaning of a commit is new for packages with this line, which every
 version before refuses to run: on such a node the code becomes the app without
 its step, and each request fails with the reason that the file has a line it
-does not know. It does not go on in silence with data of another shape, and
-agrees again once a newer version is started in its place. No other log
-changes its meaning.
+does not know. No other log changes its meaning.
+
+**Older nodes.** All nodes of an app have to be of a version that knows both
+before the first rollback or the first step. An older one takes the text of a
+rollback, or a package with a step, for the code of the app, which it cannot
+run. Each request to the app fails there with that reason, and changes
+nothing, while the newer nodes apply it. An entry of an unknown kind would be
+worse: it does nothing, and the older node would go on with other code at
+once, without a word. But the failing ends with the next commit of ordinary
+code. From then on the older node runs the same code as the others and answers
+again, from a state that lacks every request in between and what the step
+changed, and says nothing of it: the head of its log is right, and the root
+of the state is compared with nobody's. Replaced by a newer version, it reads
+the log from the first entry and agrees again.
 
 Which code is the app no longer follows from the parts and commits alone when
 a step may have failed. So `serv verify` looks for a step while it reads the
-log, and when it finds one reads the log once more and runs the app.
+log, and when it finds one reads the log once more and runs the app, which
+takes as long as the start of a node.
 
 An app of WebAssembly has no step yet: a module that exported one would run
 without it on an older node, in silence. It needs a sign that an older node

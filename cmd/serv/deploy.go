@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/compose"
@@ -247,6 +249,29 @@ func readCode(ctx context.Context, file string, log io.Writer) ([]byte, error) {
 	return code, nil
 }
 
+// checksDeploys says why the running node at nodeURL cannot ask new code for a
+// path. An older node takes the code and passes over the path without a word,
+// so it is asked before it gets the code.
+func checksDeploys(ctx context.Context, nodeURL string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(nodeURL, "/")+"/_serv/status", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return fmt.Errorf("reaching the node: %w", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck // nothing to do about it
+	var status struct {
+		Checks bool `json:"checks_deploys"`
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&status)
+	if err != nil || resp.StatusCode != http.StatusOK || !status.Checks {
+		return errors.New("the node does not say that it knows -check, so it was not given the code: it may run an older serv. Start a newer one there, or deploy without -check")
+	}
+	return nil
+}
+
 // giveNode has the running node at nodeURL deploy the code of file, once it
 // answers a request for the path check there; empty: once it starts.
 func giveNode(ctx context.Context, nodeURL, file, check string, stdout io.Writer) error {
@@ -262,6 +287,9 @@ func giveNode(ctx context.Context, nodeURL, file, check string, stdout io.Writer
 	}
 	at := strings.TrimRight(nodeURL, "/") + "/_serv/deploy"
 	if check != "" {
+		if err := checksDeploys(ctx, nodeURL); err != nil {
+			return err
+		}
 		at += "?check=" + url.QueryEscape(check)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, at, bytes.NewReader(code))

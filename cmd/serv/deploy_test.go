@@ -502,6 +502,42 @@ func TestADeployThatFindsNoNode(t *testing.T) {
 	}
 }
 
+// A node that does not say that it knows -check would take the code and pass
+// over the path, so it is not given the code. One that says so gets both.
+func TestACheckNeedsANodeThatKnowsIt(t *testing.T) {
+	t.Chdir(folderWith(t, map[string]string{"app.wasm": string(app())}))
+	for _, c := range []struct {
+		status string
+		given  bool
+	}{{`{"applied":1}`, false}, {"not found", false}, {`{"applied":1,"checks_deploys":true}`, true}} {
+		var got lockedBuffer
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/_serv/status" {
+				_, _ = io.WriteString(w, c.status)
+				return
+			}
+			fmt.Fprintf(&got, "%s %s %s", r.Method, r.URL.Path, r.URL.Query().Get("check"))
+		}))
+		err := run(t.Context(), []string{"deploy", "-node", srv.URL, "-check", "/health?deep=1", "app.wasm"}, io.Discard, io.Discard)
+		srv.Close()
+		if c.given && (err != nil || got.String() != "POST /_serv/deploy /health?deep=1") {
+			t.Errorf("a node that knows it: %v, it was asked %q", err, got.String())
+		}
+		if !c.given && (err == nil || !strings.Contains(err.Error(), "older serv") || got.String() != "") {
+			t.Errorf("status %s: %v, and the node was asked %q", c.status, err, got.String())
+		}
+	}
+}
+
+// A running node says that it knows -check.
+func TestANodeSaysThatItChecksDeploys(t *testing.T) {
+	srv := httptest.NewServer(newNode(&chain.Mem{}, appID("a"), chain.Address{}, nil).Services())
+	t.Cleanup(srv.Close)
+	if err := checksDeploys(t.Context(), srv.URL); err != nil {
+		t.Error(err)
+	}
+}
+
 // When a deploy ends while nobody knows what became of what it sent, it says
 // so, and that the same command goes on from there.
 func TestADeployWhoseOutcomeIsNotKnown(t *testing.T) {

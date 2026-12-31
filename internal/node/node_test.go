@@ -687,8 +687,8 @@ func TestCodeIsTriedOnTheDataFirst(t *testing.T) {
 	}
 	before, entries := n.Status(), written(t, ch)
 	for _, c := range []struct{ name, query, code, says string }{
-		{"it does not start with this data", "", "b, for other data", "the data has another shape"},
-		{"it answers with an error", "?check=/broken", "a, the second", "GET /broken with status 500"},
+		{"it does not start with this data", "", "b, for other data", "nothing of the code was written, and the app goes on as it is: it does not start: the data has another shape"},
+		{"it answers with an error", "?check=/broken", "a, the second", "nothing of the code was written, and the app goes on as it is: it answers GET /broken with status 500"},
 		{"no path", "?check=broken", "a, the second", "a path such as /health"},
 		{"a path with a line end", "?check=/a%0Ab", "a, the second", "a path such as /health"},
 	} {
@@ -779,6 +779,20 @@ func TestARollbackIsTriedFirst(t *testing.T) {
 	}
 	if _, body := ask(n.Handler(), http.MethodGet, "/", ""); body != "a" {
 		t.Errorf("the app answers %q, want the code before", body)
+	}
+}
+
+// A trial judges the status that a client would get for the same answer.
+func TestATrialSeesTheStatusOfAClient(t *testing.T) {
+	for out, want := range map[string]int{
+		"404 text/plain\nno": 404, "500\n\nno": 500, "302\nlocation: /a\n\n": 302,
+		"404": 200, "500\nno header lines": 200, "": 200, "a page": 200,
+	} {
+		w := httptest.NewRecorder()
+		appAnswer(w, []byte(out))
+		if got := answeredWith([]byte(out)); got != want || w.Code != want {
+			t.Errorf("%q: a trial sees %d and a client %d, want %d", out, got, w.Code, want)
+		}
 	}
 }
 

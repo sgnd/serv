@@ -363,7 +363,8 @@ func appendCall(app chain.AppID, data []byte) []byte {
 }
 
 // AppendCost is the most, in wei, that Append of size bytes would take from
-// the account at the price of now. It sends nothing. An account that may not
+// the account for gas at the price of now. What some chains take for data
+// beside the gas is not in it. It sends nothing. An account that may not
 // write to app gets the error of the chain.
 func (c *Client) AppendCost(ctx context.Context, app chain.AppID, size int) (*big.Int, error) {
 	if c.key == nil {
