@@ -190,32 +190,50 @@ func reads(t *testing.T, c *Client, from, count uint64) {
 func TestALogIsReadInParts(t *testing.T) {
 	l := &ledger{newest: 100_000, at: []uint64{5, 40_000, 40_001, 99_990}, branch: "11", most: 1000}
 	c := l.open(t, Reading{})
-	reads(t, c, 0, 4)
-	answered, refused := l.was()
-	next := uint64(0)
-	for _, part := range answered {
-		if part[0] != next {
-			t.Fatalf("asked from block %d on, want %d", part[0], next)
+	// from checks that the questions follow each other from block first on, up
+	// to block last at least.
+	from := func(first, last uint64) {
+		t.Helper()
+		answered, _ := l.was()
+		next := first
+		for _, part := range answered {
+			if part[0] != next {
+				t.Fatalf("asked from block %d on, want %d", part[0], next)
+			}
+			next = part[1] + 1
 		}
-		next = part[1] + 1
+		if next <= last {
+			t.Errorf("asked up to block %d, want %d", next-1, last)
+		}
 	}
-	if next <= 99_990 {
-		t.Errorf("asked up to block %d", next-1)
-	}
+	reads(t, c, 0, 4)
+	from(0, 99_990)
+	_, refused := l.was()
 	if refused == 0 || refused > 20 {
 		t.Errorf("%d questions were refused, want a few: the size that works is remembered", refused)
 	}
 
 	// Nobody writes for long, and a head says so: what is older than that
-	// head is not searched again.
-	if _, _, err := c.Head(t.Context(), ledgerApp); err != nil {
-		t.Fatal(err)
+	// head is not searched again. That holds too when more heads come before
+	// the next read, and the search goes on past its first part.
+	head := func() {
+		t.Helper()
+		if _, _, err := c.Head(t.Context(), ledgerApp); err != nil {
+			t.Fatal(err)
+		}
 	}
+	head()
 	l.change(func() { l.newest, l.at = 100_600, append(l.at, 100_500) })
 	reads(t, c, 4, 5)
-	if answered, _ := l.was(); len(answered) != 1 || answered[0] != [2]uint64{100_001, 100_600} {
-		t.Errorf("asked for blocks %v, want those after the block of the head before", answered)
+	from(100_001, 100_500)
+
+	head()
+	for _, at := range []uint64{102_000, 103_500, 104_900} {
+		l.change(func() { l.newest, l.at = at+50, append(l.at, at) })
+		head()
 	}
+	reads(t, c, 5, 8)
+	from(100_601, 104_900)
 }
 
 // What a head said about a block does not count when the chain moved to

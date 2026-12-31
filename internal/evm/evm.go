@@ -595,8 +595,15 @@ func (c *Client) Head(ctx context.Context, app chain.AppID) (uint64, chain.Hash,
 	c.mu.Unlock()
 	count := binary.BigEndian.Uint64(raw[56:64])
 	// The entries it does not count are in later blocks. An app that nobody
-	// wrote to for long is not searched for from its last entry on.
-	c.learn(app, cursor{next: count, clear: at.number, proof: at})
+	// wrote to for long is not searched for from its last entry on. That is of
+	// use where reading stands; a cursor for each head that is ahead of it
+	// would take the place of the one the next read needs.
+	c.mu.Lock()
+	_, there := c.find(app, count)
+	c.mu.Unlock()
+	if there || count == 0 {
+		c.learn(app, cursor{next: count, clear: at.number, proof: at})
+	}
 	return count, chain.Hash(raw[64:96]), nil
 }
 
