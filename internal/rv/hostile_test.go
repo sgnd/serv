@@ -27,6 +27,30 @@ func heap() uint64 {
 	return s.HeapAlloc
 }
 
+// newMemory is how long this computer takes, right now, for the memory that
+// "a byte is left of each block" below makes and lets go, in ns for each step
+// such a call pays. It is written out here and does not use the code of the
+// machine, and its price is a fixed number: a machine that became slower or
+// too cheap does not move what it is measured by.
+func newMemory() int64 {
+	const times, price = 16 << 10, 1900 // of 1928 steps a call, seen in CI
+	kept := make([]*block, times)       // the bytes that are left stay, as in the files
+	runtime.GC()
+	began := time.Now()
+	for i := range kept {
+		b := &block{}
+		b.data = append(b.data, make([]byte, BlockSize)...)
+		b.data[BlockSize-1] = 1
+		kept[i] = b
+		left := make([]byte, 1)
+		copy(left, b.data)
+		b.data = left
+	}
+	took := time.Since(began)
+	runtime.KeepAlive(kept)
+	return took.Nanoseconds() / (times * price)
+}
+
 // What a program makes the computer do and hold is bounded by its steps and
 // its room, whatever series of calls it makes.
 func TestHostileCalls(t *testing.T) {
@@ -156,15 +180,35 @@ func TestHostileCalls(t *testing.T) {
 			return ns, fmt.Sprintf("a step takes %d ns: %d calls, %d steps, %v", ns, calls, steps, took)
 		}
 		t.Run(name, func(t *testing.T) {
-			// A step is 10 ns; this is also right on a slow and busy computer,
-			// that needs a while for the first memory of a program. One that
-			// stands still for a moment is asked again: what is too cheap is
-			// slow every time.
-			// The race detector makes memory many times slower, and says nothing
-			// about what a node needs.
+			// A step is meant to be 10 ns. Up to enough ns is right on every
+			// computer. Above it the computer may be the slow one, so it is asked
+			// at once how long it takes for new memory alone (newMemory), and a
+			// step may take twice that, but never more than tooMuch.
+			//
+			// The numbers: "a byte is left of each block" took 105, 101 and 117 ns
+			// in three tries on a runner of CI with other test programs beside it,
+			// and passes at 100 on others. Such a call makes and clears a block of
+			// 64 KiB for one byte, so it does all that newMemory does, and little
+			// more: where memory is slow it stays below twice newMemory. For the
+			// same reason a call three times as dear for its steps is well above
+			// twice newMemory, and fails wherever it is above enough. On that
+			// runner it would take 303 ns or more: above tooMuch, whatever
+			// newMemory says.
+			//
+			// A computer that stands still for a moment is asked again: what is
+			// too cheap is slow every time. The race detector makes memory many
+			// times slower, and says nothing about what a node needs.
+			const enough, tooMuch = 100, 300
 			for try := 1; ; try++ {
 				ns, told := run(t)
-				if ns <= 100 || withRace() {
+				if ns <= enough || withRace() {
+					t.Log(told)
+					return
+				}
+				memory := newMemory()
+				told += fmt.Sprintf("; new memory alone takes %d ns", memory)
+				if ns <= min(2*memory, tooMuch) {
+					t.Log(told)
 					return
 				}
 				if try == 3 {
