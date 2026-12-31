@@ -1,0 +1,18 @@
+# The guestbook in Rust (see src/lib.rs). It needs Rust, and once:
+#
+#   rustup target add wasm32-wasip1
+#
+# Run it with: serv up
+#
+# Without "chain" the app runs on a chain held in memory. For an EVM chain add:
+#
+#   chain:
+#     rpc: http://127.0.0.1:8545
+#     contract: ""        # empty: serv puts a new log contract on the chain
+
+apps:
+  guestbook:
+    listen: 127.0.0.1:7378
+    build: [cargo, build, --release, --locked, --target, wasm32-wasip1]
+    code: target/wasm32-wasip1/release/guestbook.wasm
+    site: site
