@@ -477,6 +477,9 @@ func (p *Postgres) run(ctx context.Context, sql string, args []any) (pgResult, e
 		if errors.Is(err, state.ErrSQL) {
 			return pgResult{}, err
 		}
+		if why := Refused(""); errors.As(err, &why) {
+			return pgResult{}, pgErr("53400", "%s", string(why))
+		}
 		if errors.Is(err, chain.ErrSent) { // the code that says so to a driver: it does not take the write as undone
 			return pgResult{}, pgErr("08007", "the outcome of the write is not known: %v", err)
 		}

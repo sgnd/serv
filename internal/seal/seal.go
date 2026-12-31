@@ -202,6 +202,14 @@ func (l *Log) Public() {
 	l.public = true
 }
 
+// Forget has the log begin anew, for a node that reads it from its first
+// entry again. Whether it may be written in the open stays as it was.
+func (l *Log) Forget() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.keys, l.readers, l.found, l.seen = nil, nil, nil, 0
+}
+
 // Private reports whether the entries read so far made the app private.
 func (l *Log) Private() bool {
 	l.mu.Lock()

@@ -18,6 +18,12 @@ type Writer interface {
 	io.ByteWriter
 }
 
+// Refused is the error of a Write to an app that is not served now, and says
+// why, as Unpaid does.
+type Refused string
+
+func (r Refused) Error() string { return string(r) }
+
 // Store is what a client works on.
 type Store interface {
 	// Now is the second by which is told what has run out.

@@ -32,7 +32,7 @@ func (n *Node) Handler() http.Handler {
 	mux.HandleFunc("GET /_serv/status", n.status)
 	mux.HandleFunc("/_serv/", http.NotFound)
 	mux.HandleFunc("/", n.serveApp)
-	return Guard(n.gate(mux))
+	return Guard(n.gate(mux, func(*http.Request) bool { return false }))
 }
 
 // Services serves the services of the app over HTTP:
@@ -48,6 +48,9 @@ func (n *Node) Handler() http.Handler {
 // The handler has no sign-in: whoever reaches it reads and changes all of the
 // app, and writes with the node's account. It is for a local address only,
 // as the port of a database is; visitors get Handler.
+//
+// When the app is stopped because its rent ran out, what only reads is still
+// answered here: the owner can take the data out.
 //
 // A page of another site in a browser on this computer gets nothing from it
 // either, not even whether something is there.
@@ -160,7 +163,7 @@ func (n *Node) Services() http.Handler {
 	})
 	mux.HandleFunc(strings.TrimSuffix(s3Root, "/"), n.serveS3) // the list of buckets, without the slash
 	mux.HandleFunc(s3Root, n.serveS3)
-	inner := n.gate(mux)
+	inner := n.gate(mux, onlyReads)
 	return Guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" || site == "same-site" {
 			http.Error(w, "another site gets nothing here", http.StatusForbidden)
@@ -256,9 +259,7 @@ func (n *Node) status(w http.ResponseWriter, _ *http.Request) {
 		"head":    hex.EncodeToString(s.Head[:]),
 		"root":    hex.EncodeToString(s.Root[:]),
 	}
-	if until, paid := n.Paid(); until != 0 || !paid {
-		status["paid_until"], status["paid"] = until, paid
-	}
+	n.rentStatus(status)
 	if n.diverged.Load() {
 		status["diverged"] = true
 	}
@@ -388,11 +389,24 @@ func (n *Node) serveApp(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// gate serves the app while the node may: see refused. The status of the
-// node is always served: it is how one sees why the app is not.
-func (n *Node) gate(next http.Handler) http.Handler {
+// onlyReads reports whether a request to the services changes nothing,
+// whatever is in it. What is not known to be so changes something.
+func onlyReads(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		return true
+	case http.MethodPost:
+		return r.URL.Path == "/_serv/sql/query"
+	}
+	return false
+}
+
+// gate serves the app while the node may: see refused; takesOut says which
+// requests are the owner's who takes the data out. The status of the node is
+// always served: it is how one sees why the app is not.
+func (n *Node) gate(next http.Handler, takesOut func(*http.Request) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if why, code := n.refused(); why != "" && r.URL.Path != "/_serv/status" {
+		if why, code := n.refused(takesOut(r)); why != "" && r.URL.Path != "/_serv/status" {
 			http.Error(w, why, code)
 			return
 		}
@@ -401,14 +415,22 @@ func (n *Node) gate(next http.Handler) http.Handler {
 }
 
 // refused says why the node does not serve its app now, and the HTTP status
-// that says so; nothing while it serves. It does not when what it read
-// does not hash to the head of the chain, and while the rent is not paid.
-func (n *Node) refused() (why string, code int) {
+// that says so; nothing while it serves. It does not when what it read does
+// not hash to the head of the chain, when the rent was never paid or its
+// grace is over, and while it reads an app anew that it had let go of.
+//
+// takesOut is served after the grace too, until the node lets go of its copy.
+// It is a question that only reads, at a local address of the node, and never
+// one of a visitor.
+func (n *Node) refused(takesOut bool) (why string, code int) {
 	if n.diverged.Load() {
 		return "the log this node read is not the one on the chain; it serves this app again when it is started anew", http.StatusServiceUnavailable
 	}
-	if until, paid := n.Paid(); !paid {
+	if until, stage, asked := n.rentNow(); asked && !stage.served() && !(takesOut && stage.readable()) {
 		return unpaid(until), http.StatusPaymentRequired
+	}
+	if n.released.Load() || n.returning.Load() {
+		return "the rent of this app is paid again; this node reads the app from the chain, and serves it when it is done", http.StatusServiceUnavailable
 	}
 	return "", 0
 }
@@ -418,7 +440,7 @@ func unpaid(until uint64) string {
 	if until == 0 {
 		return "the rent of this app was never paid; its owner pays it with: serv rent pay"
 	}
-	return "the rent of this app ran out at " + time.Unix(int64(until), 0).UTC().Format(time.RFC3339) + "; its owner pays it with: serv rent pay"
+	return "the rent of this app ran out at " + inUTC(until) + "; its owner pays it with: serv rent pay"
 }
 
 // passedOn are the headers of a request an app is given. The list is short

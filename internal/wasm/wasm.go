@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"sync"
 
@@ -191,6 +192,23 @@ func (r *Runtime) Close(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Drop forgets the compiled code of hash, unless a call runs it: then it is
+// forgotten as any other code is, when room is needed. A later call compiles
+// it again.
+func (r *Runtime) Drop(hash [32]byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m, ok := r.compiled[hash]
+	if !ok || m.running > 0 || r.closed {
+		return
+	}
+	delete(r.compiled, hash)
+	r.bytes -= m.size
+	if err := m.rt.Close(context.Background()); err != nil {
+		slog.Warn("forgetting the code of an app", "err", err)
+	}
 }
 
 // Run implements state.Runner.

@@ -288,6 +288,14 @@ func (e Either) Picture() state.Runner {
 	return e
 }
 
+// Drop has Other let go of what it made of the code of hash, when it keeps
+// such things. What Program keeps goes with the Runner.
+func (e Either) Drop(hash [32]byte) {
+	if d, ok := e.Other.(interface{ Drop([32]byte) }); ok {
+		d.Drop(hash)
+	}
+}
+
 func (e Either) Run(hash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {
 	if IsProgram(code) {
 		return e.Program.Run(hash, code, req, store)

@@ -128,19 +128,24 @@ func rentCommand(ctx context.Context, args []string, stdout, stderr io.Writer) e
 
 // paidText says up to when a rent is paid, as a person reads it.
 func paidText(until uint64, now time.Time) string {
-	at := time.Unix(int64(until), 0).UTC().Format(time.RFC3339)
-	switch {
-	case until == 0:
+	utc := func(second uint64) string { return time.Unix(int64(second), 0).UTC().Format(time.RFC3339) }
+	at := utc(until)
+	switch stage := node.RentAt(until, uint64(now.Unix())); {
+	case stage == node.RentNever:
 		return "rent never paid"
-	case until <= uint64(now.Unix()):
-		return "rent ran out at " + at
-	default:
+	case stage < node.RentGrace:
 		return "rent paid until " + at
+	case stage == node.RentGrace:
+		return "rent ran out at " + at + "; in grace, served until " + utc(node.ServedUntil(until))
+	case stage < node.RentReleased:
+		return "rent ran out at " + at + "; stopped until it is paid, nodes keep their copy until " + utc(node.KeptUntil(until))
+	default:
+		return "rent ran out at " + at + "; stopped, nodes let go of their copy at " + utc(node.KeptUntil(until)) + "; paying brings the app back from the chain"
 	}
 }
 
 // askRent makes n serve its app only while its rent at the contract rentHex
-// is paid.
+// is paid, and in the grace after that.
 func askRent(ctx context.Context, n *node.Node, client *evm.Client, rentHex, app string, stdout io.Writer) error {
 	rent, err := evm.ParseAddress(rentHex)
 	if err != nil {

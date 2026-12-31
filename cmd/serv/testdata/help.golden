@@ -75,7 +75,11 @@ Usage:
         app belongs to first, so that a wrong name is seen before the money
         moves. Anyone may pay, and what was paid is not paid back.
         Amounts are in the smallest unit of the token. A node started with
-        -rent serves an app only while its rent is paid.
+        -rent serves an app while its rent is paid and for 3 days of grace,
+        and warns in its log 7, 3 and 1 days before the end. Then the app is
+        stopped: its data can only be read, at the local addresses of the
+        node. 30 days later the node lets go of its copy; paying brings the
+        app back from the chain.
 
   serv key
         Print the public reading key of this computer, and make the key when
