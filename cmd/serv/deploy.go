@@ -181,7 +181,9 @@ func deployOnChain(ctx context.Context, file, chainName, name, given string, std
 		return err
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
-	client, err := dialEVM(ctx, at.RPC, at.Contract, at.reading(), stdout)
+	client, err := dialReady(ctx, at.RPC, at.Contract, at.reading(), func(client *evm.Client) error {
+		return ready(ctx, client, at.Rent, stdout, p)
+	}, stdout)
 	if err != nil {
 		return err
 	}

@@ -195,7 +195,7 @@ func verify(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		}
 	}
 
-	client, err := dial(ctx, *rpc, "", *contractHex, *reading, stderr)
+	client, err := dial(ctx, *rpc, "", *contractHex, *reading)
 	if err != nil {
 		return err
 	}

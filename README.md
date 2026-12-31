@@ -55,6 +55,8 @@ apps:
 
 `serv up` checks the code of every app before it writes anything, as every node does before the first call: it rewrites a module so that it counts its steps, compiles it and makes an instance of it, without running any of its code. A module that fails there (one with SIMD, say, one whose types are wrong, one that imports what no node has, or one above a limit, such as code that would take too long to compile) is refused with the reason, and nothing goes to the chain. A Linux program or a package is loaded as Serv's machine loads it when the app starts, and none of it runs: a program for another processor, or one whose loader is not among its files, is refused with the reason too. `serv deploy` checks the same way.
 
+What only the chain or your computer can tell is asked before the first transaction too, for every app of the file: whether the addresses it listens on are free, whether each address under `rpc` answers, whom each app belongs to, whether its rent can be read, and whether there is a reading key. So a mistake in the second app is found before the first is paid for, and before a new log contract is.
+
 Run `serv up` again after a change: only files and code that changed are written.
 
 Two deploys of one app at the same time do not mix their code: the deploy that began last becomes the app, and the other stops at its next write and says that another deploy began after it. A deploy that broke off half way changes nothing for the next one.

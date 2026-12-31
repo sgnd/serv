@@ -127,10 +127,12 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	rent, follow := "", time.Duration(0)
 	if onChain {
 		reading := evm.Reading{Confirmations: p.Chain.Confirmations, FromBlock: p.Chain.FromBlock}
-		if client, err = dialEVM(ctx, p.Chain.RPC, p.Chain.Contract, reading, stdout); err != nil {
+		rent, follow = p.Chain.Rent, 2*time.Second
+		if client, err = dialReady(ctx, p.Chain.RPC, p.Chain.Contract, reading, func(client *evm.Client) error {
+			return ready(ctx, client, rent, stdout, parcel{name: p.Name, owner: owner, want: want})
+		}, stdout); err != nil {
 			return err
 		}
-		rent, follow = p.Chain.Rent, 2*time.Second
 	}
 	n, banner, err := nodeFor(ctx, client, p.Name, rent, runner(rt), want, owner, stdout)
 	if err != nil {

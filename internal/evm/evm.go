@@ -669,6 +669,14 @@ func (c *Client) Agree(ctx context.Context, urls ...string) error {
 	return nil
 }
 
+// Near checks that the nodes of the chain that are asked (see Agree) answer
+// and are at most MaxBlocksApart blocks apart: for who has no contract to ask
+// them about yet, and pays for one next.
+func (c *Client) Near(ctx context.Context) error {
+	_, err := c.newest(ctx)
+	return err
+}
+
 // askedAt is the block to ask the contract at, and the tag that names it in
 // a call. With nodes to agree with, it is the block they agree on. Alone, the
 // newest block that has the confirmations asked for; when that is none, the

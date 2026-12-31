@@ -263,6 +263,15 @@ func (p *Project) check() error {
 	case len(fronts) == 1:
 		at = fronts[0]
 	case len(fronts) == 0:
+		for _, s := range p.Services {
+			if s.Kind != App || s.database() == 0 {
+				continue
+			}
+			if len(s.Ports) == 1 {
+				return fmt.Errorf("the only port of the service %s is 5432, which is for clients of Postgres: nobody could reach the app; give the service that answers requests over HTTP a port too", s.Name)
+			}
+			return fmt.Errorf("the service %s maps port 5432, which is for clients of Postgres, and another port. When requests from outside go to it, say so at the top of the file as \"x-serv: {front: %s}\" and put the port for them first; clients of Postgres do not reach it then. For both, put the database in a service of its own", s.Name, s.Name)
+		}
 		return errors.New("no service has \"ports\": nobody could reach the app")
 	default:
 		var names []string
