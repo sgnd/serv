@@ -17,6 +17,7 @@ import (
 	"github.com/sgnd/serv/internal/cgi"
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/node"
+	"github.com/sgnd/serv/internal/seal"
 	"github.com/sgnd/serv/internal/wasm"
 )
 
@@ -207,15 +208,16 @@ func verify(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	if owner == (chain.Address{}) {
 		return fmt.Errorf("there is no app %q on %s", *name, where)
 	}
-	key, err := readingKey(false, stderr)
-	if err != nil {
-		return err
-	}
+	// Only a private app needs the key, and the log says whether this one is.
+	key, noKey := readingKey(false, stderr)
 	// Which code is the app follows from the parts and commits in the log
 	// alone. So this node runs none of it: it has no runner.
 	n := node.New(client, id, chain.Address{}, nil)
 	n.Read(owner, key)
 	if err := replay(ctx, n, client, *name, owner); err != nil {
+		if noKey != nil && errors.Is(err, seal.ErrNoKey) {
+			return fmt.Errorf("%w; the reading key of this computer: %w", err, noKey)
+		}
 		return err
 	}
 	runs, ok := n.AppHash()

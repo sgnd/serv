@@ -184,6 +184,17 @@ func TestDeployOnAChain(t *testing.T) {
 	if err := verify("shop", "shop.wasm"); !errors.Is(err, seal.ErrNoKey) {
 		t.Errorf("a private app, checked by who cannot read it: %v", err)
 	}
+	t.Run("no place for a reading key", func(t *testing.T) {
+		for _, name := range []string{"SERV_READ_KEY", "HOME", "XDG_CONFIG_HOME", "AppData"} {
+			t.Setenv(name, "")
+		}
+		if err := verify("blog", "shop.wasm"); err != nil {
+			t.Errorf("a public app: %v", err)
+		}
+		if err := verify("shop", "shop.wasm"); !errors.Is(err, seal.ErrNoKey) || !strings.Contains(err.Error(), "no folder for the reading key") {
+			t.Errorf("a private app: %v", err)
+		}
+	})
 	t.Setenv("SERV_READ_KEY", "")
 
 	// The chain under "chain" of the serv.yaml that is here.
