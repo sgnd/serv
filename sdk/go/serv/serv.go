@@ -28,8 +28,10 @@ package serv
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"iter"
 	"strconv"
 	"strings"
 	"unsafe"
@@ -58,6 +60,27 @@ func hostKVSet(kptr unsafe.Pointer, klen uint32, vptr unsafe.Pointer, vlen uint3
 
 //go:wasmimport serv kv_del
 func hostKVDel(kptr unsafe.Pointer, klen uint32)
+
+//go:wasmimport serv kv_list
+func hostKVList(pptr unsafe.Pointer, plen uint32, aptr unsafe.Pointer, alen uint32, ptr unsafe.Pointer, size uint32) int64
+
+//go:wasmimport serv cache_get
+func hostCacheGet(kptr unsafe.Pointer, klen uint32, ptr unsafe.Pointer, size uint32) int64
+
+//go:wasmimport serv cache_set
+func hostCacheSet(kptr unsafe.Pointer, klen uint32, vptr unsafe.Pointer, vlen uint32, ttl uint64)
+
+//go:wasmimport serv queue_push
+func hostQueuePush(nptr unsafe.Pointer, nlen uint32, vptr unsafe.Pointer, vlen uint32)
+
+//go:wasmimport serv queue_pop
+func hostQueuePop(nptr unsafe.Pointer, nlen uint32, ptr unsafe.Pointer, size uint32) int64
+
+//go:wasmimport serv blob_get
+func hostBlobGet(sptr unsafe.Pointer, ptr unsafe.Pointer, size uint32) int64
+
+//go:wasmimport serv blob_put
+func hostBlobPut(ptr unsafe.Pointer, size uint32, sptr unsafe.Pointer)
 
 //go:wasmimport serv sql
 func hostSQL(write uint32, sptr unsafe.Pointer, slen uint32, aptr unsafe.Pointer, alen uint32) int64
@@ -147,16 +170,7 @@ func Sender() [20]byte {
 // Get returns the value stored under key.
 func Get(key string) ([]byte, bool) {
 	k := []byte(key)
-	found := true
-	v := fetch(func(buf []byte) int64 {
-		n := hostKVGet(ptr(k), uint32(len(k)), ptr(buf), uint32(len(buf)))
-		if n < 0 {
-			found = false
-			return 0
-		}
-		return n
-	})
-	return v, found
+	return find(func(buf []byte) int64 { return hostKVGet(ptr(k), uint32(len(k)), ptr(buf), uint32(len(buf))) })
 }
 
 // Set stores value under key. It takes effect when the call ends without a failure.
@@ -169,6 +183,76 @@ func Set(key string, value []byte) {
 func Del(key string) {
 	k := []byte(key)
 	hostKVDel(ptr(k), uint32(len(k)))
+}
+
+// Keys gives the keys that start with prefix and come after the key after, in
+// the order of their bytes; an empty after starts at the first. To go on in
+// another request, give the last key of this one as after. The keys are read
+// in parts as the loop goes on, so a loop that ends early does not pay for the
+// rest. Each part costs steps for every key and every write of this call
+// before it: list first, then write, where you can.
+func Keys(prefix, after string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		p, last := []byte(prefix), []byte(after)
+		buf := make([]byte, 4096)
+		for {
+			n := hostKVList(ptr(p), uint32(len(p)), ptr(last), uint32(len(last)), ptr(buf), uint32(len(buf)))
+			if n == 0 {
+				return
+			}
+			for part := buf[:n]; len(part) > 0; {
+				end := 2 + int(binary.LittleEndian.Uint16(part))
+				last = append(last[:0], part[2:end]...)
+				part = part[end:]
+				if !yield(string(last)) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// CacheGet returns the cached value of key, until it runs out.
+func CacheGet(key string) ([]byte, bool) {
+	k := []byte(key)
+	return find(func(buf []byte) int64 { return hostCacheGet(ptr(k), uint32(len(k)), ptr(buf), uint32(len(buf))) })
+}
+
+// CacheSet keeps value under key for ttl seconds after Now, at least 1. The
+// cache is apart from what Set stores. A key is 1 to 256 bytes, none of them
+// 0, and a value at most 48 KiB; with others the call fails.
+func CacheSet(key string, value []byte, ttl uint64) {
+	k := []byte(key)
+	hostCacheSet(ptr(k), uint32(len(k)), ptr(value), uint32(len(value)), ttl)
+}
+
+// QueuePush puts message at the end of a queue. The name of a queue is 1 to 256
+// bytes, none of them 0, and a message at most 48 KiB; with others the call
+// fails.
+func QueuePush(name string, message []byte) {
+	q := []byte(name)
+	hostQueuePush(ptr(q), uint32(len(q)), ptr(message), uint32(len(message)))
+}
+
+// QueuePop takes the first message of a queue; it returns false when there is
+// none. In a question the message stays in the queue, as all else does.
+func QueuePop(name string) ([]byte, bool) {
+	q := []byte(name)
+	return find(func(buf []byte) int64 { return hostQueuePop(ptr(q), uint32(len(q)), ptr(buf), uint32(len(buf))) })
+}
+
+// BlobGet returns the blob whose SHA-256 is sum: one that BlobPut kept, or one
+// that came from outside, such as a part of a file of the app's site.
+func BlobGet(sum [32]byte) ([]byte, bool) {
+	return find(func(buf []byte) int64 { return hostBlobGet(unsafe.Pointer(&sum[0]), ptr(buf), uint32(len(buf))) })
+}
+
+// BlobPut keeps data as a blob and returns its SHA-256, the address BlobGet
+// finds it by. The same data is kept once. A blob is at most 48 KiB, with more
+// the call fails: keep a larger file as several.
+func BlobPut(data []byte) (sum [32]byte) {
+	hostBlobPut(ptr(data), uint32(len(data)), unsafe.Pointer(&sum[0]))
+	return sum
 }
 
 // Exec runs SQL that writes to the app's database: one statement with
@@ -219,6 +303,18 @@ func fetch(get func(buf []byte) int64) []byte {
 		n = get(buf)
 	}
 	return buf[:n]
+}
+
+// find is fetch for a value that may not be there: get returns a number below
+// 0 then.
+func find(get func(buf []byte) int64) ([]byte, bool) {
+	found := false
+	v := fetch(func(buf []byte) int64 {
+		n := get(buf)
+		found = n >= 0
+		return max(n, 0)
+	})
+	return v, found
 }
 
 // ptr is the address of b's first byte. The host reads nothing when b is empty.

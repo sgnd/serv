@@ -119,6 +119,33 @@ type Lister interface {
 	Keys(prefix string) (keys []string, looked int)
 }
 
+// Services is a Store with the other services an app of WebAssembly reaches.
+// The Store of a call is one. What is written takes effect only when the call
+// succeeds, and the time is that of the call.
+type Services interface {
+	Store
+	// Shared is Get for who does not change the value: it is not copied.
+	// CacheGet, QueuePop and BlobGet give what is held in the same way.
+	Shared(key string) ([]byte, bool)
+	// List calls yield with the keys that start with prefix and come after
+	// the key after, in order, until it returns false. It returns how many
+	// keys were looked at for that, the same on every node.
+	List(prefix, after string, yield func(key string) bool) (looked int)
+	// CacheGet gives the cached value of key until it runs out.
+	CacheGet(key string) ([]byte, bool)
+	// CacheSet keeps value under key for ttl seconds.
+	CacheSet(key string, value []byte, ttl uint64) error
+	// QueuePush puts a message at the end of a queue.
+	QueuePush(name string, message []byte) error
+	// QueuePop takes the first message of a queue; ok is false when there is
+	// none. A message longer than room is given and stays in the queue.
+	QueuePop(name string, room int) (message []byte, ok bool, err error)
+	// BlobGet gives the data whose SHA-256 is sum.
+	BlobGet(sum [32]byte) ([]byte, bool)
+	// BlobPut keeps data and gives its SHA-256.
+	BlobPut(data []byte) (sum [32]byte, err error)
+}
+
 // SQLStore is the SQL service as an app sees it during one call. The Store
 // of a call is one; on a machine without a SQL service every statement
 // fails. What Exec writes
@@ -734,14 +761,18 @@ func (m *Machine) KV(key string) ([]byte, bool) {
 }
 
 // Cache returns the cached value of key while now (seconds) is before its expiry.
-func (m *Machine) Cache(key string, now uint64) ([]byte, bool) { return cached(m, key, now) }
+func (m *Machine) Cache(key string, now uint64) ([]byte, bool) {
+	v, ok := cached(m, key, now)
+	return bytes.Clone(v), ok
+}
 
+// cached gives the value as it is held: it is not to be changed.
 func cached(d values, key string, now uint64) ([]byte, bool) {
 	v, ok := d.get(pCache + key)
 	if !ok || now >= binary.BigEndian.Uint64(v) {
 		return nil, false
 	}
-	return bytes.Clone(v[8:]), true
+	return v[8:], true
 }
 
 // CacheExpiry returns the second at which the cached value of key runs out.

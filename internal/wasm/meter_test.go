@@ -898,6 +898,7 @@ func TestTheExamplesAreRewritten(t *testing.T) {
 		store                  state.Store
 	}{
 		{"guestbook", "GET /count\n", "200 text/plain; charset=utf-8\n0", memStore{}},
+		{"files", "GET /files\n", "200 text/plain; charset=utf-8\n", state.Scratch(nil, 0)},
 		{"notes", "POST /notes\nfirst", "201 application/json\n{\"changes\":1,\"last_insert_rowid\":1}", state.Scratch(sqldb.Engine{}, 0)},
 	} {
 		t.Run(tc.example, func(t *testing.T) {
