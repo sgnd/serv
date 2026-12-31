@@ -9,8 +9,10 @@ on:
 permissions:
   contents: read
 
+# A push has a group of its own for each commit: in one for the branch GitHub
+# drops a run that waits when a newer one comes.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ github.event_name == 'push' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -84,7 +86,11 @@ jobs:
           done
           exit 1
       - name: Compare with it
-        run: go test -v -run '^TestRedisAnswersLikeRedis$' ./internal/node
+        run: |
+          set -o pipefail
+          go test -v -run '^TestRedisAnswersLikeRedis$' ./internal/node | tee "$RUNNER_TEMP/test.log"
+          # A test that was skipped or has another name ends well too.
+          grep -q '^--- PASS: TestRedisAnswersLikeRedis ' "$RUNNER_TEMP/test.log"
         env:
           SERV_TEST_REDIS: 127.0.0.1:6390
           SERV_TEST_SEED: "71171"
@@ -151,6 +157,119 @@ jobs:
               echo "$package $name"
               go test -run '^$' -fuzz "^$name$" -fuzztime 20s -fuzzminimizetime 10x "./$package"
             done
+          done
+
+  # The official RISC-V instruction tests on serv's own machine: rv64ui and
+  # rv64um on the bare machine, and those and rv64ua, rv64uc, rv64uf and rv64ud
+  # in Linux mode. The tests are pinned by commit, the compiler and its
+  # assembler by version. official_test.go says what the machine does not have.
+  riscv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: riscv-software-src/riscv-tests
+          ref: 7cd98fb4c6c96ef2b9c98f232a3538d444eb089e
+          path: riscv-tests
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Install the compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-riscv64-unknown-elf=13.2.0-11ubuntu1+12 binutils-riscv64-unknown-elf=2.42-1ubuntu1+6
+      - name: Build the tests
+        run: scripts/riscv-tests.sh riscv-tests "$RUNNER_TEMP/riscv"
+      - name: Run them
+        run: |
+          set -o pipefail
+          SERV_TEST_RISCV="$RUNNER_TEMP/riscv" go test -v -run '^TestOfficialInstructionTests$' ./internal/rv | tee "$RUNNER_TEMP/test.log"
+          # A test that was skipped or has another name ends well too.
+          grep -q '^--- PASS: TestOfficialInstructionTests ' "$RUNNER_TEMP/test.log"
+
+  # The official image of Postgres for riscv64, unchanged, as the database of
+  # an app: deployed, asked, deployed again in the middle, asked again.
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # postgres:17-alpine (17.12-alpine3.25), the manifest for linux/riscv64
+      POSTGRES: postgres@sha256:e088b536bc7a5d5603613028182e43ea08a875aab57584859559254bcfd1da8d
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      # Docker only fetches the image and writes its archive: it runs nothing.
+      - name: The image
+        run: |
+          # Docker Hub refuses a pull now and then: it is tried again.
+          pull() {
+            for try in 1 2 3 4; do
+              docker pull --platform linux/riscv64 "$1" && return
+              sleep $((try * 15))
+            done
+            return 1
+          }
+          pull "$POSTGRES"
+          docker save -o "$RUNNER_TEMP/postgres.tar" "$POSTGRES"
+      - name: Run it
+        run: |
+          set -o pipefail
+          SERV_TEST_POSTGRES="$RUNNER_TEMP/postgres.tar" go test -v -timeout 17m -run '^TestPostgresItself$' ./internal/image | tee "$RUNNER_TEMP/test.log"
+          # A test that was skipped or has another name ends well too.
+          grep -q '^--- PASS: TestPostgresItself ' "$RUNNER_TEMP/test.log"
+
+  # Images of Python and Node.js for riscv64, unchanged, each with a small web
+  # server: it answers, and two nodes that read the same log have the same
+  # hash of the state after each request.
+  runtimes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # python:3.13-alpine (3.13.18-alpine3.25), the manifest for linux/riscv64
+      PYTHON: python@sha256:9c9e57fce49d9a9fee7097b2a6cfb7e0ecc6ca99591158d5b5ada58dad28f07c
+      # The official image of Node.js is not made for riscv64. This one is
+      # Alpine 3.22 with its own package of Node.js 22: zigbee2mqtt 2.7.0, the
+      # manifest for linux/riscv64. The app in it is not started.
+      NODE: koenkk/zigbee2mqtt@sha256:8b0a6e7deae744d896932b99cd26f8c8a67b9baa4d6a46e6eb55ab591a8b6c95
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      # Docker only fetches the images and writes their archives: it runs nothing.
+      - name: The images
+        run: |
+          # Docker Hub refuses a pull now and then: it is tried again.
+          pull() {
+            for try in 1 2 3 4; do
+              docker pull --platform linux/riscv64 "$1" && return
+              sleep $((try * 15))
+            done
+            return 1
+          }
+          pull "$PYTHON"
+          docker save -o "$RUNNER_TEMP/python.tar" "$PYTHON"
+          pull "$NODE"
+          docker save -o "$RUNNER_TEMP/node.tar" "$NODE"
+      - name: Run them
+        run: |
+          set -o pipefail
+          SERV_TEST_PYTHON="$RUNNER_TEMP/python.tar" SERV_TEST_NODE="$RUNNER_TEMP/node.tar" \
+            go test -v -timeout 17m -run '^TestRuntimesOfImages$' ./internal/image | tee "$RUNNER_TEMP/test.log"
+          # A test that was skipped or has another name ends well too.
+          for name in TestRuntimesOfImages TestRuntimesOfImages/Python TestRuntimesOfImages/Node.js; do
+            grep -q "^ *--- PASS: $name " "$RUNNER_TEMP/test.log"
           done
 
   # Kind 8, budgets: the size of the release build and the start time of
@@ -273,10 +392,11 @@ jobs:
           SERV_WALK_RPC: http://127.0.0.1:8545
 
   # Kind 7, secret scan: the new commits of a pull request, of a push to main or
-  # of a v* tag, with the script of the kit (scripts/secret-scan.sh), which pins gitleaks by version and SHA-256,
-  # prints no secret and needs no key. .gitleaks.toml lets through the published
-  # keys of the local test chain; .gitleaksignore lets through single test
-  # values by exact fingerprint, each with its reason.
+  # of a v* tag, with the kit's script (scripts/secret-scan.sh, copied as it is).
+  # It pins gitleaks by version and SHA-256, prints no secret and needs no key.
+  # On a push it starts at the last v* tag. .gitleaks.toml lets through the
+  # published keys of the local test chain; .gitleaksignore lets through single
+  # test values by exact fingerprint, each with its reason.
   secret-scan:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -288,32 +408,3 @@ jobs:
           fetch-tags: true
       - name: Secret scan of the new commits
         run: sh scripts/secret-scan.sh
-
-  # Kind 7, secret scan: gitleaks over the whole history, on a push to main or a v* tag. gitleaks is open
-  # source and needs no account; the release is pinned by version and SHA-256
-  # (the value is that of gitleaks_8.30.1_linux_x64.tar.gz in
-  # https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_checksums.txt),
-  # runs here only, and is no Go dependency. Findings are redacted in the log. .gitleaks.toml lets
-  # through the published keys of the local test chain; .gitleaksignore lets
-  # through single test values by exact fingerprint, each with its reason.
-  secrets:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      GITLEAKS_VERSION: "8.30.1"
-      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Install gitleaks
-        run: |
-          set -Eeuo pipefail
-          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$RUNNER_TEMP/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"
-          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" gitleaks
-      - name: Scan the history
-        run: '"$RUNNER_TEMP/gitleaks" git --config .gitleaks.toml --redact --no-banner --exit-code 1 .'

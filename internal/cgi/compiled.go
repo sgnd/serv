@@ -17,6 +17,10 @@ import (
 // compileLimit is the most steps Compiled takes: a few minutes.
 const compileLimit = 20_000_000_000
 
+// maxModules is the most bytes of large modules Compiled brings along: a
+// file in blocks can be long and hold nothing.
+const maxModules = 256 << 20
+
 // HoldsPython reports whether code is a package with Python in it.
 func HoldsPython(code []byte) bool {
 	p, err := unpack(code)
@@ -81,11 +85,27 @@ func Compiled(ctx context.Context, code []byte, engine state.SQLEngine) (modules
 		}
 	}
 	modules = map[string][]byte{}
+	isModule := func(name string) bool {
+		return path.Base(path.Dir(name)) == "__pycache__" && path.Ext(name) == ".pyc"
+	}
 	keys, _ := kept.(state.Lister).Keys(filePrefix)
 	for _, key := range keys { // also when it failed: what it compiled until then is good
-		if path.Base(path.Dir(key)) == "__pycache__" && path.Ext(key) == ".pyc" {
-			modules[strings.TrimPrefix(key, filePrefix)], _ = kept.Get(key)
+		if name := strings.TrimPrefix(key, filePrefix); isModule(name) {
+			modules[name], _ = kept.Get(key)
 		}
+	}
+	large, _ := kept.(state.Lister).Keys(blockPrefix) // those above rv.BlockSize
+	total := uint64(0)
+	for _, key := range large {
+		name := strings.TrimPrefix(key, blockPrefix)
+		if !isModule(name) || strings.Contains(name, "\x00") { // with a zero it is one block of a file
+			continue
+		}
+		size, _ := files.blockSize(name)
+		if total += size; total > maxModules {
+			break
+		}
+		modules[name], _ = files.Read(name)
 	}
 	return modules, m.Halt == rv.Waiting, end, nil
 }
