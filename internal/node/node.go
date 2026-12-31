@@ -371,6 +371,13 @@ func (n *Node) AppHash() (sum [32]byte, ok bool) {
 	return sum, ok
 }
 
+// AppCode returns the app code the node runs, nil when there is none. It is
+// not to be changed.
+func (n *Node) AppCode() (code []byte) {
+	n.View(func(m *state.Machine) { code, _ = m.AppCode() })
+	return code
+}
+
 // Status is where a node stands.
 type Status struct {
 	Applied uint64     // entries applied

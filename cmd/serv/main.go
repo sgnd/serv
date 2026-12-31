@@ -129,11 +129,34 @@ Usage:
         that runs it. Give this key to the owner of an app to be named. The
         secret part is in a file only you can read, or in SERV_READ_KEY.
 
+  serv deploy [-chain name] [-f serv.yaml] [-app name] [file]
   serv deploy [-node url] file
-        Give a running node, at its -services address, the code of the app: WebAssembly, a Linux program
-        for RISC-V, a package, or the archive of a container image. The node writes it to the
-        chain; every node of the app then runs it. Code the check of a node
-        refuses is refused first, with the reason, and the node gets nothing.
+        Put the code of an app on a chain; every node of the app then runs it.
+        file is WebAssembly, a Linux program for RISC-V, a package, or the
+        archive of a container image. Code the check of a node refuses is
+        refused first, with the reason, and nothing is written.
+        Without -node: write it to the chain of serv.yaml, or to the one that
+        -chain names under "chains" there, with the account of SERV_KEY and
+        no node of your own; then end. What the file says of the app holds as
+        for serv up: its owner, readers and site. -app names the app when the
+        file has several. Without file, the app is built as serv up builds
+        it. A deploy that broke off goes on when it is run again.
+        With -node, or when no serv.yaml here names a chain: give it to a
+        running node, at its -services address, and the node writes it.
+
+  serv manifest [-f serv.yaml] [-app name] [file]
+        Print the manifest of the code of an app: its hash, its kind, how it
+        starts, and the memory and the services it may use. The same code has
+        the same manifest. Of variables it has the names, not the values. With
+        -f or -app, or without file, the code is that of serv.yaml.
+
+  serv verify -rpc url -contract 0x... -app name [-confirmations n]
+              [-from-block n] file
+        Check that file is what an app on a chain runs: its code, the archive
+        of its image, or its manifest. It reads the log of the app from the
+        chain, needs no SERV_KEY, and writes nothing. It ends with an error
+        when the app runs other code. A private app can be checked by those
+        who can read it: see serv key.
 
   serv version
 `
@@ -177,6 +200,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return keyCommand(args[1:], stdout, stderr)
 	case "deploy":
 		return deploy(ctx, args[1:], stdout, stderr)
+	case "manifest":
+		return manifestCommand(ctx, args[1:], stdout, stderr)
+	case "verify":
+		return verify(ctx, args[1:], stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q; run 'serv help'", args[0])
 	}
@@ -443,6 +470,12 @@ func dialEVM(ctx context.Context, rpc, contractHex string, reading evm.Reading, 
 	if key == "" {
 		return nil, errors.New("set SERV_KEY to the private key of the account that pays for writes")
 	}
+	return dial(ctx, rpc, key, contractHex, reading, stdout)
+}
+
+// dial is dialEVM with the key of the account given. Without one the client
+// only reads, and contractHex has to name the log contract.
+func dial(ctx context.Context, rpc, key, contractHex string, reading evm.Reading, stdout io.Writer) (*evm.Client, error) {
 	urls := strings.Split(rpc, ",")
 	for i, url := range urls {
 		if urls[i] = strings.TrimSpace(url); urls[i] == "" {
@@ -507,14 +540,8 @@ func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runne
 	}
 	n := newNode(client, id, client.Address(), rt)
 	n.Read(owner, key)
-	if err := n.Sync(ctx); err != nil {
-		if errors.Is(err, seal.ErrNoKey) {
-			err = fmt.Errorf("%w; its owner %s can name you: give them what serv key prints", err, owner)
-		}
-		if from := client.FromBlock(); errors.Is(err, node.ErrBehind) && from > 0 && n.Status().Applied == 0 {
-			err = fmt.Errorf("%w; from_block (-from-block) is %d, and the first entry may be in an older block: give the block the log contract was put in, or leave it out", err, from)
-		}
-		return nil, "", fmt.Errorf("replaying the log of %q: %w", app, err)
+	if err := replay(ctx, n, client, app, owner); err != nil {
+		return nil, "", err
 	}
 	if want != nil {
 		if err := settle(ctx, n, app, owner, client.Address(), key, *want, stdout); err != nil {
@@ -525,17 +552,39 @@ func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runne
 	return n, banner, nil
 }
 
-// config is the file serv up reads.
+// replay has n read the log of app to its end, for the first time.
+func replay(ctx context.Context, n *node.Node, client *evm.Client, app string, owner chain.Address) error {
+	err := n.Sync(ctx)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, seal.ErrNoKey) {
+		err = fmt.Errorf("%w; its owner %s can name you: give them what serv key prints", err, owner)
+	}
+	if from := client.FromBlock(); errors.Is(err, node.ErrBehind) && from > 0 && n.Status().Applied == 0 {
+		err = fmt.Errorf("%w; from_block (-from-block) is %d, and the first entry may be in an older block: give the block the log contract was put in, or leave it out", err, from)
+	}
+	return fmt.Errorf("replaying the log of %q: %w", app, err)
+}
+
+// config is the file serv up reads, and serv deploy.
 type config struct {
-	Chain *struct {
-		RPC      string `yaml:"rpc"`
-		Contract string `yaml:"contract"`
-		Rent     string `yaml:"rent"` // address of the rent contract; absent: the nodes ask no rent
-		// How the chain is read: see evm.Reading.
-		Confirmations uint64 `yaml:"confirmations"`
-		FromBlock     uint64 `yaml:"from_block"`
-	} `yaml:"chain"` // absent: a chain held in memory
-	Apps map[string]appConfig `yaml:"apps"`
+	Chain  *chainConfig            `yaml:"chain"`  // absent: a chain held in memory
+	Chains map[string]*chainConfig `yaml:"chains"` // others, by the name serv deploy -chain takes
+	Apps   map[string]appConfig    `yaml:"apps"`
+}
+
+type chainConfig struct {
+	RPC      string `yaml:"rpc"`
+	Contract string `yaml:"contract"`
+	Rent     string `yaml:"rent"` // address of the rent contract; absent: the nodes ask no rent
+	// How the chain is read: see evm.Reading.
+	Confirmations uint64 `yaml:"confirmations"`
+	FromBlock     uint64 `yaml:"from_block"`
+}
+
+func (c *chainConfig) reading() evm.Reading {
+	return evm.Reading{Confirmations: c.Confirmations, FromBlock: c.FromBlock}
 }
 
 type appConfig struct {
@@ -573,14 +622,9 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if compose.Is(raw) {
 		return upCompose(ctx, *file, raw, stdout, stderr)
 	}
-	var cfg config
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true) // a misspelled key must not be skipped in silence
-	if err := dec.Decode(&cfg); err != nil {
-		return fmt.Errorf("%s: %w", *file, err)
-	}
-	if len(cfg.Apps) == 0 {
-		return fmt.Errorf("%s: no apps", *file)
+	cfg, err := parseConfig(*file, raw)
+	if err != nil {
+		return err
 	}
 	listens := make(map[string]string)
 	owners := make(map[string]chain.Address)
@@ -615,24 +659,9 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// the chain: code that no node can run would be there for good.
 	codes := make(map[string][]byte)
 	for _, name := range slices.Sorted(maps.Keys(cfg.Apps)) {
-		app := cfg.Apps[name]
-		if len(app.Build) > 0 {
-			cmd := exec.CommandContext(ctx, app.Build[0], app.Build[1:]...)
-			cmd.Dir = root.Name()
-			cmd.Env = append(withoutKey(), app.BuildEnv...)
-			cmd.Stdout, cmd.Stderr = stderr, stderr
-			if err := cmd.Run(); err != nil {
-				return fmt.Errorf("building %q: %w", name, err)
-			}
-		}
-		if app.Code == "" {
-			continue
-		}
-		code, err := appCode(ctx, root, name, app, stdout)
-		if err != nil {
+		if codes[name], err = buildCode(ctx, root, name, cfg.Apps[name], stdout, stderr); err != nil {
 			return err
 		}
-		codes[name] = code
 	}
 
 	rt, err := wasm.New(ctx)
@@ -644,8 +673,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	rent, follow := "", time.Duration(0)
 	if cfg.Chain != nil {
 		rent = cfg.Chain.Rent
-		reading := evm.Reading{Confirmations: cfg.Chain.Confirmations, FromBlock: cfg.Chain.FromBlock}
-		if client, err = dialEVM(ctx, cfg.Chain.RPC, cfg.Chain.Contract, reading, stdout); err != nil {
+		if client, err = dialEVM(ctx, cfg.Chain.RPC, cfg.Chain.Contract, cfg.Chain.reading(), stdout); err != nil {
 			return err
 		}
 		follow = followEvery
@@ -659,29 +687,9 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var nodes []running
 	for _, name := range slices.Sorted(maps.Keys(cfg.Apps)) {
 		app := cfg.Apps[name]
-		readers, err := readersFrom(app.Readers, root.ReadFile)
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		n, banner, err := nodeFor(ctx, client, name, rent, runner(rt), privacy{public: app.Public, readers: readers}, owners[name], stdout)
+		n, banner, err := putApp(ctx, root, client, runner(rt), name, app, owners[name], rent, codes[name], stdout)
 		if err != nil {
 			return err
-		}
-		if code, ok := codes[name]; ok {
-			if err := deployCode(ctx, n, name, code, stdout); err != nil {
-				return err
-			}
-		}
-		if app.Site != "" {
-			files, err := readSite(root, app.Site)
-			if err != nil {
-				return err
-			}
-			written, err := n.DeploySite(ctx, files)
-			if err != nil {
-				return fmt.Errorf("%s: %w", name, err)
-			}
-			fmt.Fprintf(stdout, "serv: %s: site of %d files, %d entries written\n", name, len(files), written)
 		}
 		nodes = append(nodes, running{n, addresses{app.Listen, app.Services, app.Redis, app.Postgres}, banner})
 	}
@@ -699,6 +707,72 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+// parseConfig reads the text raw of the file that describes the apps.
+func parseConfig(file string, raw []byte) (config, error) {
+	var cfg config
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true) // a misspelled key must not be skipped in silence
+	if err := dec.Decode(&cfg); err != nil {
+		return config{}, fmt.Errorf("%s: %w", file, err)
+	}
+	if len(cfg.Apps) == 0 {
+		return config{}, fmt.Errorf("%s: no apps", file)
+	}
+	return cfg, nil
+}
+
+// buildCode runs the build of an app and gives its code, checked and as it
+// goes to the chain; nil for an app that has none.
+func buildCode(ctx context.Context, root *os.Root, name string, app appConfig, stdout, stderr io.Writer) ([]byte, error) {
+	if len(app.Build) > 0 {
+		cmd := exec.CommandContext(ctx, app.Build[0], app.Build[1:]...)
+		cmd.Dir = root.Name()
+		cmd.Env = append(withoutKey(), app.BuildEnv...)
+		cmd.Stdout, cmd.Stderr = stderr, stderr
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("building %q: %w", name, err)
+		}
+	}
+	if app.Code == "" {
+		return nil, nil
+	}
+	code, err := root.ReadFile(app.Code)
+	if err != nil {
+		return nil, err
+	}
+	return packCode(ctx, root, name, app, code, stdout)
+}
+
+// putApp returns a node for the app as nodeFor does, after it wrote what the
+// chain does not have yet of code (nil: the app has none) and of the site.
+func putApp(ctx context.Context, root *os.Root, client *evm.Client, rt state.Runner, name string, app appConfig, owner chain.Address, rent string, code []byte, stdout io.Writer) (*node.Node, string, error) {
+	readers, err := readersFrom(app.Readers, root.ReadFile)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %w", name, err)
+	}
+	n, banner, err := nodeFor(ctx, client, name, rent, rt, privacy{public: app.Public, readers: readers}, owner, stdout)
+	if err != nil {
+		return nil, "", err
+	}
+	if code != nil {
+		if err := deployCode(ctx, n, name, code, stdout); err != nil {
+			return nil, "", err
+		}
+	}
+	if app.Site != "" {
+		files, err := readSite(root, app.Site)
+		if err != nil {
+			return nil, "", err
+		}
+		written, err := n.DeploySite(ctx, files)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s: %w", name, err)
+		}
+		fmt.Fprintf(stdout, "serv: %s: site of %d files, %d entries written\n", name, len(files), written)
+	}
+	return n, banner, nil
 }
 
 // nodeFor returns a node for the app: on the client's chain, where it goes by
@@ -719,13 +793,10 @@ func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state
 	return n, banner, err
 }
 
-// appCode reads the code of an app, makes a package of a container image and
-// of a program with its files, and checks it.
-func appCode(ctx context.Context, root *os.Root, name string, app appConfig, stdout io.Writer) ([]byte, error) {
-	code, err := root.ReadFile(app.Code)
-	if err != nil {
-		return nil, err
-	}
+// packCode makes a package of code when it is a container image, or a program
+// with files, and checks it. code is what the file app.Code holds.
+func packCode(ctx context.Context, root *os.Root, name string, app appConfig, code []byte, stdout io.Writer) ([]byte, error) {
+	var err error
 	if image.Is(code) {
 		size := len(code)
 		if code, err = image.Pack(ctx, code, sqldb.Engine{}, stdout); err != nil {
@@ -937,49 +1008,4 @@ func webServer(h http.Handler) *http.Server {
 		WriteTimeout:      10 * time.Minute, // a node takes it off a write while the chain works on that
 		IdleTimeout:       2 * time.Minute,
 	}
-}
-
-func deploy(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("serv deploy", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	nodeURL := fs.String("node", "http://127.0.0.1:7377", "address of the services of a running node")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 1 {
-		return errors.New("give one file: serv deploy app.wasm, or image.tar")
-	}
-	code, err := os.ReadFile(fs.Arg(0))
-	if err != nil {
-		return err
-	}
-	if image.Is(code) {
-		if code, err = image.Pack(ctx, code, sqldb.Engine{}, stdout); err != nil {
-			return fmt.Errorf("%s: %w", fs.Arg(0), err)
-		}
-	}
-	if err := checkCode(code); err != nil { // the node writes what it is given at once
-		return fmt.Errorf("%s: %w", fs.Arg(0), err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(*nodeURL, "/")+"/_serv/deploy", bytes.NewReader(code))
-	if err != nil {
-		return err
-	}
-	// No time limit: a deploy is many transactions, one after the other, and
-	// takes as long as the chain does. The node ends it when the chain stands
-	// still.
-	resp, err := (&http.Client{}).Do(req)
-	if err != nil {
-		return fmt.Errorf("reaching the node: %w", err)
-	}
-	defer resp.Body.Close() //nolint:errcheck // nothing to do about it
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("node answered %s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	fmt.Fprintf(stdout, "deployed, code hash %s\n", strings.TrimSpace(string(body)))
-	return nil
 }

@@ -1,0 +1,313 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/evm"
+	"github.com/sgnd/serv/internal/seal"
+	"github.com/sgnd/serv/internal/state"
+)
+
+// otherKey is the second account of every anvil chain, published by it.
+const otherKey = "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
+
+// folderWith is a new folder with these files.
+func folderWith(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range files {
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// largeApp is an app that goes to the log in three parts and a commit.
+func largeApp(fill byte) []byte {
+	return append(app(), section(0, append([]byte("\x04fill"), bytes.Repeat([]byte{fill}, 2*state.MaxValue)...)...)...)
+}
+
+// serv deploy without a node, on a real chain: it goes on after the parts of
+// a deploy that broke off, writes nothing twice, and keeps to the owner and
+// the readers of the app. serv verify then tells its code from another, for
+// those who can read the app, without the key of an account.
+func TestDeployOnAChain(t *testing.T) {
+	url := os.Getenv("SERV_TEST_RPC")
+	if url == "" {
+		t.Skip("SERV_TEST_RPC is not set")
+	}
+	alone(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("SERV_KEY", accountKey)
+	mine, err := dialEVM(ctx, url, "", evm.Reading{}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := mine.Contract().String()
+	code, other := largeApp('a'), largeApp('b')
+	named := fmt.Sprintf("{rpc: %q, contract: %q}", url, contract)
+	t.Chdir(folderWith(t, map[string]string{
+		"serv.yaml": "chains:\n  local: " + named + "\napps:\n  shop:\n    code: shop.wasm\n  blog:\n    public: true\n    code: shop.wasm\n    site: site\n",
+		"one.yaml":  "chain: " + named + "\napps:\n  shop:\n    code: other.wasm\n",
+		"shop.wasm": string(code), "other.wasm": string(other), "site/index.html": "<h1>a page",
+	}))
+	serv := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := run(ctx, args, &out, &out)
+		return out.String(), err
+	}
+	count := func(app string) uint64 {
+		t.Helper()
+		n, _, err := mine.Head(ctx, appID(app))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// A deploy that broke off after two of its four entries.
+	n, _, err := nodeFor(ctx, mine, "shop", "", nil, privacy{}, chain.Address{}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := state.EncodeApp(code)
+	if len(entries) != 4 {
+		t.Fatalf("the code goes to the log in %d entries, want 4", len(entries))
+	}
+	for _, e := range entries[:2] {
+		if _, err := n.Write(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := count("shop")
+	if out, err := serv("deploy", "-chain", "local", "-app", "shop"); err != nil || !strings.Contains(out, "shop: code deployed") {
+		t.Fatalf("serv deploy: %v, %s", err, out)
+	}
+	if got := count("shop") - before; got != 2 {
+		t.Errorf("after a deploy that broke off %d entries were written, want the 2 that were missing", got)
+	}
+	before = count("shop")
+	if out, err := serv("deploy", "-chain", "local", "-app", "shop", "shop.wasm"); err != nil || !strings.Contains(out, "code unchanged") || count("shop") != before {
+		t.Errorf("the same code again: %v, %d entries more, %s", err, count("shop")-before, out)
+	}
+	sealed, err := mine.Read(ctx, appID("shop"), 0, 100)
+	if err != nil || len(sealed) == 0 {
+		t.Fatalf("%d entries, %v", len(sealed), err)
+	}
+	for _, e := range sealed {
+		if bytes.Contains(e.Data, bytes.Repeat([]byte("a"), 100)) {
+			t.Errorf("entry %d of a private app holds its code in the open", e.Seq)
+		}
+	}
+
+	// An app of another account is not written into, unless the file names it.
+	t.Setenv("SERV_KEY", otherKey)
+	if out, err := serv("deploy", "-f", "one.yaml"); err == nil || !strings.Contains(err.Error(), "belongs to "+mine.Address().String()) || count("shop") != before {
+		t.Errorf("an app of somebody else: %v, %d entries more, %s", err, count("shop")-before, out)
+	}
+
+	// From here on there is no account: who checks needs none.
+	t.Setenv("SERV_KEY", "")
+	if out, err := serv("deploy", "-f", "one.yaml"); err == nil || !strings.Contains(err.Error(), "SERV_KEY") {
+		t.Errorf("a deploy without an account: %v, %s", err, out)
+	}
+	verify := func(app, file string) error {
+		_, err := serv("verify", "-rpc", url, "-contract", contract, "-app", app, file)
+		return err
+	}
+	text := manifestOf(t, code)
+	for name, data := range map[string]string{"right": text, "wrong": strings.Replace(text, "kind webassembly", "kind linux", 1), "other": manifestOf(t, other)} {
+		if err := os.WriteFile(name+".manifest", []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(app string) {
+		t.Helper()
+		for _, file := range []string{"shop.wasm", "right.manifest"} {
+			if err := verify(app, file); err != nil {
+				t.Errorf("%s, %s: %v", app, file, err)
+			}
+		}
+		for file, says := range map[string]string{"other.wasm": "runs other code", "other.manifest": "runs other code", "wrong.manifest": "line 4"} {
+			if err := verify(app, file); err == nil || !strings.Contains(err.Error(), says) {
+				t.Errorf("%s, %s: %v; want %q", app, file, err, says)
+			}
+		}
+	}
+	check("shop") // with the reading key of the owner
+	if err := verify("nowhere", "shop.wasm"); err == nil || !strings.Contains(err.Error(), "there is no app") {
+		t.Errorf("an app that is not there: %v", err)
+	}
+
+	// A public app, with its site: everybody can check it.
+	t.Setenv("SERV_KEY", accountKey)
+	if out, err := serv("deploy", "-chain", "local", "-app", "blog"); err != nil || !strings.Contains(out, "site of 1 files, 2 entries written") {
+		t.Fatalf("a public app: %v, %s", err, out)
+	}
+	t.Setenv("SERV_KEY", "")
+	stranger, err := seal.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := stranger.Text()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SERV_READ_KEY", secret)
+	check("blog")
+	if err := verify("shop", "shop.wasm"); !errors.Is(err, seal.ErrNoKey) {
+		t.Errorf("a private app, checked by who cannot read it: %v", err)
+	}
+	t.Setenv("SERV_READ_KEY", "")
+
+	// The chain of the file is where a deploy goes when nothing else is said.
+	t.Setenv("SERV_KEY", accountKey)
+	if err := os.Rename("one.yaml", "serv.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := serv("deploy"); err != nil || !strings.Contains(out, "shop: code deployed") {
+		t.Errorf("serv deploy in the folder of serv.yaml: %v, %s", err, out)
+	}
+	if err := verify("shop", "other.wasm"); err != nil {
+		t.Error(err)
+	}
+}
+
+// Code no node can run is refused before the chain is asked for anything.
+func TestDeployOnAChainChecksTheCodeFirst(t *testing.T) {
+	alone(t)
+	t.Setenv("SERV_KEY", accountKey)
+	for _, c := range refusedCode {
+		t.Run(c.name, func(t *testing.T) {
+			url, asked := askedChain(t, chain.Address{})
+			t.Chdir(folderWith(t, map[string]string{
+				"serv.yaml": fmt.Sprintf("chain: {rpc: %q, contract: %q}\napps: {shop: {code: bad}}\n", url, chain.Address{9}),
+				"bad":       string(c.code),
+			}))
+			for _, args := range [][]string{{"deploy"}, {"deploy", "bad"}} {
+				if err := run(t.Context(), args, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), c.reason) {
+					t.Errorf("serv %v does not refuse the code for %q: %v", args, c.reason, err)
+				}
+			}
+			if got := asked(); len(got) > 0 {
+				t.Errorf("the chain was asked %v", got)
+			}
+		})
+	}
+}
+
+// Where a deploy goes and which app is meant is never guessed.
+func TestDeployNamesItsTarget(t *testing.T) {
+	t.Setenv("SERV_KEY", "")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // a case that goes on to a node or a chain stops there
+	t.Chdir(folderWith(t, map[string]string{
+		"serv.yaml":   "apps: {a: {code: app.wasm}}\n",
+		"many.yaml":   "chain: {rpc: \"http://127.0.0.1:1\"}\nchains: {test: {rpc: \"http://127.0.0.1:1\"}, empty: }\napps: {a: {code: app.wasm}, b: {listen: x}}\n",
+		"no-rpc":      "chain: {contract: \"\"}\napps: {a: {code: app.wasm}}\n",
+		"wrong":       "chain: {rpc: x, name: y}\napps: {a: {code: app.wasm}}\n",
+		"compose.yml": "services: {web: {image: x}}\n",
+		"app.wasm":    string(app()),
+	}))
+	for _, c := range []struct {
+		args string
+		says string
+	}{
+		{"app.wasm", "reaching the node"}, // the file names no chain: a running node
+		{"-app a app.wasm", `has no "chain"`},
+		{"-chain test", `names no chain "test"`},
+		{"-f many.yaml -chain main -app a", `names no chain "main"`},
+		{"-f many.yaml -chain empty -app a", `names no chain "empty"`},
+		{"-f many.yaml", "name one with -app (a, b)"},
+		{"-f many.yaml -app c", `has no app "c"`},
+		{"-f many.yaml -app b", "nothing to deploy"},
+		{"-f many.yaml -app a", "set SERV_KEY"},
+		{"-f many.yaml -chain test -app a app.wasm", "set SERV_KEY"},
+		{"-f no-rpc", `no "rpc"`},
+		{"-f wrong", "field name not found"},
+		{"-f compose.yml", "compose file"},
+		{"-f missing", "missing"},
+		{"a b", "give one file"},
+	} {
+		err := run(ctx, append([]string{"deploy"}, strings.Fields(c.args)...), io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("serv deploy %s: %v; want %q", c.args, err, c.says)
+		}
+	}
+}
+
+// When a deploy ends while nobody knows what became of what it sent, it says
+// so, and that the same command goes on from there.
+func TestADeployWhoseOutcomeIsNotKnown(t *testing.T) {
+	alone(t)
+	t.Setenv("SERV_KEY", accountKey)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client, err := evm.Dial(ctx, fakeChain(t, chain.Address{}), accountKey, chain.Address{9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := client.Address()
+	word := func(b []byte) string {
+		digits := hex.EncodeToString(b)
+		return strings.Repeat("0", 64-len(digits)) + digits
+	}
+	var asked lockedBuffer
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var call struct{ Method string }
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		fmt.Fprintln(&asked, call.Method)
+		result := map[string]any{
+			"eth_chainId":               "0x1",
+			"eth_blockNumber":           "0x64",
+			"eth_getBlockByNumber":      map[string]any{"number": "0x64", "hash": "0x" + word([]byte{1})},
+			"eth_call":                  "0x" + word(me[:]) + word(nil) + word(nil), // an app of this account with no entry
+			"eth_getTransactionCount":   "0x0",
+			"eth_estimateGas":           "0x5208",
+			"eth_gasPrice":              "0x1",
+			"eth_sendRawTransaction":    "0x" + word([]byte{2}),
+			"eth_getTransactionReceipt": nil, // no block takes it
+		}[call.Method]
+		if call.Method == "eth_getTransactionReceipt" {
+			cancel() // somebody ends serv deploy while it waits
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": result})
+	}))
+	t.Cleanup(srv.Close)
+	t.Chdir(folderWith(t, map[string]string{
+		"serv.yaml": fmt.Sprintf("chain: {rpc: %q, contract: %q}\napps: {shop: {public: true, code: app.wasm}}\n", srv.URL, chain.Address{9}),
+		"app.wasm":  string(app()),
+	}))
+	err = run(ctx, []string{"deploy"}, io.Discard, io.Discard)
+	if !errors.Is(err, chain.ErrSent) || !strings.Contains(err.Error(), "may still count") || !strings.Contains(err.Error(), "run the same command again") {
+		t.Errorf("%v; want an error that says what was sent may count, and what to do", err)
+	}
+	methods := strings.Fields(asked.String())
+	if n := len(slices.DeleteFunc(methods, func(m string) bool { return m != "eth_sendRawTransaction" })); n != 1 {
+		t.Errorf("%d transactions were sent, want 1", n)
+	}
+}

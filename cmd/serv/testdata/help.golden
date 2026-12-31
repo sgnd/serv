@@ -85,10 +85,33 @@ Usage:
         that runs it. Give this key to the owner of an app to be named. The
         secret part is in a file only you can read, or in SERV_READ_KEY.
 
+  serv deploy [-chain name] [-f serv.yaml] [-app name] [file]
   serv deploy [-node url] file
-        Give a running node, at its -services address, the code of the app: WebAssembly, a Linux program
-        for RISC-V, a package, or the archive of a container image. The node writes it to the
-        chain; every node of the app then runs it. Code the check of a node
-        refuses is refused first, with the reason, and the node gets nothing.
+        Put the code of an app on a chain; every node of the app then runs it.
+        file is WebAssembly, a Linux program for RISC-V, a package, or the
+        archive of a container image. Code the check of a node refuses is
+        refused first, with the reason, and nothing is written.
+        Without -node: write it to the chain of serv.yaml, or to the one that
+        -chain names under "chains" there, with the account of SERV_KEY and
+        no node of your own; then end. What the file says of the app holds as
+        for serv up: its owner, readers and site. -app names the app when the
+        file has several. Without file, the app is built as serv up builds
+        it. A deploy that broke off goes on when it is run again.
+        With -node, or when no serv.yaml here names a chain: give it to a
+        running node, at its -services address, and the node writes it.
+
+  serv manifest [-f serv.yaml] [-app name] [file]
+        Print the manifest of the code of an app: its hash, its kind, how it
+        starts, and the memory and the services it may use. The same code has
+        the same manifest. Of variables it has the names, not the values. With
+        -f or -app, or without file, the code is that of serv.yaml.
+
+  serv verify -rpc url -contract 0x... -app name [-confirmations n]
+              [-from-block n] file
+        Check that file is what an app on a chain runs: its code, the archive
+        of its image, or its manifest. It reads the log of the app from the
+        chain, needs no SERV_KEY, and writes nothing. It ends with an error
+        when the app runs other code. A private app can be checked by those
+        who can read it: see serv key.
 
   serv version
