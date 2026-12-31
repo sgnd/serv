@@ -31,7 +31,7 @@ var otherRounding = map[string]int{"rv64uf-fdiv": 9, "rv64ud-fdiv": 9}
 // TestOfficialInstructionTests runs the official instruction tests, built by
 // scripts/riscv-tests.sh into the folder SERV_TEST_RISCV names, on the bare
 // machine and in Linux mode. Three things the machine does not have are held
-// to exactly that (the first two are github.com/sgnd/serv/issues/108):
+// to exactly that (all three are github.com/sgnd/serv/issues/108):
 //
 //   - fence.i is no instruction of it: the one test of it ends in that fault;
 //   - the exception flags of floating point are not kept: where a test wants

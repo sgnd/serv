@@ -182,7 +182,11 @@ jobs:
       - name: Build the tests
         run: scripts/riscv-tests.sh riscv-tests "$RUNNER_TEMP/riscv"
       - name: Run them
-        run: SERV_TEST_RISCV="$RUNNER_TEMP/riscv" go test -v -run '^TestOfficialInstructionTests$' ./internal/rv
+        run: |
+          set -o pipefail
+          SERV_TEST_RISCV="$RUNNER_TEMP/riscv" go test -v -run '^TestOfficialInstructionTests$' ./internal/rv | tee "$RUNNER_TEMP/test.log"
+          # A test that was skipped or has another name ends well too.
+          grep -q '^--- PASS: TestOfficialInstructionTests ' "$RUNNER_TEMP/test.log"
 
   # The official image of Postgres for riscv64, unchanged, as the database of
   # an app: deployed, asked, deployed again in the middle, asked again.
@@ -213,7 +217,11 @@ jobs:
           pull "$POSTGRES"
           docker save -o "$RUNNER_TEMP/postgres.tar" "$POSTGRES"
       - name: Run it
-        run: SERV_TEST_POSTGRES="$RUNNER_TEMP/postgres.tar" go test -v -timeout 17m -run '^TestPostgresItself$' ./internal/image
+        run: |
+          set -o pipefail
+          SERV_TEST_POSTGRES="$RUNNER_TEMP/postgres.tar" go test -v -timeout 17m -run '^TestPostgresItself$' ./internal/image | tee "$RUNNER_TEMP/test.log"
+          # A test that was skipped or has another name ends well too.
+          grep -q '^--- PASS: TestPostgresItself ' "$RUNNER_TEMP/test.log"
 
   # Images of Python and Node.js for riscv64, unchanged, each with a small web
   # server: it answers, and two nodes that read the same log have the same
@@ -252,8 +260,13 @@ jobs:
           docker save -o "$RUNNER_TEMP/node.tar" "$NODE"
       - name: Run them
         run: |
+          set -o pipefail
           SERV_TEST_PYTHON="$RUNNER_TEMP/python.tar" SERV_TEST_NODE="$RUNNER_TEMP/node.tar" \
-            go test -v -timeout 17m -run '^TestRuntimesOfImages$' ./internal/image
+            go test -v -timeout 17m -run '^TestRuntimesOfImages$' ./internal/image | tee "$RUNNER_TEMP/test.log"
+          # A test that was skipped or has another name ends well too.
+          for name in TestRuntimesOfImages TestRuntimesOfImages/Python TestRuntimesOfImages/Node.js; do
+            grep -q "^ *--- PASS: $name " "$RUNNER_TEMP/test.log"
+          done
 
   # Kind 8, budgets: the size of the release build and the start time of
   # `serv version` (scripts/budgets.sh). They hold two ways:
