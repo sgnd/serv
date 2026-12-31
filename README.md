@@ -50,6 +50,7 @@ apps:
 | `build`, `build_env` | Command that builds the code, and extra environment for it |
 | `code` | The WebAssembly file of the app |
 | `site` | Folder of the static site |
+| `migrate` | A program and its arguments that change the data for new code, once at each deploy (see "An update"). For a container image, or code that is a Linux program |
 | `check` | A path of the app, such as `/health`, that new code has to answer before it becomes the app (see "An update"). Absent: it only has to start |
 | `chain` | `rpc` and `contract` of an EVM chain; `confirmations` and `from_block` when it is not a local one (see "On an EVM chain"). Absent: a chain held in memory, lost on exit |
 | `chains` | More chains, each under a name of yours, with the same keys as `chain`; for `serv deploy -chain <name>` (see "Deploy without a node") |
@@ -76,6 +77,21 @@ apps:
 - The trial is about the data at that moment. What others write between the trial and the last entry of the deploy it cannot know.
 - An app that does not exist yet is tried without data, before it is created. With several apps in one file, one that comes first may be written before a later one that exists already is tried.
 
+When new code wants the data in another shape, give the app a migration step: a program of the app that runs to its end before the new code starts, with the files, the variables and the services the app has.
+
+```yaml
+apps:
+  notes:
+    code: image.tar
+    migrate: [python, manage.py, migrate]    # a program of the image; for a Linux program [/app, migrate]
+```
+
+- Code and data change together or not at all. When the step ends with an error, or takes more than 5,000 million steps (ten times what a request may, about a hundred seconds), nothing it did is kept, and the code before goes on.
+- It is tried on the copy of the data first, so a step that fails there costs nothing.
+- It runs once at each deploy, also when the same code is deployed again, so it has to find out what is done already, as migration tools do. Every node runs it, also one that reads the log later.
+- What it writes may be 64 MiB, the SQL database aside.
+- An app of WebAssembly has no such step. A compose file has none either: there, let the services wait for one that ends (`depends_on` with `service_completed_successfully`), which runs at every deploy within the steps of a start.
+
 To go back to the code that ran before, without writing it again:
 
 ```sh
@@ -88,7 +104,8 @@ It costs two small entries in the log, whatever the size of the code: the log is
 - **Only the code goes back.** What the newer code wrote stays as it is: stored values, files, the database. So does the site. When the newer code changed the shape of the data, the older one has to cope with it: it is tried on a copy of the data first, with `-check` for a path it has to answer, and refused when it does not start.
 - What the program held in memory is lost, as at every deploy.
 - `serv up` with the newer code in its file deploys that again: put the older code there too.
-- Every node of the app has to run a Serv that knows `serv rollback`. An older one takes the rollback for code it cannot run: from then on every request to the app fails there, with the reason in its log, until a newer Serv is started in its place and reads the log again.
+- What a migration step changed stays changed, and the step of the older code does not run again.
+- Every node of the app has to run a Serv that knows `serv rollback`, and `migrate`. An older one takes the rollback, or code with a step, for code it cannot run: from then on every request to the app fails there, with the reason in its log, until a newer Serv is started in its place and reads the log again.
 
 Two deploys of one app at the same time do not mix their code: the deploy that began last becomes the app, and the other stops at its next write and says that another deploy began after it. A deploy that broke off half way changes nothing for the next one.
 

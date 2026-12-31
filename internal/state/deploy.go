@@ -48,13 +48,16 @@ func (m *Machine) Before() (hash [32]byte, size int, ok bool) {
 }
 
 // take makes what a deploy wrote the app at the second now: code of this
-// SHA-256, or the code before when it is what BackTo writes.
+// SHA-256, once its migration step did its work, or the code before when it is
+// what BackTo writes. That one runs no step: it had its own when it was new.
 func (m *Machine) take(sum [32]byte, code []byte, now uint64) error {
 	if back, ok := backTo(code); ok {
 		if m.before.code == nil || m.before.hash != back {
 			return ErrNotBefore
 		}
 		sum, code = back, m.before.code
+	} else if err := m.migrate(sum, code, now); err != nil {
+		return err
 	}
 	m.become(sum, code, now)
 	return nil
@@ -67,6 +70,44 @@ type Reporter interface {
 	// for code that waits, and for code that ended well, which is started for
 	// every request.
 	Unready(codeHash [32]byte, code []byte) error
+}
+
+// Migrator is a Runner whose apps can bring a step that changes what is
+// stored, for code that wants it in another shape. Migrate runs it, before the
+// code becomes the app; it does nothing for code without one. What the step
+// wrote to store is kept when Migrate gives no error. Like Run it must do the
+// same on every node.
+type Migrator interface {
+	Migrate(codeHash [32]byte, code []byte, now uint64, store Store) error
+}
+
+// ErrMigration means that the migration step of the code that was deployed
+// failed: the code did not become the app, and nothing the step did was kept.
+var ErrMigration = errors.New("the migration step of the code failed; the code before goes on with its data as it was")
+
+// migrate runs the step of code, all of it or nothing.
+func (m *Machine) migrate(sum [32]byte, code []byte, now uint64) error {
+	s, ok := m.Runner.(Migrator)
+	if !ok {
+		return nil
+	}
+	tx := &overlay{m: m, writes: make(map[string][]byte), now: now}
+	if err := step(s, sum, code, now, tx); err != nil {
+		return fmt.Errorf("%w: %w", ErrMigration, err)
+	}
+	tx.commit()
+	return nil
+}
+
+// step runs the step of code. One that makes the runner panic has failed.
+func step(s Migrator, sum [32]byte, code []byte, now uint64, store Store) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			OfThisComputer(p)
+			err = errors.New("the step broke the runner")
+		}
+	}()
+	return s.Migrate(sum, code, now, store)
 }
 
 // become makes code, whose SHA-256 is sum, the app at the second now, and

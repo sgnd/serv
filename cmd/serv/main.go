@@ -92,6 +92,8 @@ Usage:
         nothing is written. New code is then tried on a copy of the data of
         the app: when it does not start, or does not answer the path under
         "check", what ran before goes on, and the code is not paid for.
+        A program under "migrate" changes the data for the new code, once at
+        each deploy: both change together, or nothing does.
         Run it again after a change: only what changed is written. An app of
         another account is written into only when the file names it under
         "owner".
@@ -708,6 +710,7 @@ type appConfig struct {
 	Public   bool     `yaml:"public"`    // everybody can read it on the chain; absent: it is private
 	Readers  []string `yaml:"readers"`   // who else can read it: public reading keys (serv key), or files with one
 	Owner    string   `yaml:"owner"`     // the account the app belongs to, when it is not this one
+	Migrate  []string `yaml:"migrate"`   // program and arguments that change the data for new code, once at each deploy
 	Check    string   `yaml:"check"`     // a path new code has to answer, on a copy of the data, before it becomes the app
 }
 
@@ -971,24 +974,34 @@ func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state
 // with files, and checks it. code is what the file app.Code holds.
 func packCode(ctx context.Context, root *os.Root, name string, app appConfig, code []byte, stdout io.Writer) ([]byte, error) {
 	var err error
-	if image.Is(code) {
+	fromImage := image.Is(code)
+	if fromImage {
 		size := len(code)
-		if code, err = image.Pack(ctx, code, sqldb.Engine{}, stdout); err != nil {
+		if code, err = image.Pack(ctx, code, sqldb.Engine{}, stdout, app.Migrate...); err != nil {
 			return nil, fmt.Errorf("%s: %s: %w", name, app.Code, err)
 		}
 		fmt.Fprintf(stdout, "serv: %s: container image of %d bytes made a package of %d\n", name, size, len(code))
 	}
-	if app.Files != "" {
-		if !bytes.HasPrefix(code, []byte("\x7fELF")) {
-			return nil, fmt.Errorf("%s: files: goes with code that is one Linux program; %q is something else (a package brings its own files)", name, app.Code)
-		}
-		files, err := readSite(root, app.Files)
-		if err != nil {
-			return nil, err
+	program := bytes.HasPrefix(code, []byte("\x7fELF"))
+	if len(app.Migrate) > 0 && !fromImage && !program {
+		return nil, fmt.Errorf("%s: migrate: goes with a container image, or with code that is one Linux program; %q is something else (a package says it in its own file %s, and an app of WebAssembly has no such step)", name, app.Code, cgi.StartName)
+	}
+	if app.Files != "" && !program {
+		return nil, fmt.Errorf("%s: files: goes with code that is one Linux program; %q is something else (a package brings its own files)", name, app.Code)
+	}
+	if program && (app.Files != "" || len(app.Migrate) > 0) {
+		var files map[string]node.File
+		if app.Files != "" {
+			if files, err = readSite(root, app.Files); err != nil {
+				return nil, err
+			}
 		}
 		packed := make(map[string][]byte, len(files))
 		for file, f := range files {
 			packed[file] = f.Data
+		}
+		if len(app.Migrate) > 0 {
+			packed[cgi.StartName] = cgi.StartFile(cgi.Start{Args: []string{"/" + cgi.ProgramName}, Migrate: app.Migrate})
 		}
 		if code, err = cgi.Pack(code, packed); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)

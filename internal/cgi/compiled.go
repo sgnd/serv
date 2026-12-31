@@ -119,20 +119,25 @@ func Starts(code []byte, engine state.SQLEngine) bool {
 // load is the programs of the package, ready to start without a request,
 // when one may take each pages of memory.
 func (p *pack) load(files *tree, each int) (*rv.Machine, error) {
+	m, err := p.machine(p.runs, files, each)
+	if err != nil {
+		return nil, err
+	}
+	m.Front = uint64(p.runs[0].Front)
+	return m, nil
+}
+
+// machine is these programs of the package, ready to start.
+func (p *pack) machine(runs []run, files *tree, each int) (*rv.Machine, error) {
 	var programs []rv.Program
-	for _, r := range p.runs {
+	for _, r := range runs {
 		env := r.environment([]string{"SERVER_SOFTWARE=serv", "SERV_URL=" + InsideURL})
 		if r.Container == "" && !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "PORT=") }) {
 			env = append(env, "PORT="+strconv.Itoa(rv.FrontPort))
 		}
 		programs = append(programs, rv.Program{Code: r.program, Name: r.name, Args: r.args, Env: env, Folder: r.folder, Root: r.Container, After: r.after, Ready: r.ready})
 	}
-	m, err := rv.Start(programs, files, p.room(each))
-	if err != nil {
-		return nil, err
-	}
-	m.Front = uint64(p.runs[0].Front)
-	return m, nil
+	return rv.Start(programs, files, p.room(each))
 }
 
 // maxRooms is for how many containers an app gets memory: those of one app

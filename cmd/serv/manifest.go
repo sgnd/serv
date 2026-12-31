@@ -18,6 +18,7 @@ import (
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/seal"
+	"github.com/sgnd/serv/internal/state"
 	"github.com/sgnd/serv/internal/wasm"
 )
 
@@ -28,6 +29,9 @@ const (
 	// writes and reads. A line that is added, or says something else than
 	// before, makes a new form with the next number.
 	manifestFirst = manifestMark + "1"
+	// manifestSecond is that of code with a migration step: the line "migrate"
+	// is in no manifest of the first form.
+	manifestSecond = manifestMark + "2"
 )
 
 // manifest describes the code of an app, a line for each thing. It says
@@ -35,7 +39,11 @@ const (
 // byte for byte. Its lines are written down in docs/design.md.
 func manifest(code []byte) ([]byte, error) {
 	var out bytes.Buffer
-	fmt.Fprintf(&out, "%s\nhash %x\nsize %d\n", manifestFirst, sha256.Sum256(code), len(code))
+	first := manifestFirst
+	if cgi.HasStep(code) {
+		first = manifestSecond
+	}
+	fmt.Fprintf(&out, "%s\nhash %x\nsize %d\n", first, sha256.Sum256(code), len(code))
 	if !cgi.IsProgram(code) {
 		memory, services, err := wasm.About(code)
 		if err != nil {
@@ -69,8 +77,8 @@ func manifest(code []byte) ([]byte, error) {
 // is right is known when there is code to compare it with: see sameManifest.
 func manifestHash(text []byte) (sum [32]byte, err error) {
 	first, rest, _ := strings.Cut(string(text), "\n")
-	if first != manifestFirst {
-		return sum, fmt.Errorf("the manifest begins with %.40q; this serv reads those that begin with %q", first, manifestFirst)
+	if first != manifestFirst && first != manifestSecond {
+		return sum, fmt.Errorf("the manifest begins with %.40q; this serv reads those that begin with %q or %q", first, manifestFirst, manifestSecond)
 	}
 	line, _, whole := strings.Cut(rest, "\n")
 	digits, named := strings.CutPrefix(line, "hash ")
@@ -165,6 +173,39 @@ func codeOfApp(ctx context.Context, file, name, given string, stderr io.Writer) 
 	return code, err
 }
 
+// lookout is the runner of a node that runs no app. It notes whether any code
+// in the log has a migration step.
+type lookout struct{ step bool }
+
+func (*lookout) Run([32]byte, []byte, state.Request, state.Store) ([]byte, error) {
+	return nil, errors.New("this node runs no app")
+}
+
+// Migrate implements state.Migrator.
+func (l *lookout) Migrate(_ [32]byte, code []byte, _ uint64, _ state.Store) error {
+	l.step = l.step || cgi.HasStep(code)
+	return nil
+}
+
+// codeByTheLog is a node that knows which code is the app. That follows from
+// the parts and commits in the log alone, so the node runs none of the app;
+// but for code with a migration step it depends on whether the step did its
+// work, and then the log is read once more by a node that runs all of it. read
+// makes a node with the runner given and has it read the log.
+func codeByTheLog(ctx context.Context, read func(state.Runner) (*node.Node, error)) (*node.Node, error) {
+	look := &lookout{}
+	n, err := read(look)
+	if err != nil || !look.step {
+		return n, err
+	}
+	rt, err := wasm.New(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer rt.Close(context.Background()) //nolint:errcheck // the node answers no request after this
+	return read(runner(rt))
+}
+
 // verify checks that a file is what an app on a chain runs, for whoever knows
 // the address of the log contract and the name of the app.
 func verify(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -210,11 +251,13 @@ func verify(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	}
 	// Only a private app needs the key, and the log says whether this one is.
 	key, noKey := readingKey(false, stderr)
-	// Which code is the app follows from the parts and commits in the log
-	// alone. So this node runs none of it: it has no runner.
-	n := node.New(client, id, chain.Address{}, nil)
-	n.Read(owner, key)
-	if err := replay(ctx, n, client, *name, owner); err != nil {
+	n, err := codeByTheLog(ctx, func(r state.Runner) (*node.Node, error) {
+		client.Forget(id) // the log is read from its first entry each time
+		n := node.New(client, id, chain.Address{}, r)
+		n.Read(owner, key)
+		return n, replay(ctx, n, client, *name, owner)
+	})
+	if err != nil {
 		if noKey != nil && errors.Is(err, seal.ErrNoKey) {
 			return fmt.Errorf("%w; the reading key of this computer: %w", err, noKey)
 		}

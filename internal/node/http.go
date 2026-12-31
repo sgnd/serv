@@ -152,6 +152,10 @@ func (n *Node) Services() http.Handler {
 			http.Error(w, refused.Error(), http.StatusUnprocessableEntity)
 			return
 		}
+		if errors.Is(err, state.ErrMigration) { // it did not when it was tried: the data changed since
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
 		for _, conflict := range []error{state.ErrOtherDeploy, errOtherCheck} {
 			if errors.Is(err, conflict) {
 				http.Error(w, conflict.Error(), http.StatusConflict)

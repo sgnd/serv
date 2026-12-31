@@ -16,7 +16,8 @@
 # Walked: the commands at the door, the reading key, serv run, serv dev with
 # the services by hand and serv deploy, serv up in memory, serv up on a chain
 # and a second run of it, serv deploy without a node, serv manifest, serv
-# verify, serv rollback, a second node that the owner named, serv host, and rent. Not walked, with the reason:
+# verify, serv rollback, a migration step, a second node that the owner named,
+# serv host, and rent. Not walked, with the reason:
 #   - a compose file: Docker builds its images for linux/riscv64, about a
 #     minute and a half under emulation; internal/compose and cmd/serv test it.
 #   - serv court: it judges bare RV64IM machine code, and the repository has no
@@ -331,6 +332,34 @@ expect_exit 0 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app 
 expect_exit 0 back -to "$older"
 has "a second serv rollback" "$(cat "$work/out")" "nothing was written"
 ok "serv rollback"
+
+# --- A migration step: a program of the app, run at the deploy. The manifest
+# names it, and serv verify runs the log to know that it worked.
+(cd "$root" && GOOS=linux GOARCH=riscv64 CGO_ENABLED=0 go build -trimpath -o "$chain/shaped" ./internal/cgi/testdata/step)
+cat >"$chain/step.yaml" <<EOF
+chain:
+  rpc: $rpc
+  contract: "$contract"
+apps:
+  shaped:
+    public: true
+    code: shaped
+    migrate: [/app, migrate]
+    check: /
+EOF
+expect_exit 0 "$serv" manifest -f "$chain/step.yaml"
+cp "$work/out" "$work/shaped.manifest"
+has "the manifest of code with a step" "$(cat "$work/shaped.manifest")" "migrate /app"
+expect_exit 0 as owner env SERV_KEY=$key0 "$serv" deploy -f "$chain/step.yaml" -chain default
+expect_exit 0 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app shaped "$work/shaped.manifest"
+free 127.0.0.1:7381
+start node-step env SERV_KEY=$key0 XDG_CONFIG_HOME="$work/owner" HOME="$work/owner" \
+  "$serv" node -rpc "$rpc" -contract "$contract" -app shaped -public -addr 127.0.0.1:7381
+node=$started
+wait_http http://127.0.0.1:7381/ 300
+same "an app after its step" "$(req GET http://127.0.0.1:7381/)" 200; has "the shape of its data" "$(body)" 'has "2"'
+stop "$node"
+ok "a migration step"
 
 # --- A node of somebody else: refused unless the owner is named, refused
 # when the owner did not name its reading key, and the same answers when both hold.

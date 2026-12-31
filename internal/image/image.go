@@ -151,13 +151,14 @@ type said struct {
 
 // Pack reads the archive of an image and makes a package of it: its files,
 // and how it is started. An app in Python is started here once, see
-// cgi.Compiled; log is told of it.
-func Pack(ctx context.Context, archive []byte, engine state.SQLEngine, log io.Writer) ([]byte, error) {
+// cgi.Compiled; log is told of it. migrate is the migration step of the app, a
+// program of the image and its arguments, when it has one: see cgi.Start.
+func Pack(ctx context.Context, archive []byte, engine state.SQLEngine, log io.Writer, migrate ...string) ([]byte, error) {
 	files, c, err := read(ctx, archive)
 	if err != nil {
 		return nil, err
 	}
-	start := cgi.Start{Args: slices.Concat(c.entrypoint, c.command), Env: c.env}
+	start := cgi.Start{Args: slices.Concat(c.entrypoint, c.command), Env: c.env, Migrate: migrate}
 	if len(start.Args) == 0 {
 		return nil, errors.New("the image says nothing about what to start: it needs a CMD or an ENTRYPOINT")
 	}

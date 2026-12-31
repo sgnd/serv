@@ -170,3 +170,54 @@ func TestTheCodeBeforeIsNotInTheRoot(t *testing.T) {
 		t.Error("what ran before changes the root")
 	}
 }
+
+// stepping is shaped with a step: code that holds "+" brings the data into its
+// shape first, and code that holds "!" does so and then fails.
+type stepping struct{ *shaped }
+
+func (s stepping) Picture() Runner { c := *s.shaped; return stepping{&c} }
+
+func (s stepping) Migrate(_ [32]byte, code []byte, _ uint64, store Store) error {
+	text := string(code)
+	if strings.ContainsAny(text, "+!") {
+		if err := store.Set("shape", code[:1]); err != nil {
+			return err
+		}
+	}
+	switch {
+	case strings.Contains(text, "!!"):
+		panic("index out of range")
+	case strings.Contains(text, "!"):
+		return errors.New("half way")
+	}
+	return nil
+}
+
+// The step runs before the code starts, and what it wrote is kept with the
+// code or not at all. A trial runs it too, and keeps nothing.
+func TestCodeAndDataChangeTogether(t *testing.T) {
+	m := &Machine{Runner: stepping{&shaped{}}}
+	apply(t, m, 1, EncodeKVSet("shape", []byte("a")))
+	deployed(t, m, "a1")
+	root := m.Root()
+	for _, code := range []string{"b!", "b!!"} {
+		if _, err := m.Try([]byte(code), nil, 1); !errors.Is(err, ErrMigration) {
+			t.Errorf("a trial of %q: %v, want ErrMigration", code, err)
+		}
+		entries := EncodeApp([]byte(code))
+		apply(t, m, 1, entries[0])
+		if _, err := m.Apply(chain.Entry{Time: 1, Data: entries[1]}); !errors.Is(err, ErrMigration) {
+			t.Errorf("a deploy of %q: %v, want ErrMigration", code, err)
+		}
+		if _, _, ok := m.Before(); ok || m.Root() != root || answers(m) != "a1" {
+			t.Errorf("after %q the app answers %q, and the state is another: %v", code, answers(m), m.Root() != root)
+		}
+	}
+	if _, err := m.Try([]byte("b+"), nil, 1); err != nil || m.Root() != root {
+		t.Errorf("a trial of code whose step works: %v; the state is another: %v", err, m.Root() != root)
+	}
+	deployed(t, m, "b+")
+	if shape, _ := m.KV("shape"); string(shape) != "b" || answers(m) != "b+" {
+		t.Errorf("after the step the shape is %q and the app answers %q", shape, answers(m))
+	}
+}

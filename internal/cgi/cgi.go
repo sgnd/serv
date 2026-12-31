@@ -41,6 +41,9 @@ type Runner struct {
 	// Pages is the most memory a server may hold, in pages of 4 KiB; 0 is
 	// DefaultPages.
 	Pages int
+	// StepLimit is the most steps a migration step may take; 0 is
+	// state.MigrateSteps.
+	StepLimit uint64
 
 	mu  sync.Mutex // for now only: not held while a program runs
 	now kept
@@ -68,7 +71,7 @@ type server struct {
 func (r *Runner) Picture() state.Runner {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return &Runner{Limit: r.Limit, Pages: r.Pages, now: r.now}
+	return &Runner{Limit: r.Limit, Pages: r.Pages, StepLimit: r.StepLimit, now: r.now}
 }
 
 func (r *Runner) keep(k kept) {

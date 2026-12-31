@@ -9,6 +9,11 @@ package state
 // calls move count as steps.
 const MaxRequestSteps = 500_000_000
 
+// MigrateSteps is the most steps the migration step of a deploy may take: ten
+// requests, about a hundred seconds. Every node takes them again whenever it
+// reads the log from its beginning.
+const MigrateSteps = 10 * MaxRequestSteps
+
 // ValueSteps is what a look at a stored value costs beside its bytes.
 const ValueSteps = 300
 

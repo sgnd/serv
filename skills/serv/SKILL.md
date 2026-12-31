@@ -41,6 +41,8 @@ To put an app on the chain from a computer that does not serve it, run `serv dep
 
 New code is tried on a copy of the data first, by `serv up` and `serv deploy`: when it does not start, the old code goes on and nothing is paid. Give the app a path that shows it works, `check: /health` in the file (`serv deploy -check /health app.wasm` to a running node): the new code has to answer it with a status from 200 to 399. An app of WebAssembly needs one, since it is not started before a request. When a deploy says that the code was tried and is refused, the reason follows: mend the code, do not take the check out.
 
+When new code wants the database or the files in another shape, name the program that changes them, `migrate: [python, manage.py, migrate]` in the file, for a container image or a Linux program (there `migrate: [/app, migrate]`). It runs once at each deploy, before the new code starts, and may take ten times the steps of a request. When it fails nothing is changed. A rollback does not undo it.
+
 When new code turns out wrong, `serv rollback -rpc https://a... -contract 0x... -app shop` prints the hash of the code before and what it costs to bring it back, and writes nothing. Show the user both, and that only the code goes back: what the newer code wrote to the data stays. With `-to` and that hash it is done. Put the older code into the file too, or the next `serv up` deploys the newer one again. Every node of the app has to run a serv that knows this command.
 
 ## Check and pay

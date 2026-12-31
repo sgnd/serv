@@ -48,6 +48,8 @@ Usage:
         nothing is written. New code is then tried on a copy of the data of
         the app: when it does not start, or does not answer the path under
         "check", what ran before goes on, and the code is not paid for.
+        A program under "migrate" changes the data for the new code, once at
+        each deploy: both change together, or nothing does.
         Run it again after a change: only what changed is written. An app of
         another account is written into only when the file names it under
         "owner".
