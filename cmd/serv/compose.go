@@ -102,6 +102,9 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 		containers = append(containers, c)
 	}
 	code, err := image.Compose(ctx, containers, inside, keys, sqldb.Engine{}, stdout)
+	if err == nil {
+		err = checkCode(code)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", p.Name, err)
 	}

@@ -723,7 +723,6 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	var nodes []running
 	for _, name := range slices.Sorted(maps.Keys(cfg.Apps)) {
-		app := cfg.Apps[name]
 		n, banner, err := putApp(ctx, client, runner(rt), parcels[name], rent, stdout)
 		if err != nil {
 			return err
