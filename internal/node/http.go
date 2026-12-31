@@ -200,21 +200,22 @@ type deployRun struct {
 // deployAsked is Deploy for a request over HTTP. The deploy goes on when who
 // asked for it goes away: a part of it is of no use, and is paid for. Who asks
 // for the same code again gets the outcome of that deploy, also after it
-// ended, unless somebody was told before.
+// ended, unless somebody was told before or the app is other code by now.
 func (n *Node) deployAsked(ctx context.Context, code []byte) ([32]byte, error) {
 	key := sha256.Sum256(code)
 	n.mu.Lock()
-	run := n.deploys[key]
-	for k, r := range n.deploys { // those that failed, or that nobody asked for again
+	current, _ := n.AppHash()
+	for k, r := range n.deploys {
 		select {
 		case <-r.done:
-			if k != key || r.err != nil {
+			if r.err != nil || k != current { // it says nothing of the app as it is
 				delete(n.deploys, k)
 			}
 		default:
 		}
 	}
-	if n.deploys[key] == nil {
+	run := n.deploys[key]
+	if run == nil {
 		run = &deployRun{done: make(chan struct{})}
 		if n.deploys == nil {
 			n.deploys = map[[32]byte]*deployRun{}

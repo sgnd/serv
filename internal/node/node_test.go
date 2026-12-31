@@ -832,14 +832,20 @@ func (h *held) Append(ctx context.Context, id chain.AppID, sender chain.Address,
 	return h.Mem.Append(ctx, id, sender, data)
 }
 
-// A deploy over HTTP goes on when who asked for it goes away, and who asks
-// again gets its outcome: nothing is sent twice. Code that is deployed again
-// on purpose, after somebody was told, is deployed anew.
-func TestADeployOutlivesWhoAskedForIt(t *testing.T) {
+// abandoned gives a node that finished a deploy of codeOf('a') over HTTP after
+// who asked for it went away. post asks it to deploy codeOf(b); the node
+// refuses code of 'x'.
+func abandoned(t *testing.T) (n *Node, c *chain.Mem, post func(b byte) (int, string)) {
+	t.Helper()
 	logged(t)
-	c := &held{Mem: &chain.Mem{}, gate: make(chan struct{}), reached: make(chan struct{})}
-	n := New(c, app, chain.Address{0xa}, nil)
-	n.SetCheck(anyCode)
+	h := &held{Mem: &chain.Mem{}, gate: make(chan struct{}), reached: make(chan struct{})}
+	n = New(h, app, chain.Address{0xa}, nil)
+	n.SetCheck(func(code []byte) error {
+		if code[0] == 'x' {
+			return errors.New("no node runs this")
+		}
+		return nil
+	})
 	services := n.Services()
 	var once sync.Once
 	left := make(chan struct{}) // closed when the node is done with the first request
@@ -848,43 +854,85 @@ func TestADeployOutlivesWhoAskedForIt(t *testing.T) {
 		once.Do(func() { close(left) })
 	}))
 	t.Cleanup(srv.Close)
-	post := func(ctx context.Context) (string, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/_serv/deploy", bytes.NewReader(codeOf('a')))
+	ask := func(ctx context.Context, b byte) (int, string, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/_serv/deploy", bytes.NewReader(codeOf(b)))
 		if err != nil {
-			return "", err
+			return 0, "", err
 		}
 		resp, err := srv.Client().Do(req)
 		if err != nil {
-			return "", err
+			return 0, "", err
 		}
 		defer resp.Body.Close()
 		said, err := io.ReadAll(resp.Body)
-		return string(said), err
+		return resp.StatusCode, string(said), err
 	}
 	leaving, leave := context.WithCancel(t.Context())
 	gone := make(chan error, 1)
-	go func() { _, err := post(leaving); gone <- err }()
-	<-c.reached
+	go func() { _, _, err := ask(leaving, 'a'); gone <- err }()
+	<-h.reached
 	leave()
 	if err := <-gone; err == nil {
 		t.Fatal("the first request was answered")
 	}
 	<-left
-	close(c.gate)
+	close(h.gate)
+	want := sha256.Sum256(codeOf('a'))
+	for end := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		if hash, ok := n.AppHash(); ok && hash == want {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the deploy did not go on")
+		}
+	}
+	return n, h.Mem, func(b byte) (int, string) {
+		t.Helper()
+		status, said, err := ask(t.Context(), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status, said
+	}
+}
+
+// A deploy over HTTP goes on when who asked for it goes away, and who asks
+// again gets its outcome, also after other code was refused: nothing is sent
+// twice. Code that is deployed again on purpose, after somebody was told, is
+// deployed anew.
+func TestADeployOutlivesWhoAskedForIt(t *testing.T) {
+	_, c, post := abandoned(t)
+	if status, said := post('x'); status != http.StatusUnprocessableEntity {
+		t.Fatalf("other code: %d %q, want it refused", status, said)
+	}
 	sum := sha256.Sum256(codeOf('a'))
 	want := hex.EncodeToString(sum[:])
-	if said, err := post(t.Context()); err != nil || said != want {
-		t.Fatalf("asked again: %q, %v; want the hash of the code", said, err)
+	for _, entries := range []int{4, 8} {
+		if status, said := post('a'); status != http.StatusOK || said != want {
+			t.Fatalf("asked again: %d %q; want the hash of the code", status, said)
+		}
+		if got := written(t, c); got != entries {
+			t.Errorf("%d entries were written, want %d", got, entries)
+		}
 	}
-	if got := written(t, c.Mem); got != 4 {
-		t.Errorf("%d entries were written, want 4: the parts are not sent twice", got)
+}
+
+// The outcome of a deploy that nobody was told of says nothing any more once
+// other code became the app: the code is deployed when it is asked for again.
+func TestAnOldOutcomeIsNotTold(t *testing.T) {
+	n, c, post := abandoned(t)
+	other := New(c, app, chain.Address{0xb}, nil)
+	other.SetCheck(anyCode)
+	if _, err := other.Deploy(t.Context(), codeOf('b')); err != nil {
+		t.Fatal(err)
 	}
-	if said, err := post(t.Context()); err != nil || said != want {
-		t.Fatalf("deployed on purpose again: %q, %v", said, err)
+	if err := n.Sync(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	if got := written(t, c.Mem); got != 8 {
-		t.Errorf("%d entries after a deploy on purpose, want 8", got)
+	if status, said := post('a'); status != http.StatusOK {
+		t.Fatalf("asked again: %d %q", status, said)
 	}
+	deploysAgree(t, c, codeOf('a'), n, other)
 }
 
 // slowChain is a chain that takes its time for each entry.
