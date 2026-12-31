@@ -462,6 +462,8 @@ func dialEVM(ctx context.Context, rpc, contractHex string, reading evm.Reading, 
 			return nil, err
 		}
 		fmt.Fprintf(stdout, "serv: new log contract at %s, in block %d; use this address from now on\n", contract, client.FromBlock())
+	} else if err := client.CheckFromBlock(ctx); err != nil {
+		return nil, err
 	}
 	if err := client.Agree(ctx, urls[1:]...); err != nil {
 		return nil, err
@@ -504,6 +506,9 @@ func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runne
 	if err := n.Sync(ctx); err != nil {
 		if errors.Is(err, seal.ErrNoKey) {
 			err = fmt.Errorf("%w; its owner %s can name you: give them what serv key prints", err, owner)
+		}
+		if from := client.FromBlock(); errors.Is(err, node.ErrBehind) && from > 0 && n.Status().Applied == 0 {
+			err = fmt.Errorf("%w; from_block (-from-block) is %d, and the first entry may be in an older block: give the block the log contract was put in, or leave it out", err, from)
 		}
 		return nil, "", fmt.Errorf("replaying the log of %q: %w", app, err)
 	}

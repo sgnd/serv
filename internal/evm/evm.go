@@ -68,6 +68,22 @@ type Reading struct {
 // client is used.
 func (c *Client) SetReading(r Reading) { c.reading = r }
 
+// CheckFromBlock refuses a first block (see Reading) that the chain has not
+// reached: no entry of an app would be found before that block comes.
+func (c *Client) CheckFromBlock(ctx context.Context) error {
+	if c.reading.FromBlock == 0 {
+		return nil
+	}
+	newest, err := c.newestHeld(ctx)
+	if err != nil {
+		return err
+	}
+	if c.reading.FromBlock > newest {
+		return fmt.Errorf("from_block (-from-block) is %d, and the newest block of the chain is %d: give the block the log contract was put in, or leave it out", c.reading.FromBlock, newest)
+	}
+	return nil
+}
+
 // FromBlock is the first block this client searches for entries: that of
 // Reading, or the block that Deploy put ServLog in.
 func (c *Client) FromBlock() uint64 { return c.reading.FromBlock }

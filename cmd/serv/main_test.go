@@ -30,8 +30,9 @@ import (
 const accountKey = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
 
 // fakeChain is the address of a node of a chain on which every app belongs to
-// owner, and that fails every call other than the two it must answer to be
-// dialled and asked for an owner. Nothing can be sent to it.
+// owner and the newest block is 100, and that fails every call other than
+// those it must answer to be dialled and asked for an owner. Nothing can be
+// sent to it.
 func fakeChain(t *testing.T, owner chain.Address) string {
 	t.Helper()
 	url, _ := askedChain(t, owner)
@@ -58,6 +59,8 @@ func askedChain(t *testing.T, owner chain.Address) (url string, asked func() []s
 		switch call.Method {
 		case "eth_chainId":
 			answer = `{"jsonrpc":"2.0","id":1,"result":"0x1"}`
+		case "eth_blockNumber":
+			answer = `{"jsonrpc":"2.0","id":1,"result":"0x64"}`
 		case "eth_call": // apps(): the owner, the count and the head
 			word := append(make([]byte, 12), owner[:]...)
 			answer = `{"jsonrpc":"2.0","id":1,"result":"0x` + hex.EncodeToString(append(word, make([]byte, 64)...)) + `"}`
@@ -119,10 +122,9 @@ func TestSeveralNodesOfTheChain(t *testing.T) {
 	}
 }
 
-// The confirmations and the first block reach the client from the flags of
-// serv node and from the file of serv up: with confirmations the first
-// question about an app is which block is the newest. Without them, it is who
-// owns the app.
+// The confirmations reach the client from the flags of serv node and from the
+// file of serv up: with them the first question about an app is which block is
+// the newest. Without them, it is who owns the app.
 func TestConfirmationsReachTheChain(t *testing.T) {
 	alone(t)
 	t.Setenv("SERV_KEY", accountKey)
@@ -133,14 +135,14 @@ func TestConfirmationsReachTheChain(t *testing.T) {
 		want string
 	}{
 		{"node", func(_ *testing.T, url string) []string {
-			return []string{"node", "-rpc", url, "-contract", contract, "-confirmations", "5", "-from-block", "7"}
+			return []string{"node", "-rpc", url, "-contract", contract, "-confirmations", "5"}
 		}, "eth_blockNumber"},
 		{"node without", func(_ *testing.T, url string) []string {
 			return []string{"node", "-rpc", url, "-contract", contract}
 		}, "eth_call"},
 		{"up", func(t *testing.T, url string) []string {
 			file := filepath.Join(t.TempDir(), "serv.yaml")
-			yaml := fmt.Sprintf("chain:\n  rpc: %s\n  contract: %q\n  confirmations: 5\n  from_block: 7\napps:\n  a:\n    listen: 127.0.0.1:0\n", url, contract)
+			yaml := fmt.Sprintf("chain:\n  rpc: %s\n  contract: %q\n  confirmations: 5\napps:\n  a:\n    listen: 127.0.0.1:0\n", url, contract)
 			if err := os.WriteFile(file, []byte(yaml), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -157,12 +159,64 @@ func TestConfirmationsReachTheChain(t *testing.T) {
 			}
 		})
 	}
-	client, err := dialEVM(t.Context(), fakeChain(t, chain.Address{2}), contract, evm.Reading{FromBlock: 7}, io.Discard)
+}
+
+// A first block that the chain has not reached is refused at the start, by
+// the name of the setting; one it has reached is where the log is read from.
+func TestAFirstBlockThatIsNotThere(t *testing.T) {
+	alone(t)
+	t.Setenv("SERV_KEY", accountKey)
+	contract := chain.Address{9}.String()
+	url := fakeChain(t, chain.Address{2})
+	file := filepath.Join(t.TempDir(), "serv.yaml")
+	yaml := fmt.Sprintf("chain:\n  rpc: %s\n  contract: %q\n  from_block: 101\napps:\n  a:\n    listen: 127.0.0.1:0\n", url, contract)
+	if err := os.WriteFile(file, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"node", "-rpc", url, "-contract", contract, "-from-block", "101"},
+		{"up", "-f", file},
+	} {
+		err := run(t.Context(), args, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "from_block (-from-block) is 101") || !strings.Contains(err.Error(), "is 100") {
+			t.Errorf("serv %s: %v; want an error that names from_block and both blocks", args[0], err)
+		}
+	}
+	client, err := dialEVM(t.Context(), url, contract, evm.Reading{FromBlock: 100}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := client.FromBlock(); got != 7 {
-		t.Errorf("the log is read from block %d, want 7", got)
+	if got := client.FromBlock(); got != 100 {
+		t.Errorf("the log is read from block %d, want 100", got)
+	}
+}
+
+// A first block after the first entry of the app ends the start too, since
+// that entry is not found, and the error names the setting.
+func TestAFirstBlockAfterTheFirstEntry(t *testing.T) {
+	alone(t)
+	t.Setenv("SERV_KEY", accountKey)
+	const account = "f39fd6e51aad88f6f4ce6ab8827279cfffb92266" // of accountKey
+	word := func(tail string) string { return strings.Repeat("0", 64-len(tail)) + tail }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var call struct{ Method string }
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		result := map[string]any{
+			"eth_chainId":          "0x1",
+			"eth_blockNumber":      "0x64",
+			"eth_getBlockByNumber": map[string]any{"number": "0x64", "hash": "0x" + word("64")},
+			"eth_call":             "0x" + word(account) + word("1") + word("abc"), // one entry
+			"eth_getLogs":          []any{},                                        // in an older block than it is asked for
+		}[call.Method]
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": result})
+	}))
+	t.Cleanup(srv.Close)
+	err := run(t.Context(), []string{"node", "-public", "-rpc", srv.URL, "-contract", chain.Address{9}.String(), "-from-block", "50"}, io.Discard, io.Discard)
+	if !errors.Is(err, node.ErrBehind) || !strings.Contains(err.Error(), "from_block (-from-block) is 50") {
+		t.Errorf("%v; want an error that names from_block", err)
 	}
 }
 

@@ -106,7 +106,7 @@ Two more keys are for a chain that is not on your own computer. `serv node` and 
 | Key | What |
 |---|---|
 | `confirmations` | How many blocks have to be on top of a block before what is in it counts. A chain can take back its newest blocks; one that takes back no more than this many takes back nothing your node applied. 0, the default, is right for a local chain. Every write waits for them, and a deploy is many writes, one after the other: choose the smallest number your chain needs. A node of the chain that is no archive answers about the last 128 blocks or so, and refuses a larger number. Do not set it on a chain that makes a block only when somebody writes, such as `anvil` as it starts: the wait would end in an error after five minutes |
-| `from_block` | The block the log contract was put in, which Serv prints with its address. Blocks before it are not searched for entries |
+| `from_block` | The block the log contract was put in, which Serv prints with its address. Blocks before it are not searched for entries. One that the chain has not reached, or that is newer than the first entry of the app, is refused when Serv starts |
 
 What a client sees of a write that waits for confirmations:
 
