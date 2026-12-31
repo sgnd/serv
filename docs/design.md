@@ -308,7 +308,7 @@ entry. When the rent is paid it reads the log from the first entry and
 checks it against the head as a new node does; until then it serves nothing
 of the app.
 
-Who owns an app and the head of its log come from the node of the chain
+Who owns an app, the head of its log and its rent come from the node of the chain
 that serv asks. Given several (`rpc: a,b,c`, or `-rpc a,b,c`), all are asked
 about one block: the newest that all of them hold, by its hash. They must
 give the same answer; the block may be at most 8 blocks
@@ -319,7 +319,7 @@ same block, is refused as long as one of them answers right; the head a
 node goes by may be up to 8 blocks old; and one of them that is behind, or
 answers so, stops reads and writes until it catches up. With `confirmations`
 set, with one address or several, the block is that many below the newest one
-that all of them hold: owner, head and entries are read there, and a write is
+that all of them hold: owner, head, rent and entries are read there, and a write is
 done when its block has as many on top. When the chain moves to another branch
 before that, the write takes the entry of the block that has it then. A node also says in
 its log when the chain counts fewer entries than it did before. **With one

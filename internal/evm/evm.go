@@ -630,7 +630,7 @@ func (c *Client) MayWrite(ctx context.Context, app chain.AppID, account chain.Ad
 		return false, err
 	}
 	for _, n := range c.nodes() {
-		raw, err := c.callAt(ctx, n, CallData("writers(bytes32,address)", Bytes32(app), Word(account[:])), tag)
+		raw, err := c.callAt(ctx, n, c.contract, CallData("writers(bytes32,address)", Bytes32(app), Word(account[:])), tag)
 		if err != nil {
 			return false, err
 		}
@@ -644,9 +644,9 @@ func (c *Client) MayWrite(ctx context.Context, app chain.AppID, account chain.Ad
 	return false, nil
 }
 
-// Agree has Owner and Head answer only what the nodes of the chain at urls
+// Agree has Owner, Head and PaidUntil answer only what the nodes of the chain at urls
 // answer too, at a block all of them hold and agree on: a wrong answer of
-// one node about who owns an app, or about its log, is refused as long as
+// one node about who owns an app, its log or its rent is refused as long as
 // another answers right. Else they give ErrDisagree. Reads and
 // writes still go to the node of this client; a node of serv checks what
 // it reads against the head (see node.Sync). Agree is called before the
@@ -715,7 +715,7 @@ func (c *Client) app(ctx context.Context, app chain.AppID, pin bool) (raw []byte
 // appsAt asks the node of n for apps(app) of this client's contract, at the
 // block that tag names.
 func (c *Client) appsAt(ctx context.Context, n *Client, app chain.AppID, tag any) ([]byte, error) {
-	raw, err := c.callAt(ctx, n, append(slices.Clone(selApps), app[:]...), tag)
+	raw, err := c.callAt(ctx, n, c.contract, append(slices.Clone(selApps), app[:]...), tag)
 	if err != nil {
 		return nil, err
 	}
@@ -725,10 +725,10 @@ func (c *Client) appsAt(ctx context.Context, n *Client, app chain.AppID, tag any
 	return raw, nil
 }
 
-// callAt runs a read on this client's contract on the node of n, at the block
-// that tag names.
-func (c *Client) callAt(ctx context.Context, n *Client, data []byte, tag any) ([]byte, error) {
-	call := map[string]string{"to": c.contract.String(), "data": "0x" + hex.EncodeToString(data)}
+// callAt runs a read on the contract at to on the node of n, at the block that
+// tag names.
+func (c *Client) callAt(ctx context.Context, n *Client, to chain.Address, data []byte, tag any) ([]byte, error) {
+	call := map[string]string{"to": to.String(), "data": "0x" + hex.EncodeToString(data)}
 	var out string
 	if err := n.rpc(ctx, &out, "eth_call", call, tag); err != nil {
 		return nil, err
