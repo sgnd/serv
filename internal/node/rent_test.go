@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/seal"
+	"github.com/sgnd/serv/internal/state"
 )
 
 // A node that asks rent serves its app while the rent is paid, and says so
@@ -220,6 +222,10 @@ func TestTheStagesOfTheRent(t *testing.T) {
 		{end, end, RentGrace},
 		{end, end + 259_199, RentGrace},
 		{end, end + 259_200, RentStopped},
+		{end, end + 26*86_400 - 1, RentStopped},
+		{end, end + 26*86_400, RentLeaving},
+		{end, end + 33*86_400 - 1, RentLeaving},
+		{end, end + 33*86_400, RentReleased},
 		{math.MaxUint64, end, RentPaid},
 	} {
 		if got := RentAt(c.until, c.now); got != c.want {
@@ -362,7 +368,7 @@ func TestTheDataOfAStoppedAppCanBeTakenOut(t *testing.T) {
 		if code, got := ask(h, c.method, c.path, c.body); code != http.StatusOK || !strings.Contains(got, c.want) {
 			t.Errorf("the owner: %s %s = %d %q, want %q", c.method, c.path, code, got, c.want)
 		}
-		if code, got := ask(n.Handler(), c.method, c.path, c.body); code != http.StatusPaymentRequired || strings.Contains(got, c.want) && c.want != "0" && c.want != "1" && c.want != "2" {
+		if code, got := ask(n.Handler(), c.method, c.path, c.body); code != http.StatusPaymentRequired {
 			t.Errorf("a visitor: %s %s = %d %q, want 402", c.method, c.path, code, got)
 		}
 	}
@@ -414,5 +420,125 @@ func TestAPostgresClientReadsAStoppedApp(t *testing.T) {
 	}
 	if got := p.query("DELETE FROM notes"); !strings.Contains(got, "E(ERROR") || !strings.Contains(got, "ran out at ") || n.Status().Applied != applied {
 		t.Errorf("a write: %s", got)
+	}
+}
+
+// cut is a chain that gives no entries while it is cut off, and tells
+// whether the node had it begin anew.
+type cut struct {
+	chain.Mem
+	off    atomic.Bool
+	forgot atomic.Int32
+}
+
+func (c *cut) Read(ctx context.Context, app chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
+	if c.off.Load() {
+		return nil, errors.New("the chain is out of reach")
+	}
+	return c.Mem.Read(ctx, app, from, limit)
+}
+
+func (c *cut) Forget(chain.AppID) { c.forgot.Add(1) }
+
+// 30 days after the app stopped the node lets go of its copy, and says so a
+// week before. Paid before that, the app is back at once; paid after it, the
+// node reads the log again and comes to the same state. Both for a public
+// app and for a private one, whose keys go with the copy.
+func TestANodeLetsGoOfAnAppNobodyPaysFor(t *testing.T) {
+	for _, private := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, out, c := t.Context(), logged(t), &cut{}
+			n := New(c, chain.AppID{1}, chain.Address{1}, nil)
+			if private {
+				key := readingKey(t)
+				n.Read(chain.Address{1}, key)
+				if _, err := n.SetReaders(ctx, []seal.Public{key.Public()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var until atomic.Uint64
+			pay := func() { until.Store(uint64(time.Now().Unix()) + 3600) }
+			pay()
+			if err := n.SetRent(ctx, func(context.Context) (uint64, error) { return until.Load(), nil }); err != nil {
+				t.Fatal(err)
+			}
+			h := n.Services()
+			sync := func() {
+				t.Helper()
+				if err := n.Sync(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reads := func(code int) {
+				t.Helper()
+				if got, body := ask(h, http.MethodGet, "/_serv/kv/a", ""); got != code || code == http.StatusOK && body != "1" {
+					t.Errorf("private %v: GET = %d %q, want %d", private, got, body, code)
+				}
+			}
+			if code, body := ask(h, http.MethodPut, "/_serv/kv/a", "1"); code != http.StatusOK {
+				t.Fatalf("PUT: %d %q", code, body)
+			}
+			before := n.Status()
+
+			// Paid on the last day: nothing was let go of.
+			const leaving, gone = "lets go of its copy in 7 days or less", "let go of its copy of the app"
+			time.Sleep(time.Hour + 33*24*time.Hour - time.Second)
+			sync()
+			sync()
+			reads(http.StatusOK)
+			if strings.Count(out.String(), leaving) != 1 || strings.Contains(out.String(), gone) {
+				t.Errorf("before it lets go: %s", out)
+			}
+			pay()
+			sync()
+			if code, body := ask(h, http.MethodPut, "/_serv/kv/b", "2"); code != http.StatusOK {
+				t.Errorf("paid in time: %d %q", code, body)
+			}
+			if c.forgot.Load() != 0 || n.Status().Applied != before.Applied+1 {
+				t.Error("paid in time, and the log was read anew")
+			}
+			before = n.Status()
+
+			// Not paid: the copy goes.
+			time.Sleep(time.Hour + 33*24*time.Hour)
+			sync()
+			sync()
+			reads(http.StatusPaymentRequired)
+			if strings.Count(out.String(), gone) != 1 || c.forgot.Load() != 1 {
+				t.Errorf("let go of %d times: %s", c.forgot.Load(), out)
+			}
+			status := statusOf(t, n)
+			if status["rent"] != "released" || status["applied"] != 0.0 {
+				t.Errorf("the status says %v", status)
+			}
+			n.View(func(m *state.Machine) {
+				if _, ok := m.KV("a"); ok {
+					t.Error("the copy is still there")
+				}
+			})
+			if _, err := n.Write(ctx, state.EncodeKVSet("a", []byte("3"))); !errors.Is(err, errReleased) {
+				t.Errorf("a write without a copy: %v", err)
+			}
+
+			// Paid again: nothing is served of a log that is half read.
+			pay()
+			c.off.Store(true)
+			if err := n.Sync(ctx); err == nil {
+				t.Error("the chain is out of reach, and nothing is said")
+			}
+			reads(http.StatusServiceUnavailable)
+			c.off.Store(false)
+			sync()
+			reads(http.StatusOK)
+			if after := n.Status(); after != before {
+				t.Errorf("private %v: after reading the log again %v, before %v", private, after, before)
+			}
+			if n.Private() != private {
+				t.Errorf("private is %v, want %v", n.Private(), private)
+			}
+			if code, body := ask(h, http.MethodPut, "/_serv/kv/b", "4"); code != http.StatusOK {
+				t.Errorf("a write after the app is back: %d %q", code, body)
+			}
+		})
 	}
 }

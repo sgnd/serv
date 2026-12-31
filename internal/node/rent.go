@@ -2,9 +2,12 @@ package node
 
 import (
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"math"
 	"time"
+
+	"github.com/sgnd/serv/internal/chain"
 )
 
 // The rent decides whom a node serves, never what the state of an app is:
@@ -22,16 +25,24 @@ const (
 	RentDay                        // in a day or less
 	RentGrace                      // the paid hours are over, and the app goes on
 	RentStopped                    // the grace is over too
+	RentLeaving                    // the same, and nodes let go of their copy in 7 days or less
+	RentReleased                   // nodes let go of their copy
 )
 
 const (
 	day   = 24 * 60 * 60 // in seconds
 	grace = 3 * day      // after the paid hours, in which the app is served
+	kept  = 30 * day     // after the grace, in which a node keeps its copy
+	leave = 7 * day      // before the end of that, when a node says so
 )
 
 // ServedUntil is the second up to which an app is served whose rent is paid
 // up to until: that of the end of its grace.
 func ServedUntil(until uint64) uint64 { return later(until, grace) }
+
+// KeptUntil is the second at which a node lets go of its copy of an app
+// whose rent is paid up to until: 30 days after the app stopped.
+func KeptUntil(until uint64) uint64 { return later(until, grace+kept) }
 
 // later is a second so many seconds after another. A rent contract may say
 // any number: the last second there is stays the last.
@@ -48,10 +59,16 @@ func RentAt(until, now uint64) RentStage {
 	switch {
 	case until == 0:
 		return RentNever
-	case until <= now && now-until < grace:
-		return RentGrace
 	case until <= now:
-		return RentStopped
+		switch over := now - until; {
+		case over < grace:
+			return RentGrace
+		case over < grace+kept-leave:
+			return RentStopped
+		case over < grace+kept:
+			return RentLeaving
+		}
+		return RentReleased
 	}
 	switch left := until - now; {
 	case left <= day:
@@ -75,8 +92,10 @@ func (s RentStage) String() string {
 		return "ending"
 	case RentGrace:
 		return "grace"
+	case RentStopped, RentLeaving:
+		return "stopped"
 	}
-	return "stopped"
+	return "released"
 }
 
 // Warning is the number of days of the newest warning before the end: 7, 3
@@ -96,6 +115,9 @@ func (s RentStage) Warning() int {
 // served reports whether a node serves an app at this stage.
 func (s RentStage) served() bool { return s > RentNever && s < RentStopped }
 
+// readable reports whether the owner can take the data out of a stopped app.
+func (s RentStage) readable() bool { return s == RentStopped || s == RentLeaving }
+
 // rentNow is the second up to which the rent is paid, and its stage now.
 // asked is false for a node that asks no rent.
 func (n *Node) rentNow() (until uint64, stage RentStage, asked bool) {
@@ -113,7 +135,7 @@ func (n *Node) rentStatus(status map[string]any) {
 	status["paid_until"], status["paid"] = until, stage > RentNever && stage < RentGrace
 	status["rent"] = stage.String()
 	if stage != RentNever {
-		status["served_until"] = ServedUntil(until)
+		status["served_until"], status["kept_until"] = ServedUntil(until), KeptUntil(until)
 	}
 	if days := stage.Warning(); days != 0 {
 		status["rent_warning_days"] = days
@@ -136,7 +158,7 @@ func (n *Node) sayRent() {
 	}
 	n.rentSaidFor = until
 	n.mu.Unlock()
-	attrs := []any{"app", hex.EncodeToString(n.app[:]), "paid_until", inUTC(until), "served_until", inUTC(ServedUntil(until))}
+	attrs := []any{"app", hex.EncodeToString(n.app[:]), "paid_until", inUTC(until), "served_until", inUTC(ServedUntil(until)), "kept_until", inUTC(KeptUntil(until))}
 	if stage <= was {
 		return
 	}
@@ -150,11 +172,62 @@ func (n *Node) sayRent() {
 	case RentGrace:
 		slog.Warn("the rent of the app ran out; the app goes on for 3 days of grace; pay it with: serv rent pay", attrs...)
 	case RentStopped:
-		slog.Warn("the rent of the app ran out and its grace is over: the app is stopped; pay it with: serv rent pay", attrs...)
+		slog.Warn("the rent of the app ran out and its grace is over: the app is stopped, and its data can be read at the local addresses of the node only; pay it with: serv rent pay", attrs...)
+	case RentLeaving:
+		slog.Warn("the app is stopped, and this node lets go of its copy in 7 days or less: take the data out before, or pay the rent with: serv rent pay", attrs...)
 	}
 }
 
 // inUTC is a second as people read it.
 func inUTC(second uint64) string {
 	return time.Unix(int64(second), 0).UTC().Format(time.RFC3339)
+}
+
+// errReleased means that the node has no copy of the app, and reads none.
+var errReleased = errors.New("this node let go of its copy of the app, since the rent was not paid; it reads the log again when it is paid")
+
+// forgetter is a chain.Chain that remembers how far the log of an app was
+// read, and can begin anew.
+type forgetter interface{ Forget(app chain.AppID) }
+
+// dropper is a state.Runner that keeps what it made of code for the next
+// call. Drop lets go of that; the next call makes it again.
+type dropper interface{ Drop(code [32]byte) }
+
+// keep lets go of the copy of the app when the rent was not paid for so long
+// that nobody pays for keeping it, and gets the node ready to read the log
+// from its first entry when it is paid again. It reports whether the node has
+// a copy to keep up with the log. The log on the chain stays as it is.
+func (n *Node) keep() bool {
+	_, stage, asked := n.rentNow()
+	release := asked && stage == RentReleased
+	if release == n.released.Load() {
+		return !release
+	}
+	n.applying.Lock()
+	defer n.applying.Unlock()
+	app := hex.EncodeToString(n.app[:])
+	if !release {
+		n.returning.Store(true)
+		n.released.Store(false)
+		slog.Info("the rent of the app is paid again: this node reads its log from the first entry", "app", app)
+		return true
+	}
+	n.released.Store(true) // from here on no entry is applied
+	n.checked.Store(false)
+	n.diverged.Store(false)
+	n.shut.Store(false)
+	hash, deployed := n.AppHash()
+	n.seals.Forget()
+	n.machine = *n.empty.Picture()
+	// The time stays: what the chain said of it does not go back.
+	n.now.Store(&moment{machine: n.empty.Picture(), clock: n.now.Load().clock, cover: n.seals.Cover()})
+	if r, ok := n.empty.Runner.(dropper); ok && deployed {
+		r.Drop(hash)
+	}
+	if c, ok := n.chain.(forgetter); ok {
+		c.Forget(n.app)
+	}
+	slog.Warn("this node let go of its copy of the app: its rent was not paid for 30 days after it stopped; the log stays on the chain, and paying the rent brings the app back, with: serv rent pay", "app", app)
+	return false
 }

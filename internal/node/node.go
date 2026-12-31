@@ -48,6 +48,9 @@ type Node struct {
 	// built is not that of the log. It serves the app no more and writes
 	// nothing; started anew, it replays the log.
 	diverged atomic.Bool
+	// The rent was not paid for so long that the node has no copy of the app
+	// (see keep); and it is paid again, and the log not read to its end yet.
+	released, returning atomic.Bool
 	// The most entries the chain counted in one answer, and whether it said
 	// that it now counts fewer: see counting.
 	counted atomic.Uint64
@@ -61,6 +64,7 @@ type Node struct {
 	// takes to answer them, and never while the chain is asked.
 	applying sync.Mutex
 	machine  state.Machine
+	empty    *state.Machine // machine before the first entry; never changed
 
 	mu        sync.Mutex // held for moments only
 	check     Check      // nil: this node deploys no code
@@ -185,6 +189,7 @@ func New(c chain.Chain, app chain.AppID, sender chain.Address, runner state.Runn
 		slots:   make(chan struct{}, perApp),
 		first:   make(chan struct{}, 1),
 	}
+	n.empty = n.machine.Picture()
 	n.seals.Public()
 	n.now.Store(&moment{machine: n.machine.Picture(), cover: n.seals.Cover()})
 	return n
@@ -378,13 +383,17 @@ func (n *Node) Status() Status {
 // Sync applies every entry the chain holds that the node has not applied yet,
 // and reads the rent.
 func (n *Node) Sync(ctx context.Context) error {
+	noRent := n.readRent(ctx)
+	n.sayRent() // also when the chain is out of reach: the rent ends by the clock
+	if !n.keep() {
+		return noRent
+	}
 	err := n.syncLog(ctx, nil)
 	if err == nil {
 		n.sayUnsealed(ctx)
+		n.returning.Store(false)
 	}
-	err = errors.Join(err, n.readRent(ctx))
-	n.sayRent() // also when the chain is out of reach: the rent ends by the clock
-	return err
+	return errors.Join(err, noRent)
 }
 
 // syncLog applies the entries of the chain up to its end, or until enough:
@@ -402,6 +411,9 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 			n.diverged.Store(true)
 		}
 	}()
+	if n.released.Load() {
+		return errReleased
+	}
 	moves := 0
 	for began, tries := time.Now(), 0; ; tries++ {
 		before := n.counted.Load() // of answers that came before this one was asked for
@@ -553,6 +565,9 @@ func before(entries []chain.Entry, upto uint64) []chain.Entry {
 func (n *Node) apply(entries []chain.Entry) error {
 	n.applying.Lock()
 	defer n.applying.Unlock()
+	if n.released.Load() { // since these were read
+		return errReleased
+	}
 	for _, e := range entries {
 		was := n.now.Load()
 		if e.Seq < was.next {

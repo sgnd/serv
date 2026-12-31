@@ -415,17 +415,22 @@ func (n *Node) gate(next http.Handler, takesOut func(*http.Request) bool) http.H
 }
 
 // refused says why the node does not serve its app now, and the HTTP status
-// that says so; nothing while it serves. It does not when what it read
-// does not hash to the head of the chain, when the rent was never paid, and
-// when the grace after the paid hours is over. After that grace takesOut is
-// served all the same: a question that only reads, at a local address of the
-// node, never one of a visitor.
+// that says so; nothing while it serves. It does not when what it read does
+// not hash to the head of the chain, when the rent was never paid or its
+// grace is over, and while it reads an app anew that it had let go of.
+//
+// takesOut is served after the grace too, until the node lets go of its copy.
+// It is a question that only reads, at a local address of the node, and never
+// one of a visitor.
 func (n *Node) refused(takesOut bool) (why string, code int) {
 	if n.diverged.Load() {
 		return "the log this node read is not the one on the chain; it serves this app again when it is started anew", http.StatusServiceUnavailable
 	}
-	if until, stage, asked := n.rentNow(); asked && !stage.served() && !(takesOut && stage == RentStopped) {
+	if until, stage, asked := n.rentNow(); asked && !stage.served() && !(takesOut && stage.readable()) {
 		return unpaid(until), http.StatusPaymentRequired
+	}
+	if n.released.Load() || n.returning.Load() {
+		return "the rent of this app is paid again; this node reads the app from the chain, and serves it when it is done", http.StatusServiceUnavailable
 	}
 	return "", 0
 }

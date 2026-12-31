@@ -50,7 +50,8 @@ func TestWhatIsSaidOfARent(t *testing.T) {
 		{0, end, "rent never paid"},
 		{end, end - 1, "rent paid until 2023-11-14T22:13:20Z"},
 		{end, end, "rent ran out at 2023-11-14T22:13:20Z; in grace, served until 2023-11-17T22:13:20Z"},
-		{end, end + 3*86_400, "rent ran out at 2023-11-14T22:13:20Z; stopped until it is paid"},
+		{end, end + 3*86_400, "rent ran out at 2023-11-14T22:13:20Z; stopped until it is paid, nodes keep their copy until 2023-12-17T22:13:20Z"},
+		{end, end + 33*86_400, "rent ran out at 2023-11-14T22:13:20Z; stopped, nodes let go of their copy at 2023-12-17T22:13:20Z; paying brings the app back from the chain"},
 	} {
 		if got := paidText(c.until, time.Unix(c.now, 0)); got != c.want {
 			t.Errorf("paid until %d, now %d: %q, want %q", c.until, c.now, got, c.want)
