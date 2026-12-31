@@ -18,6 +18,7 @@ import (
 type played struct {
 	kept, asked [][]byte // what it was told, in entries and without
 	at          []string // the containers it was told
+	bad         error    // an entry the log does not take
 	unpaid      string
 	broken      error
 	greets      []byte // in place of its greeting
@@ -33,6 +34,7 @@ func (p *played) AskDatabase(container string, said []byte) ([]byte, error) {
 
 func (p *played) Write(_ context.Context, entry []byte) (state.Result, error) {
 	if err := state.Check(entry); err != nil {
+		p.bad = err
 		return state.Result{}, err
 	}
 	size, n := binary.Uvarint(entry[1:])
@@ -368,6 +370,9 @@ func FuzzOwn(f *testing.F) {
 		o, out := NewOwn("db"), &bytes.Buffer{}
 		for all := slicesOf(ownHello, data); len(all) > 0; {
 			used, last := o.Answer(context.Background(), p, out, all)
+			if p.bad != nil {
+				t.Fatalf("an entry the log does not take: %v", p.bad)
+			}
 			if used == 0 || last {
 				return
 			}
