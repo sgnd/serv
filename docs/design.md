@@ -315,8 +315,13 @@ follows from the parts and commits alone. An archive of an image is made a
 package first; that gives the same bytes with the same version of Serv, built
 with the same Go. A manifest is compared whole, with the one made of the code
 on the chain: a line that is unknown, missing or different is refused. What the
-check cannot tell: whether a certain node really runs that code, or what the
-code does. A private app is checked by those who can read it, since a hash in
+check cannot tell: whether a certain node really runs that code, what the code
+does, or anything about the site, the data and the readers. And it is as good
+as the nodes of the chain that are asked: the owner, the head and the entries of
+one address come from that node alone, and hash to each other also when it made
+up all of them. Several addresses must agree on the owner and the head at one
+block, so one that answers right is enough. Without `confirmations` that is the
+newest block, which a chain can take back. A private app is checked by those who can read it, since a hash in
 the open would let everybody test a guess.
 
 ## Private apps

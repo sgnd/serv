@@ -167,12 +167,20 @@ Without `-chain`, `serv deploy app.wasm` gives the code to a running node, also 
 Whoever knows the address of the log contract and the name of an app can check that it runs the code they have, without the key of an account:
 
 ```sh
-serv verify -rpc <url> -contract 0x... -app shop shop.wasm      # or image.tar
-serv manifest shop.wasm > shop.manifest                         # what the code is, in a few lines
-serv verify -rpc <url> -contract 0x... -app shop shop.manifest  # the same check, without the code
+serv verify -rpc https://a...,https://b... -contract 0x... -app shop shop.wasm      # or image.tar
+serv manifest shop.wasm > shop.manifest                                              # what the code is, in a few lines
+serv verify -rpc https://a...,https://b... -contract 0x... -app shop shop.manifest  # the same check, without the code
 ```
 
-`serv verify` reads the log from the chain and compares the hash of the code. It ends with an error when the app runs other code. A public app can be checked by everybody; a private one by its owner and its readers, with their reading key. It says what is in the log of the app, not which node keeps to it.
+`serv verify` reads the log from the chain and compares the hash of the code. It ends with an error when the app runs other code. A public app can be checked by everybody; a private one by its owner and its readers, with their reading key.
+
+What the answer holds for:
+
+- It is as good as the nodes of the chain that are asked. With one address, that node alone says who owns the app and what its log is, and one that makes up both is believed. With several, all must agree, so one that answers right is enough.
+- It names the account the app belongs to. Compare it with the one you expect.
+- It is about the code. It does not check the site, the data or the readers.
+- It says what is in the log of the app, not which node keeps to it.
+- It goes by the newest block, which a chain can take back. `-confirmations` has it go by an older one.
 
 A manifest has the hash of the code, its kind, the memory and services it may use, and how it starts: every argument, and of variables the names only. The same code has the same manifest. For an app with `files:`, `serv manifest -app shop` in the folder of `serv.yaml` makes it of the package that goes to the chain. Each line is described in "A deploy without a node" in [`docs/design.md`](docs/design.md).
 
