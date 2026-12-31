@@ -331,5 +331,5 @@ func (p *piece) hashFile(state []byte) []byte {
 		return state
 	}
 	state = append(append(state, p.path...), 0)
-	return binary.BigEndian.AppendUint64(state, p.opens)
+	return binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(state, p.opens), p.length)
 }

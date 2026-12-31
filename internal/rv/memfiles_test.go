@@ -300,6 +300,22 @@ func TestEachContainerHasItsMemoryFiles(t *testing.T) {
 	}
 }
 
+// Two files of one content can have more or fewer addresses, and that decides
+// whether they can grow: the hash tells it.
+func TestTheAddressesOfAFileAreInTheHash(t *testing.T) {
+	m := fileMachine(shelf{})
+	fd := uint64(open(m, "/dev/shm/f", oCreate|2))
+	sys(m, sCut, fd, 3*PageSize)
+	c := m.Clone()
+	if c.Hash() != m.Hash() {
+		t.Fatal("a copy has another hash")
+	}
+	c.common.pieces[0].length = PageSize
+	if c.Hash() == m.Hash() {
+		t.Error("the hash does not tell how many addresses it has")
+	}
+}
+
 // Nodes that differ in the name or the content of such a file differ in the
 // hash of the machine.
 func TestFilesInMemoryAreInTheHash(t *testing.T) {
