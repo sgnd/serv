@@ -51,6 +51,9 @@ type Node struct {
 	// The rent was not paid for so long that the node has no copy of the app
 	// (see keep); and it is paid again, and the log not read to its end yet.
 	released, returning atomic.Bool
+	// How often the node let go of its copy. What was read for one copy says
+	// nothing of the next. It changes with applying and mu held.
+	copies atomic.Uint64
 	// The most entries the chain counted in one answer, and whether it said
 	// that it now counts fewer: see counting.
 	counted atomic.Uint64
@@ -407,9 +410,10 @@ func (n *Node) Sync(ctx context.Context) error {
 // also when more come than the head counts. A node that was never checked
 // (see Node.checked) goes on until it is, also while others write.
 func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
+	copied := n.copies.Load() // before released is read: it changes after that
 	defer func() {
-		if errors.Is(err, ErrDiverged) {
-			n.diverged.Store(true)
+		if errors.Is(err, ErrDiverged) && !n.found(copied, &n.diverged) {
+			err = errReleased
 		}
 	}()
 	if n.released.Load() {
@@ -424,7 +428,7 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 		}
 		n.counting(before, count)
 		from := n.now.Load().next
-		err = n.readLog(ctx, enough, count)
+		err = n.readLog(ctx, copied, enough, count)
 		if errors.Is(err, chain.ErrMoved) && moves < maxMoves {
 			moves++
 			continue // to a head of the chain as it is now; what was applied and searched before stays
@@ -440,7 +444,9 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 			if head != now.head {
 				return ErrDiverged
 			}
-			n.checked.Store(true)
+			if !n.found(copied, &n.checked) {
+				return errReleased
+			}
 			if enough == nil || enough() {
 				return nil
 			}
@@ -465,6 +471,18 @@ func (n *Node) syncLog(ctx context.Context, enough func() bool) (err error) {
 			}
 		}
 	}
+}
+
+// found sets what a read of the log found out about the copy it began with. It
+// does nothing, and reports false, when the node let go of that copy since.
+func (n *Node) found(copied uint64, what *atomic.Bool) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.copies.Load() != copied {
+		return false
+	}
+	what.Store(true)
+	return true
 }
 
 // counting keeps the most entries the chain has counted. When the chain
@@ -497,8 +515,8 @@ const maxMoves = 10
 var patience = 3 * time.Second
 
 // readLog applies what the chain gives before entry upto, until that is
-// nothing or enough.
-func (n *Node) readLog(ctx context.Context, enough func() bool, upto uint64) error {
+// nothing or enough. copied is the copy it reads for: see Node.copies.
+func (n *Node) readLog(ctx context.Context, copied uint64, enough func() bool, upto uint64) error {
 	for enough == nil || !enough() {
 		next := n.now.Load().next
 		if next >= upto {
@@ -512,12 +530,12 @@ func (n *Node) readLog(ctx context.Context, enough func() bool, upto uint64) err
 		if len(entries) == 0 {
 			return nil
 		}
-		err = n.apply(entries)
+		err = n.apply(copied, entries)
 		if errors.Is(err, seal.ErrNoKey) { // it may have been named as a reader later
-			if err := n.findKeys(ctx, upto); err != nil {
+			if err := n.findKeys(ctx, copied, upto); err != nil {
 				return err
 			}
-			err = n.apply(entries)
+			err = n.apply(copied, entries)
 		}
 		if err != nil {
 			return err
@@ -527,7 +545,7 @@ func (n *Node) readLog(ctx context.Context, enough func() bool, upto uint64) err
 }
 
 // findKeys reads on, up to entry upto, for what the log says about keys.
-func (n *Node) findKeys(ctx context.Context, upto uint64) error {
+func (n *Node) findKeys(ctx context.Context, copied, upto uint64) error {
 	for {
 		next := n.now.Load().next
 		from := n.seals.Seen(next)
@@ -542,7 +560,15 @@ func (n *Node) findKeys(ctx context.Context, upto uint64) error {
 		if len(entries) == 0 {
 			return nil
 		}
-		n.seals.Find(entries)
+		n.applying.Lock()
+		same := n.copies.Load() == copied
+		if same {
+			n.seals.Find(entries)
+		}
+		n.applying.Unlock()
+		if !same {
+			return errReleased
+		}
 		if n.seals.Seen(next) <= from {
 			return fmt.Errorf("%w: asked for entry %d, got others", ErrDiverged, from)
 		}
@@ -562,11 +588,11 @@ func before(entries []chain.Entry, upto uint64) []chain.Entry {
 }
 
 // apply applies entries that follow each other, without those another
-// caller applied in the meantime.
-func (n *Node) apply(entries []chain.Entry) error {
+// caller applied in the meantime. copied is the copy they were read for.
+func (n *Node) apply(copied uint64, entries []chain.Entry) error {
 	n.applying.Lock()
 	defer n.applying.Unlock()
-	if n.released.Load() { // since these were read
+	if n.copies.Load() != copied {
 		return errReleased
 	}
 	for _, e := range entries {

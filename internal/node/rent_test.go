@@ -424,14 +424,21 @@ func TestAPostgresClientReadsAStoppedApp(t *testing.T) {
 }
 
 // cut is a chain that gives no entries while it is cut off, and tells
-// whether the node had it begin anew.
+// whether the node had it begin anew. With hold set, the next read has its
+// entries at once and gives them when hold is closed.
 type cut struct {
 	chain.Mem
 	off    atomic.Bool
 	forgot atomic.Int32
+	hold   atomic.Pointer[chan struct{}]
 }
 
 func (c *cut) Read(ctx context.Context, app chain.AppID, from uint64, limit int) ([]chain.Entry, error) {
+	if hold := c.hold.Swap(nil); hold != nil {
+		entries, err := c.Mem.Read(ctx, app, from, limit)
+		<-*hold
+		return entries, err
+	}
 	if c.off.Load() {
 		return nil, errors.New("the chain is out of reach")
 	}
@@ -600,4 +607,60 @@ func TestACopyStaysWhileTheRentCannotBeRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A read of the log that was in work while the copy went and the app came
+// back changes nothing: its entries are for the copy that is gone.
+func TestAReadForACopyThatIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, c := t.Context(), &cut{}
+		n := New(c, chain.AppID{1}, chain.Address{1}, nil)
+		var until atomic.Uint64
+		pay := func() { until.Store(uint64(time.Now().Unix()) + 3600) }
+		pay()
+		if err := n.SetRent(ctx, func(context.Context) (uint64, error) { return until.Load(), nil }); err != nil {
+			t.Fatal(err)
+		}
+		h := n.Services()
+		if code, body := ask(h, http.MethodPut, "/_serv/kv/a", "1"); code != http.StatusOK {
+			t.Fatalf("PUT: %d %q", code, body)
+		}
+		if _, err := c.Append(ctx, chain.AppID{1}, chain.Address{2}, state.EncodeKVSet("b", []byte("2"))); err != nil {
+			t.Fatal(err)
+		}
+
+		hold := make(chan struct{})
+		c.hold.Store(&hold)
+		late := make(chan error, 1)
+		go func() { late <- n.syncLog(ctx, nil) }()
+		synctest.Wait() // it has the second entry, and has not applied it
+
+		until.Store(uint64(time.Now().Unix()) - 34*86_400)
+		if err := n.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !n.released.Load() {
+			t.Fatal("the copy is still there")
+		}
+		pay()
+		c.off.Store(true) // the app comes back, and nothing is read yet
+		if err := n.Sync(ctx); err == nil {
+			t.Fatal("the chain is out of reach, and nothing is said")
+		}
+		close(hold)
+		if err := <-late; !errors.Is(err, errReleased) {
+			t.Errorf("the read for the copy that is gone: %v, want errReleased", err)
+		}
+		if n.diverged.Load() || n.checked.Load() || n.Status().Applied != 0 {
+			t.Errorf("it changed the new copy: diverged %v, checked %v, %d entries", n.diverged.Load(), n.checked.Load(), n.Status().Applied)
+		}
+
+		c.off.Store(false)
+		if err := n.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := ask(h, http.MethodGet, "/_serv/kv/b", ""); code != http.StatusOK || body != "2" {
+			t.Errorf("after the app is back: %d %q", code, body)
+		}
+	})
 }

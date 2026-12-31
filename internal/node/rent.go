@@ -188,7 +188,8 @@ func inUTC(second uint64) string {
 	return time.Unix(int64(second), 0).UTC().Format(time.RFC3339)
 }
 
-// errReleased means that the node has no copy of the app, and reads none.
+// errReleased means that the node has no copy of the app, and reads none; or
+// that what was read is of a copy it let go of since.
 var errReleased = errors.New("this node let go of its copy of the app, since the rent was not paid; it reads the log again when it is paid")
 
 // forgetter is a chain.Chain that remembers how far the log of an app was
@@ -224,9 +225,12 @@ func (n *Node) keep(read bool) bool {
 		slog.Info("the rent of the app is paid again: this node reads its log from the first entry", "app", app)
 		return true
 	}
-	n.released.Store(true) // from here on no entry is applied
+	n.released.Store(true)
+	n.mu.Lock()
+	n.copies.Add(1) // from here on nothing that was read before is applied
 	n.checked.Store(false)
 	n.diverged.Store(false)
+	n.mu.Unlock()
 	n.shut.Store(false)
 	hash, deployed := n.AppHash()
 	n.seals.Forget()
