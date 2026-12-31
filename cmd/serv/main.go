@@ -209,7 +209,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
 	n := newNode(&chain.Mem{}, appID(*app), chain.Address{}, runner(rt))
-	return serve(ctx, n, addresses{*addr, *services, *redis, *postgres, []string{*database}}, 0, stdout, fmt.Sprintf("app %q, chain in memory (lost on exit)", *app))
+	return listenAndServe(ctx, n, addresses{*addr, *services, *redis, *postgres, []string{*database}}, 0, stdout, fmt.Sprintf("app %q, chain in memory (lost on exit)", *app))
 }
 
 func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -250,7 +250,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
-	return serve(ctx, n, addresses{*addr, *services, *redis, *postgres, []string{*database}}, followEvery, stdout, banner)
+	return listenAndServe(ctx, n, addresses{*addr, *services, *redis, *postgres, []string{*database}}, followEvery, stdout, banner)
 }
 
 // host serves every app of a list, and follows the list: an app that is
@@ -647,7 +647,19 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
-	var client *evm.Client               // one account for all apps, so their transactions queue behind each other
+
+	listening := make(map[string]*listeners)
+	for _, name := range slices.Sorted(maps.Keys(cfg.Apps)) {
+		app := cfg.Apps[name]
+		l, err := listen(addresses{app.Listen, app.Services, app.Redis, app.Postgres, []string{app.Database}})
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		defer l.close() // again when it was served: that does nothing
+		listening[name] = l
+	}
+
+	var client *evm.Client // one account for all apps, so their transactions queue behind each other
 	rent, follow := "", time.Duration(0)
 	if cfg.Chain != nil {
 		rent = cfg.Chain.Rent
@@ -660,7 +672,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 	type running struct {
 		n      *node.Node
-		at     addresses
+		at     *listeners
 		banner string
 	}
 	var nodes []running
@@ -690,7 +702,7 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			}
 			fmt.Fprintf(stdout, "serv: %s: site of %d files, %d entries written\n", name, len(files), written)
 		}
-		nodes = append(nodes, running{n, addresses{app.Listen, app.Services, app.Redis, app.Postgres, []string{app.Database}}, banner})
+		nodes = append(nodes, running{n, listening[name], banner})
 	}
 
 	// Serve every app; the first one that fails stops the others.
@@ -842,68 +854,95 @@ type addresses struct {
 	databases []string // the same, for the Postgres of a container: its name and "@" may come first
 }
 
-// serve runs the node until ctx ends. With follow above zero it
-// also reads new entries from the chain at that interval, so writes of other
-// nodes show up here.
-func serve(ctx context.Context, n *node.Node, at addresses, follow time.Duration, stdout io.Writer, banner string) error {
-	ln, err := net.Listen("tcp", at.web)
-	if err != nil {
-		return fmt.Errorf("listening on %s: %w", at.web, err)
+// local is an address for who may do everything with the app. Nobody is asked
+// for a password there, everything of the app can be read, and every write
+// spends the node's money: this computer only.
+type local struct {
+	name, addr string
+	serve      func(*node.Node, context.Context, net.Listener) error
+	ln         net.Listener
+}
+
+// listeners are the addresses of a node, taken.
+type listeners struct {
+	web    net.Listener
+	locals []*local
+}
+
+func (l *listeners) close() {
+	_ = l.web.Close()
+	for _, o := range l.locals {
+		_ = o.ln.Close()
 	}
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	// Nobody is asked for a password here, everything of the app can be read,
-	// and every write spends the node's money: this computer only.
-	type local struct {
-		name, addr string
-		serve      func(context.Context, net.Listener) error
-		ln         net.Listener
+}
+
+// listen takes the addresses. serv up does so before it writes anything: a
+// port that is taken is no reason to pay for a deploy nobody can reach.
+func listen(at addresses) (*listeners, error) {
+	web, err := net.Listen("tcp", at.web)
+	if err != nil {
+		return nil, fmt.Errorf("listening on %s: %w", at.web, err)
 	}
 	locals := []*local{
-		{name: "http", addr: at.services, serve: func(ctx context.Context, ln net.Listener) error { return serveHTTP(ctx, n.Services(), ln) }},
-		{name: "redis", addr: at.redis, serve: n.ServeRedis},
-		{name: "postgres", addr: at.postgres, serve: n.ServePostgres},
+		{name: "http", addr: at.services, serve: func(n *node.Node, ctx context.Context, ln net.Listener) error {
+			return serveHTTP(ctx, n.Services(), ln)
+		}},
+		{name: "redis", addr: at.redis, serve: (*node.Node).ServeRedis},
+		{name: "postgres", addr: at.postgres, serve: (*node.Node).ServePostgres},
 	}
 	for _, d := range at.databases {
 		container, addr, named := strings.Cut(d, "@")
 		if !named {
 			container, addr = "", d
 		}
-		locals = append(locals, &local{name: "database", addr: addr, serve: func(ctx context.Context, ln net.Listener) error { return n.ServeDatabase(ctx, ln, container) }})
+		locals = append(locals, &local{name: "database", addr: addr, serve: func(n *node.Node, ctx context.Context, ln net.Listener) error {
+			return n.ServeDatabase(ctx, ln, container)
+		}})
 	}
-	closeAll := func() {
-		_ = ln.Close()
-		for _, l := range locals {
-			if l.ln != nil {
-				_ = l.ln.Close()
-			}
-		}
-	}
-	for _, l := range locals {
-		if l.addr == "" {
+	l := &listeners{web: web}
+	for _, o := range locals {
+		if o.addr == "" {
 			continue
 		}
-		host, _, err := net.SplitHostPort(l.addr)
+		host, _, err := net.SplitHostPort(o.addr)
 		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-			closeAll()
-			return fmt.Errorf("the address for %s clients of the services must be a local one such as 127.0.0.1:6379, not %q", l.name, l.addr)
+			l.close()
+			return nil, fmt.Errorf("the address for %s clients of the services must be a local one such as 127.0.0.1:6379, not %q", o.name, o.addr)
 		}
-		if l.ln, err = net.Listen("tcp", l.addr); err != nil {
-			closeAll()
-			return fmt.Errorf("listening on %s: %w", l.addr, err)
+		if o.ln, err = net.Listen("tcp", o.addr); err != nil {
+			l.close()
+			return nil, fmt.Errorf("listening on %s: %w", o.addr, err)
 		}
-		banner += ", services at " + l.name + "://" + l.ln.Addr().String()
+		l.locals = append(l.locals, o)
 	}
-	fmt.Fprintf(stdout, "serv: http://%s, %s\n", ln.Addr(), banner)
+	return l, nil
+}
+
+// listenAndServe is serve for a node that has nothing to write first.
+func listenAndServe(ctx context.Context, n *node.Node, at addresses, follow time.Duration, stdout io.Writer, banner string) error {
+	l, err := listen(at)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, n, l, follow, stdout, banner)
+}
+
+// serve runs the node until ctx ends, and closes l. With follow above zero it
+// also reads new entries from the chain at that interval, so writes of other
+// nodes show up here.
+func serve(ctx context.Context, n *node.Node, l *listeners, follow time.Duration, stdout io.Writer, banner string) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	for _, o := range l.locals {
+		banner += ", services at " + o.name + "://" + o.ln.Addr().String()
+	}
+	fmt.Fprintf(stdout, "serv: http://%s, %s\n", l.web.Addr(), banner)
 
 	var wg sync.WaitGroup
-	for _, l := range locals {
-		if l.ln == nil {
-			continue
-		}
+	for _, o := range l.locals {
 		wg.Go(func() {
-			if err := l.serve(ctx, l.ln); err != nil {
-				slog.Error("serving clients failed", "protocol", l.name, "err", err)
+			if err := o.serve(n, ctx, o.ln); err != nil {
+				slog.Error("serving clients failed", "protocol", o.name, "err", err)
 			}
 		})
 	}
@@ -923,7 +962,7 @@ func serve(ctx context.Context, n *node.Node, at addresses, follow time.Duration
 			}
 		})
 	}
-	err = serveHTTP(ctx, n.Handler(), ln)
+	err := serveHTTP(ctx, n.Handler(), l.web)
 	stop() // also when the web server failed: what else runs here ends with it
 	wg.Wait()
 	return err

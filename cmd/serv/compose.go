@@ -110,6 +110,15 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 		return err
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
+	var databases []string
+	for _, d := range p.Databases {
+		databases = append(databases, d.Service+"@127.0.0.1:"+strconv.Itoa(d.Port))
+	}
+	l, err := listen(addresses{web: "127.0.0.1:" + strconv.Itoa(p.Services[0].Ports[0].Host), redis: redis, databases: databases})
+	if err != nil {
+		return err
+	}
+	defer l.close() // again when it was served: that does nothing
 	var client *evm.Client
 	rent, follow := "", time.Duration(0)
 	if onChain {
@@ -126,11 +135,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	if err := deployCode(ctx, n, p.Name, code, stdout); err != nil {
 		return err
 	}
-	var databases []string
-	for _, d := range p.Databases {
-		databases = append(databases, d.Service+"@127.0.0.1:"+strconv.Itoa(d.Port))
-	}
-	return serve(ctx, n, addresses{web: "127.0.0.1:" + strconv.Itoa(p.Services[0].Ports[0].Host), redis: redis, databases: databases}, follow, stdout, banner)
+	return serve(ctx, n, l, follow, stdout, banner)
 }
 
 // composeEnv gives the variables a compose file can name: those of this

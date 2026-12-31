@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -321,6 +322,48 @@ func TestServUpChecksTheCodeFirst(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An address that is taken stops serv up before it asks the chain for
+// anything, and what it took of the others is free again.
+func TestServUpTakesItsAddressesFirst(t *testing.T) {
+	alone(t)
+	t.Setenv("SERV_KEY", accountKey)
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close() //nolint:errcheck // the test ends here
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := free.Addr().String()
+	_ = free.Close()
+	url, asked := askedChain(t, chain.Address{})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.wasm"), app(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "serv.yaml")
+	yaml := fmt.Sprintf("chain:\n  rpc: %s\n  contract: \"0x0900000000000000000000000000000000000000\"\napps:\n"+
+		"  a:\n    listen: %s\n    database: db@%s\n    code: a.wasm\n", url, web, taken.Addr())
+	if err := os.WriteFile(file, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var said bytes.Buffer
+	err = run(t.Context(), []string{"up", "-f", file}, &said, &said)
+	if err == nil || !strings.Contains(err.Error(), "a: listening on "+taken.Addr().String()) {
+		t.Errorf("serv up with an address that is taken: %v", err)
+	}
+	if got := asked(); len(got) != 0 {
+		t.Errorf("it asked the chain first: %v", got)
+	}
+	again, err := net.Listen("tcp", web)
+	if err != nil {
+		t.Fatalf("it holds on to the address it took: %v", err)
+	}
+	_ = again.Close()
 }
 
 // Code serv up takes is written as it was given: each node rewrites a module
