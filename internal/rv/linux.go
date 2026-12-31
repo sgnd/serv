@@ -316,6 +316,10 @@ func (m *Machine) syscall() bool {
 			mapFixed     = 0x10
 			mapAnonymous = 0x20
 		)
+		if f := m.file(m.X[14]); m.X[13]&mapAnonymous == 0 && f != nil && f.piece != 0 {
+			ret = m.mapMemory(f, a1, a2, m.X[13], m.X[15])
+			break
+		}
 		var content *stored // the file, when it is the memory of one
 		if flags := m.X[13]; flags&mapAnonymous == 0 {
 			const shared, write = 1, 2
@@ -374,7 +378,7 @@ func (m *Machine) syscall() bool {
 	case 215: // munmap(address, length): the memory is gone, and reads as zero when handed out again
 		length := (a1 + PageSize - 1) &^ (PageSize - 1)
 		next := m.kernel(kMmapNext)
-		if p := m.pieceAt(a0); p != nil && p.length == length {
+		if p := m.pieceAt(a0); p != nil && (p.length == length || p.file) {
 			m.gives(m.self().memory, p.id, 1)
 		}
 		if a0 >= mmapBase && a0%PageSize == 0 && a0 <= next && length <= next-a0 {

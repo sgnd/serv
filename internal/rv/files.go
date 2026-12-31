@@ -67,6 +67,7 @@ type stored struct {
 	parts *parts // of one that is written to, or is kept in blocks; then data is nil
 	dirty bool   // differs from what Files holds
 	gone  bool   // its name was removed: what is written goes nowhere
+	piece uint64 // the number of the shared memory it is, and then nothing of the above holds its content; see memfiles.go
 	locks []lock
 
 	digest [32]byte // of the entries of a folder, or of data that cannot change
@@ -115,7 +116,7 @@ func (m *Machine) lockCall(f *openFile, command, at uint64) uint64 {
 	case 1:
 		from += f.pos
 	case 2:
-		from += f.size()
+		from += m.length(f)
 	}
 	to := from + length - 1
 	if length == 0 {
@@ -245,6 +246,7 @@ const (
 	fileSize = 4 << 10
 
 	eIO          = 5
+	eACCES       = 13
 	eFAULT       = 14
 	eNOLCK       = 37
 	eEXIST       = 17
@@ -271,6 +273,9 @@ func (m *Machine) list(name string) ([]string, bool) {
 		var work uint64
 		entries, ok, work = l.List(name)
 		m.Cycles += work
+	}
+	if files, is := m.listMemory(name); is { // whatever Files has there is not seen
+		entries, ok = files, name == m.rooted(memoryFolder)
 	}
 	if len(m.made) == 0 {
 		return entries, ok
@@ -317,6 +322,13 @@ func (m *Machine) exists(name string) bool {
 	}
 	if m.Files == nil {
 		return false
+	}
+	if m.inMemoryFolder(name) {
+		if m.pieceNamed(name) != nil || m.named(name) != nil {
+			return true
+		}
+		_, ok := m.list(name)
+		return ok
 	}
 	if _, ok := m.look(name); ok {
 		return true
@@ -543,12 +555,14 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			n.closes = closing(a2)
 			return m.place(n, 0), true
 		}
-		if strings.HasPrefix(name, m.rooted("dev/shm")+"/") { // a file that is shared memory: not there, and shmget is
-			return failed(eNOENT), true
-		}
 		var kept *stored
-		exists := false
-		if name != "" {
+		exists, memory := false, m.inMemoryFolder(name)
+		if memory {
+			if _, isFolder := m.list(name); !isFolder {
+				return m.openMemory(name, a2), true
+			}
+		}
+		if name != "" && !memory {
 			kept, exists = m.look(name)
 		}
 		var folder *openFile
@@ -607,6 +621,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if f.folder {
 			return failed(eISDIR), true
 		}
+		if f.piece != 0 {
+			return m.readMemory(f, a1, a2), true
+		}
 		n := min(a2, f.size()-min(f.pos, f.size()))
 		if !inMemory(a1, n) {
 			return failed(eINVAL), true
@@ -619,6 +636,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		f := m.file(a0)
 		if f == nil {
 			return 0, false
+		}
+		if f.piece != 0 {
+			return m.writeMemory(f, a1, a2), true
 		}
 		if f.append {
 			f.pos = f.size()
@@ -657,9 +677,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		case 1:
 			base = f.pos
 		case 2:
-			base = f.size()
+			base = m.length(f)
 		}
-		if pos := base + a1; a2 <= 2 && pos <= max(MaxFile, f.size()) {
+		if pos := base + a1; a2 <= 2 && pos <= max(MaxFile, m.length(f)) {
 			f.pos = pos
 			return pos, true
 		}
@@ -695,6 +715,8 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return 0, false
 		case !f.write || f.folder:
 			return failed(eINVAL), true
+		case f.piece != 0:
+			return failed(m.resizeMemory(f.piece, a1)), true
 		case a1 > m.largest():
 			return failed(eFBIG), true
 		}
@@ -710,6 +732,10 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			return failed(eOPNOTSUPP), true
 		case !f.write || f.folder || m.X[13] == 0 || int64(a2) < 0 || int64(m.X[13]) < 0:
 			return failed(eINVAL), true
+		case f.piece != 0 && size <= m.length(f):
+			return 0, true
+		case f.piece != 0:
+			return failed(m.resizeMemory(f.piece, size)), true
 		case size > m.largest():
 			return failed(eFBIG), true
 		case size > f.size():
@@ -752,6 +778,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		f := m.file(a0)
 		if f == nil {
 			return 0, false
+		}
+		if f.piece != 0 {
+			return m.statMemory(a1, m.pieceOf(f.piece)), true
 		}
 		return m.stat(a1, f.name, f.stored, f.folder), true
 	case 61: // getdents64(folder, buffer, length): entries of 19 bytes and a name, each a multiple of 8 long
@@ -814,6 +843,15 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 				m.write(a2+16, 4, 0o140777)
 			}
 			return ret, true
+		}
+		if m.inMemoryFolder(name) {
+			if p := m.pieceNamed(name); p != nil {
+				return m.statMemory(a2, p), true
+			}
+			if _, ok := m.list(name); ok {
+				return m.stat(a2, name, nil, true), true
+			}
+			return failed(eNOENT), true
 		}
 		file, exists := m.look(name)
 		if !exists {
@@ -921,6 +959,9 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 		if m.Files == nil || from == "" {
 			return failed(eNOENT), true
 		}
+		if m.inMemoryFolder(from) || m.inMemoryFolder(to) {
+			return m.renameMemory(from, to, m.X[14]*b2u(m.X[17] == 276)), true
+		}
 		files := m.walkFiles()
 		for _, f := range files { // what was written to it and is not kept yet goes along
 			if !f.folder && f.dirty && !f.gone && f.name == from {
@@ -993,6 +1034,13 @@ func (m *Machine) fileCall() (ret uint64, handled bool) {
 			s.path = ""
 			return 0, true
 		}
+		if m.inMemoryFolder(name) && m.pieceNamed(name) != nil {
+			if a2&folder != 0 {
+				return failed(eNOTDIR), true
+			}
+			m.removeMemory(name)
+			return 0, true
+		}
 		if name != "" && a2&folder == 0 {
 			removed := m.Files.Remove(name)
 			for _, f := range m.walkFiles() { // who has it open goes on with it, and nobody else sees it
@@ -1052,6 +1100,9 @@ func (m *Machine) hashFiles(state []byte, files []*openFile) []byte {
 			continue
 		}
 		places[f.stored] = uint64(len(places)) + 1
+		if f.piece != 0 {
+			add(f.piece)
+		}
 		sum := m.sum(f)
 		state = append(append(state, f.name...), 0)
 		add(b2u(f.parts != nil), b2u(f.dirty), b2u(f.gone), uint64(len(f.locks)))
