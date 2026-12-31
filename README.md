@@ -194,6 +194,16 @@ The S3 API is at `/_serv/s3` of the same address, in path style: `/_serv/s3/<buc
 
 An app is a WebAssembly module. In Go it uses [the SDK](sdk/go/serv/serv.go): a `GET` is a question the node answers from its state; every other method is written to the chain first, then run by every node. See [the guestbook](examples/guestbook/main.go), and [files](examples/files/main.go) for the services: `serv.Keys` lists the stored keys that start with a prefix, `serv.CacheGet` and `serv.CacheSet` keep values that run out, `serv.QueuePush` and `serv.QueuePop` are a queue, and `serv.BlobPut` and `serv.BlobGet` keep data under its hash. They are the services of the section above: what an app keeps there is read by hand too, and the other way round.
 
+In Rust it uses [the SDK for Rust](sdk/rust/serv/src/lib.rs), which has the same calls under the names of Rust (`serv::cache_get`, `serv::queue_push`) and no dependency. [The guestbook in Rust](examples/guestbook-rust/src/lib.rs) does what the one in Go does:
+
+```sh
+rustup target add wasm32-wasip1    # once
+cd examples/guestbook-rust
+go run ../../cmd/serv up
+```
+
+An app of your own is a library of the crate type `cdylib` that has the folder `sdk/rust/serv` as a path dependency, as [its `Cargo.toml`](examples/guestbook-rust/Cargo.toml) shows. CI builds the SDK and this example with the Rust that [`rust-toolchain.toml`](rust-toolchain.toml) names, compares the answers of the two guestbooks and tries every call of the SDK (`scripts/rust.sh path/to/serv`, on Linux, with `anvil` running). There is no SDK for TypeScript.
+
 A request may take 500 million steps, the same count as for a Linux program, though a step is not the same work in both. A step of WebAssembly is 64 plain instructions, about 10 ns, so a request has about five seconds; a host call, SQL and random bytes cost steps too. An app that runs longer, or calls deeper than it may, fails on every node at the same point and changes nothing. The time an app reads is that of its request, its random bytes come from the request, and a NaN it stores is always the same one, so every node gets the same result. How it is counted: "WebAssembly apps" in [`docs/design.md`](docs/design.md).
 
 ## SQL
@@ -401,7 +411,9 @@ The Postgres protocol is in front of the SQL service, so the SQL is SQLite's, an
 | `internal/wire` | The protocols of Redis and Postgres |
 | `internal/image`, `internal/compose` | Container images and compose files, made into one package |
 | `sdk/go/serv` | What an app written in Go imports |
+| `sdk/rust/serv` | What an app written in Rust uses |
 | `examples/guestbook` | A small app: static page, dynamic site, `serv.yaml` |
+| `examples/guestbook-rust` | The same app in Rust |
 | `examples/files` | A small app that keeps files with the services |
 | `examples/compose` | Three containers in a `docker-compose.yml` |
 | `contracts/` | The contracts (the log, the court, the rent) and their tests |

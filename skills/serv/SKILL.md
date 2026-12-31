@@ -20,6 +20,7 @@ serv runs an app and its services from a log on an EVM chain. Any node can take 
 | A `docker-compose.yml` | `serv up` in its folder. Docker builds the images for `linux/riscv64` |
 | A Dockerfile | A `serv.yaml` with `listen`, `build` and `code: image.tar`, as in [python-notes](https://github.com/sgnd/serv/blob/main/examples/python-notes/serv.yaml) |
 | A Go web server | A `serv.yaml` with `listen`, `build`, `build_env` and `code`, as in [counter-server](https://github.com/sgnd/serv/blob/main/examples/counter-server/serv.yaml) |
+| An app to write in Rust | A library that uses the SDK for Rust, built for `wasm32-wasip1`. Copy [guestbook-rust](https://github.com/sgnd/serv/blob/main/examples/guestbook-rust/src/lib.rs) with its [Cargo.toml](https://github.com/sgnd/serv/blob/main/examples/guestbook-rust/Cargo.toml) and [settings](https://github.com/sgnd/serv/blob/main/examples/guestbook-rust/serv.yaml), and point the dependency at the folder `sdk/rust/serv` of a checkout of serv. An ordinary Rust web server was not tried |
 | A static site | A `serv.yaml` with `listen`, and `site` with the folder |
 
 Read what `serv up` prints: it names most parts of a compose file that do nothing on serv; the list in compatibility.md has the rest.

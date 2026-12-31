@@ -16,6 +16,8 @@ For AI agents and people who change this repository. How Serv works: [docs/desig
 gofmt -l cmd internal sdk examples
 go vet ./...
 go test ./...
+(cd sdk/rust/serv && cargo fmt --check)
+(cd examples/guestbook-rust && cargo fmt --check)
 ```
 
 Tests with a chain or a Redis are skipped unless a variable names it, or `forge build` ran; the message of the skip says which. CI runs on two kinds of processors. CI also scans for secrets: the new commits of a pull request, of a push to `main` or of a `v*` tag (`sh scripts/secret-scan.sh origin/main HEAD` scans those of a branch), and on a push to `main` or a `v*` tag the whole history too.
@@ -38,5 +40,5 @@ The help text, the errors at the door and the agent skill are held to the comman
 | `internal/sqldb`, `internal/wire` | SQL; the protocols of Redis and Postgres |
 | `internal/chain`, `internal/evm` | The log, and the EVM chain it is on |
 | `internal/court`, `contracts` | Disputes; the contracts |
-| `sdk`, `examples` | What apps use; apps to try |
+| `sdk`, `examples` | What apps use, in Go and in Rust; apps to try. A new host call goes into both SDKs and into `sdk/rust/serv/examples/calls.rs` |
 | `third_party/sqlite` | SQLite as WebAssembly, used in place of the published module |
