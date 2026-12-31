@@ -256,9 +256,7 @@ func (n *Node) status(w http.ResponseWriter, _ *http.Request) {
 		"head":    hex.EncodeToString(s.Head[:]),
 		"root":    hex.EncodeToString(s.Root[:]),
 	}
-	if until, paid := n.Paid(); until != 0 || !paid {
-		status["paid_until"], status["paid"] = until, paid
-	}
+	n.rentStatus(status)
 	if n.diverged.Load() {
 		status["diverged"] = true
 	}
@@ -418,7 +416,7 @@ func unpaid(until uint64) string {
 	if until == 0 {
 		return "the rent of this app was never paid; its owner pays it with: serv rent pay"
 	}
-	return "the rent of this app ran out at " + time.Unix(int64(until), 0).UTC().Format(time.RFC3339) + "; its owner pays it with: serv rent pay"
+	return "the rent of this app ran out at " + inUTC(until) + "; its owner pays it with: serv rent pay"
 }
 
 // passedOn are the headers of a request an app is given. The list is short

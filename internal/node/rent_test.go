@@ -2,13 +2,16 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sgnd/serv/internal/chain"
@@ -162,4 +165,113 @@ func TestTheRentRunsOutByTheTimeOfTheChain(t *testing.T) {
 	if _, paid := n.Paid(); paid {
 		t.Error("served at the second the rent ran out")
 	}
+}
+
+// rented is a node whose rent is paid up to what until holds.
+func rented(t *testing.T, until *atomic.Uint64) *Node {
+	t.Helper()
+	n := New(&chain.Mem{}, chain.AppID{1}, chain.Address{}, nil)
+	if err := n.SetRent(t.Context(), func(context.Context) (uint64, error) { return until.Load(), nil }); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// ask is one request to a handler of a node, without a network.
+func ask(h http.Handler, method, path, body string) (int, string) {
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+	return w.Code, w.Body.String()
+}
+
+// statusOf is what the status of the node says, as a program reads it.
+func statusOf(t *testing.T, n *Node) map[string]any {
+	t.Helper()
+	code, body := ask(n.Handler(), http.MethodGet, "/_serv/status", "")
+	var status map[string]any
+	if err := json.Unmarshal([]byte(body), &status); err != nil || code != http.StatusOK {
+		t.Fatalf("the status: %d %q, %v", code, body, err)
+	}
+	return status
+}
+
+func TestTheStagesOfTheRent(t *testing.T) {
+	const end = 1_700_000_000
+	for _, c := range []struct {
+		until, now uint64
+		want       RentStage
+	}{
+		{0, end, RentNever},
+		{end, end - 604_801, RentPaid},
+		{end, end - 604_800, RentWeek},
+		{end, end - 259_201, RentWeek},
+		{end, end - 259_200, RentThreeDays},
+		{end, end - 86_401, RentThreeDays},
+		{end, end - 86_400, RentDay},
+		{end, end - 1, RentDay},
+		{end, end, RentOver},
+		{math.MaxUint64, end, RentPaid},
+	} {
+		if got := RentAt(c.until, c.now); got != c.want {
+			t.Errorf("paid until %d, now %d: stage %d, want %d", c.until, c.now, got, c.want)
+		}
+	}
+}
+
+// The end of the rent is said 7, 3 and 1 days before, once each however
+// often the node looks, and the status says the same to a program.
+func TestTheEndOfTheRentIsSaidBefore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out := logged(t)
+		var until atomic.Uint64
+		until.Store(uint64(time.Now().Unix()) + 10*86_400)
+		n := rented(t, &until)
+		lines := 0
+		at := func(say string, warning any) {
+			t.Helper()
+			for range 3 {
+				if err := n.Sync(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if say != "" {
+				lines++
+				if strings.Count(out.String(), say) != 1 {
+					t.Errorf("%q is not said once: %s", say, out)
+				}
+			}
+			if got := strings.Count(out.String(), "the rent of the app"); got != lines {
+				t.Errorf("%d lines about the rent, want %d: %s", got, lines, out)
+			}
+			status := statusOf(t, n)
+			if status["rent_warning_days"] != warning || status["paid"] != true {
+				t.Errorf("the status says %v, want a warning of %v days", status, warning)
+			}
+		}
+		at("", nil)
+		time.Sleep(4 * 24 * time.Hour) // 6 days are left
+		at("ends in 7 days or less", 7.0)
+		time.Sleep(4 * 24 * time.Hour) // 2
+		at("ends in 3 days or less", 3.0)
+		time.Sleep(36 * time.Hour) // half a day
+		at("ends in a day or less", 1.0)
+		if !strings.Contains(out.String(), "paid_until="+time.Unix(int64(until.Load()), 0).UTC().Format(time.RFC3339)) {
+			t.Errorf("the lines do not say when: %s", out)
+		}
+
+		// An hour more is still less than a day: nothing new to say.
+		until.Add(3600)
+		at("", 1.0)
+
+		// Paid for long again, the warnings begin anew.
+		until.Add(30 * 86_400)
+		at("", nil)
+		time.Sleep(29 * 24 * time.Hour)
+		if err := n.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(out.String(), "ends in 3 days or less"); got != 2 {
+			t.Errorf("after a payment the warning is said %d times, want 2: %s", got, out)
+		}
+	})
 }

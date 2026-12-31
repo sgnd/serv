@@ -66,10 +66,13 @@ type Node struct {
 	check     Check      // nil: this node deploys no code
 	rent      Rent       // nil: this node asks no rent
 	paidUntil uint64     // what rent answered last
-	writers   map[*writer]bool
-	unsealed  unsealed
-	deploys   map[[32]byte]*deployRun // by the hash of the code; see deployAsked
-	unsure    [32]byte                // the code whose commit was sent last without a known outcome
+	// The stage of the rent that was said last, and up to when it was paid then: see sayRent.
+	rentSaid    RentStage
+	rentSaidFor uint64
+	writers     map[*writer]bool
+	unsealed    unsealed
+	deploys     map[[32]byte]*deployRun // by the hash of the code; see deployAsked
+	unsure      [32]byte                // the code whose commit was sent last without a known outcome
 
 	// See Ask: the questions in work, and whether one of them is the first.
 	slots, first chan struct{}
@@ -160,7 +163,7 @@ func (n *Node) Paid() (until uint64, paid bool) {
 	if n.rent == nil {
 		return 0, true
 	}
-	return n.paidUntil, n.paidUntil > max(uint64(time.Now().Unix()), n.now.Load().clock)
+	return n.paidUntil, n.paidUntil > n.Now()
 }
 
 // Now is the second by which this node reads what runs out: its own clock,
@@ -371,13 +374,16 @@ func (n *Node) Status() Status {
 	return Status{Applied: now.next, Head: now.head, Root: now.cover(now.machine.Root())}
 }
 
-// Sync applies every entry the chain holds that the node has not applied yet.
+// Sync applies every entry the chain holds that the node has not applied yet,
+// and reads the rent.
 func (n *Node) Sync(ctx context.Context) error {
 	err := n.syncLog(ctx, nil)
 	if err == nil {
 		n.sayUnsealed(ctx)
 	}
-	return errors.Join(err, n.readRent(ctx))
+	err = errors.Join(err, n.readRent(ctx))
+	n.sayRent() // also when the chain is out of reach: the rent ends by the clock
+	return err
 }
 
 // syncLog applies the entries of the chain up to its end, or until enough:
