@@ -28,6 +28,7 @@ type Project struct {
 	Name     string
 	Services []Service // in the order of their names; the front is first
 	Chain    *Chain    // where the app lives; nil: a chain in memory
+	Database int       // the port of this computer where clients of its own Postgres reach it; 0: none
 	Notes    []string  // what is in the file and does nothing here
 }
 
@@ -197,7 +198,7 @@ func (p *Project) check() error {
 	count := map[Kind]int{}
 	for i, s := range p.Services {
 		count[s.Kind]++
-		if s.Kind == App && len(s.Ports) > 0 {
+		if s.Kind == App && len(s.Ports) > 0 && s.database() == 0 {
 			fronts = append(fronts, i)
 		}
 		for _, o := range p.Services {
@@ -261,9 +262,14 @@ func (p *Project) check() error {
 		}
 		return fmt.Errorf("the services %s all have \"ports\", and requests from outside go to one: name it at the top of the file as \"x-serv: {front: %s}\"", strings.Join(names, ", "), names[0])
 	}
-	for _, i := range fronts {
-		if i != at {
-			p.Notes = append(p.Notes, p.Services[i].Name+": its ports are for the other services only")
+	for i, s := range p.Services {
+		switch {
+		case i == at || s.Kind == Redis || len(s.Ports) == 0:
+		case p.Database == 0 && s.database() != 0:
+			p.Database = s.database()
+			p.Notes = append(p.Notes, fmt.Sprintf("%s: clients of Postgres reach it at 127.0.0.1:%d; each message of theirs is an entry of the log", s.Name, p.Database))
+		default:
+			p.Notes = append(p.Notes, s.Name+": its ports are for the other services only")
 		}
 	}
 	if len(p.Services[at].Ports) > 1 {
@@ -272,6 +278,17 @@ func (p *Project) check() error {
 	front := p.Services[at]
 	p.Services = slices.Insert(slices.Delete(p.Services, at, at+1), 0, front)
 	return nil
+}
+
+// database is the port of this computer the file gives to port 5432 of the
+// service, that of Postgres, or 0.
+func (s *Service) database() int {
+	for _, p := range s.Ports {
+		if p.Container == 5432 {
+			return p.Host
+		}
+	}
+	return 0
 }
 
 // circle reports whether name is among what these wait for.
@@ -387,11 +404,6 @@ func (in *service) read(name string, env *variables, open func(string) ([]byte, 
 			notes = append(notes, fmt.Sprintf("/%s can be written, also where the file says it is read only", m.Target))
 		}
 		s.Mounts = append(s.Mounts, m)
-	}
-	if s.Kind == Postgres {
-		if len(s.Ports) > 0 {
-			notes = append(notes, "its ports are for the other services only")
-		}
 	}
 	if in.DependsOn.Kind == yaml.SequenceNode {
 		if err := in.DependsOn.Decode(&s.Needs); err != nil {

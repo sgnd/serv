@@ -33,6 +33,7 @@ const (
 	OpSiteDel   byte = 11 // path
 	OpSQL       byte = 12 // SQL statements, arguments as a JSON array (may be empty)
 	OpRedis     byte = 13 // how many commands of Redis; for each how many words, and the words
+	OpDatabase  byte = 14 // all that one connection to the app's own Postgres says
 )
 
 const (
@@ -93,6 +94,14 @@ type Request struct {
 // same on every node.
 type Starter interface {
 	Start(codeHash [32]byte, code []byte, now uint64, store Store) bool
+}
+
+// Connector is a Runner whose apps can bring a database of their own. Connect
+// is Run for one connection to it: the payload of the request is all the
+// client says, and the answer all the database says until it ends the
+// connection.
+type Connector interface {
+	Connect(codeHash [32]byte, code []byte, req Request, store Store) ([]byte, error)
 }
 
 // Keeper is a Runner that keeps the app running between calls. Process is
@@ -252,6 +261,10 @@ func EncodeAppCommit(sum [32]byte, size uint64) []byte {
 func EncodeCall(payload, headers []byte) []byte {
 	return field(field([]byte{OpCall}, payload), headers)
 }
+
+// EncodeDatabase is one connection to the Postgres an app brought: all that
+// the client says, from its greeting to its end.
+func EncodeDatabase(said []byte) []byte { return field([]byte{OpDatabase}, said) }
 
 // MaxHeaders is the most bytes of headers a request carries.
 const MaxHeaders = 8 << 10
@@ -434,7 +447,17 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		if !ValidRequestHeaders(headers) {
 			return Result{}, fmt.Errorf("%w: headers are not lines of a name and a value, or name what a request cannot set", ErrBadEntry)
 		}
-		out, err := m.call(Request{Time: e.Time, Sender: e.Sender, Payload: payload, Headers: headers}, true)
+		out, err := m.call(Request{Time: e.Time, Sender: e.Sender, Payload: payload, Headers: headers}, true, false)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Value: out, Found: true}, nil
+	case OpDatabase:
+		said := r.value()
+		if !r.done() {
+			return Result{}, r.fail()
+		}
+		out, err := m.call(Request{Time: e.Time, Sender: e.Sender, Payload: said}, true, true)
 		if err != nil {
 			return Result{}, err
 		}
@@ -465,7 +488,7 @@ func Check(data []byte) error {
 		r.name()
 		r.value()
 		r.uvarint()
-	case OpBlobPut:
+	case OpBlobPut, OpDatabase:
 		r.value()
 	case OpRedis:
 		decodeRedis(&r)
@@ -680,7 +703,13 @@ func (m *Machine) Query(payload, headers []byte, now uint64) ([]byte, error) {
 	if !ValidRequestHeaders(headers) {
 		return nil, fmt.Errorf("%w: headers are not lines of a name and a value, or name what a request cannot set", ErrBadEntry)
 	}
-	return m.call(Request{Time: now, Payload: payload, Headers: headers}, false)
+	return m.call(Request{Time: now, Payload: payload, Headers: headers}, false, false)
+}
+
+// AskDatabase is one connection to the app's own database, as EncodeDatabase
+// is, whose changes are thrown away.
+func (m *Machine) AskDatabase(said []byte, now uint64) ([]byte, error) {
+	return m.call(Request{Time: now, Payload: said}, false, true)
 }
 
 // SQLColumns tells the columns a statement answers with and whether it only
@@ -732,19 +761,20 @@ func OfThisComputer(p any) {
 
 // run runs the app's code. Code that makes the runner panic is a failed
 // call like any other: it must not take the node down.
-func run(r Runner, hash [32]byte, code []byte, req Request, store Store) (out []byte, err error) {
+func run(r func([32]byte, []byte, Request, Store) ([]byte, error), hash [32]byte, code []byte, req Request, store Store) (out []byte, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			OfThisComputer(p)
 			out, err = nil, errors.New("the app's code broke the runner")
 		}
 	}()
-	return r.Run(hash, code, req, store)
+	return r(hash, code, req, store)
 }
 
 // call runs the app. Its writes are kept only when commit is set and the app
 // did not fail, so a failed call leaves the state untouched on every node.
-func (m *Machine) call(req Request, commit bool) ([]byte, error) {
+// With database set it is a connection to the database the app brought.
+func (m *Machine) call(req Request, commit, database bool) ([]byte, error) {
 	hash, ok := m.AppHash()
 	if !ok {
 		return nil, ErrNoApp
@@ -752,9 +782,17 @@ func (m *Machine) call(req Request, commit bool) ([]byte, error) {
 	if m.Runner == nil {
 		return nil, fmt.Errorf("%w: this machine has no runner", ErrAppFailed)
 	}
+	ask := m.Runner.Run
+	if database {
+		c, ok := m.Runner.(Connector)
+		if !ok {
+			return nil, fmt.Errorf("%w: it has no database of its own", ErrAppFailed)
+		}
+		ask = c.Connect
+	}
 	req.Query = !commit
 	tx := &overlay{m: m, writes: make(map[string][]byte), now: req.Time}
-	out, err := run(m.Runner, hash, m.data.at(pApp+"code"), req, tx)
+	out, err := run(ask, hash, m.data.at(pApp+"code"), req, tx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrAppFailed, err)
 	}

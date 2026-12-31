@@ -1,11 +1,15 @@
 package cgi
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/sqldb"
+	"github.com/sgnd/serv/internal/state"
 )
 
 // neighbours is a package of a front that asks a second container, which
@@ -92,5 +96,82 @@ func TestManyLargeContainers(t *testing.T) {
 	}
 	if Starts(neighbours(t, nil, others...), sqldb.Engine{}) {
 		t.Error("900 MiB are held")
+	}
+}
+
+// A connection from outside reaches the Postgres of the app in whatever
+// container it is, as from its own computer. An entry of the log changes it
+// on every node; a question, and one it did not answer to the end, do not.
+func TestAConnectionToTheDatabase(t *testing.T) {
+	code := neighbours(t, nil, nil, []string{"DO=pg"})
+	node := func() (*Runner, *state.Machine) {
+		r := &Runner{}
+		m := &state.Machine{Runner: Either{Program: r}, SQL: sqldb.Engine{}}
+		for _, e := range state.EncodeApp(code) {
+			if _, err := m.Apply(chain.Entry{Time: 1700000000, Data: e}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return r, m
+	}
+	r, m := node()
+	ask := func(m *state.Machine, said string) (string, error) {
+		out, err := m.AskDatabase([]byte(said), 1700000000)
+		return string(out[min(5, len(out)):]), err
+	}
+	write := func(m *state.Machine, said string) (string, error) {
+		res, err := m.Apply(chain.Entry{Time: 1700000000, Data: state.EncodeDatabase([]byte(said))})
+		return string(res.Value[min(5, len(res.Value)):]), err
+	}
+	for i, c := range []struct {
+		do   func(*state.Machine, string) (string, error)
+		want string
+	}{{ask, "1"}, {ask, "1"}, {write, "1"}, {write, "2"}, {ask, "3"}} {
+		if got, err := c.do(m, "hi"); got != c.want+" 127.0.0.1:1 hi" || err != nil {
+			t.Errorf("%d: %q, %v, want number %s", i, got, err, c.want)
+		}
+	}
+	before := m.Root()
+	if got, err := write(m, "half"); err == nil || !strings.Contains(err.Error(), "did not answer to the end") {
+		t.Errorf("half an answer: %q, %v", got, err)
+	}
+	if m.Root() != before {
+		t.Error("half an answer changed the app")
+	}
+	if out, err := m.Query([]byte("GET /\n"), nil, 1700000000); err != nil || !strings.HasSuffix(string(out), "hello[]") {
+		t.Errorf("a request over HTTP after that: %q, %v", out, err)
+	}
+
+	other, n := node()
+	for range 2 {
+		if _, err := write(n, "hi"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(other.Process(), r.Process()) || n.Root() != m.Root() {
+		t.Error("another node that reads the same entries has another app")
+	}
+}
+
+func TestAnAppWithoutADatabase(t *testing.T) {
+	m := state.Machine{Runner: Either{Program: &Runner{}}, SQL: sqldb.Engine{}}
+	if _, err := m.AskDatabase(nil, 1); !errors.Is(err, state.ErrNoApp) {
+		t.Errorf("no app: %v", err)
+	}
+	for _, e := range state.EncodeApp(neighbours(t, nil, nil)) {
+		if _, err := m.Apply(chain.Entry{Time: 1700000000, Data: e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.AskDatabase(nil, 1700000000); !errors.Is(err, state.ErrAppFailed) || !strings.Contains(err.Error(), "brought no Postgres") {
+		t.Errorf("nobody listens: %v", err)
+	}
+	for _, e := range state.EncodeApp([]byte("no program")) {
+		if _, err := m.Apply(chain.Entry{Time: 1700000000, Data: e}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.AskDatabase(nil, 1700000000); !errors.Is(err, state.ErrAppFailed) {
+		t.Errorf("an app that is no Linux program: %v", err)
 	}
 }

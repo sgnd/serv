@@ -106,7 +106,7 @@ func (m *Machine) accept(l *socket) *socket {
 		l.queue = slices.Delete(l.queue, 0, 1)
 		return s
 	}
-	if m.arriving != nil && m.arriving.port == l.port && l.place == m.first().place {
+	if m.arriving != nil && m.arriving.port == l.port && l.place == m.arriving.place {
 		s := m.arriving
 		m.arriving = nil
 		return s

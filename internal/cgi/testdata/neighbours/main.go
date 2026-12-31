@@ -2,6 +2,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -54,6 +55,22 @@ func main() {
 				_, _ = io.Copy(io.Discard, c)
 				if late == nil {
 					panic("it writes after the end")
+				}
+				_ = c.Close()
+			}
+		}
+		panic(err)
+	case "pg": // listens where Postgres does, and answers all of a connection
+		l, err := net.Listen("tcp", ":5432")
+		for n := 1; err == nil; n++ {
+			var c net.Conn
+			if c, err = l.Accept(); err == nil {
+				said, _ := io.ReadAll(c)
+				if string(said) == "half" {
+					_, _ = c.Write([]byte("Z\x00\x00"))
+				} else {
+					text := fmt.Sprint(n, " ", c.RemoteAddr(), " ", string(said))
+					_, _ = c.Write(append(binary.BigEndian.AppendUint32([]byte("Z"), uint32(len(text)+4)), text...))
 				}
 				_ = c.Close()
 			}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sgnd/serv/internal/rv"
 	"github.com/sgnd/serv/internal/state"
+	"github.com/sgnd/serv/internal/wire"
 )
 
 // StartLimit is the most steps a program may take until it listens. Every
@@ -90,6 +91,42 @@ func (r *Runner) Process() []byte {
 // works on a copy of itself; the copy takes its place when the request is
 // one that counts and was answered.
 func (r *Runner) serve(k kept, method, target string, headers [][2]string, body []byte, req state.Request, store state.Store) ([]byte, error) {
+	var text bytes.Buffer
+	// What the node says comes first, and a request cannot say it again:
+	// state.ValidRequestHeaders lets no "serv-" name, no length and no
+	// second name through, and no line end.
+	fmt.Fprintf(&text, "%s %s HTTP/1.0\r\nContent-Length: %d\r\nServ-Time: %d\r\nServ-Sender: %x\r\n", method, target, len(body), req.Time, req.Sender[:])
+	if !slices.ContainsFunc(headers, func(h [2]string) bool { return h[0] == "host" }) {
+		text.WriteString("Host: app\r\n")
+	}
+	for _, h := range headers {
+		text.WriteString(h[0] + ": " + h[1] + "\r\n")
+	}
+	text.WriteString("\r\n")
+	text.Write(body)
+	m, err := r.ask(k, store, func(m *rv.Machine) error {
+		if !m.Deliver(text.Bytes(), req.Time) {
+			return errors.New("the request is too large for the program")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	status, kind, extra, answer, err := parseAnswer(m.Response())
+	if err != nil {
+		return nil, err
+	}
+	out, err := form(status, kind, extra, answer)
+	if err == nil && !req.Query {
+		r.goesOn(k, m)
+	}
+	return out, err
+}
+
+// ask has a copy of the server answer the connection deliver hands it, and
+// returns the copy once that waits again.
+func (r *Runner) ask(k kept, store state.Store, deliver func(*rv.Machine) error) (*rv.Machine, error) {
 	limit := r.Limit
 	if limit == 0 {
 		limit = state.MaxRequestSteps
@@ -104,21 +141,8 @@ func (r *Runner) serve(k kept, method, target string, headers [][2]string, body 
 		m.Service = s
 	}
 	lost := m.FilesLost
-	var text bytes.Buffer
-	// What the node says comes first, and a request cannot say it again:
-	// state.ValidRequestHeaders lets no "serv-" name, no length and no
-	// second name through, and no line end.
-	fmt.Fprintf(&text, "%s %s HTTP/1.0\r\nContent-Length: %d\r\nServ-Time: %d\r\nServ-Sender: %x\r\n", method, target, len(body), req.Time, req.Sender[:])
-	if !slices.ContainsFunc(headers, func(h [2]string) bool { return h[0] == "host" }) {
-		text.WriteString("Host: app\r\n")
-	}
-	for _, h := range headers {
-		text.WriteString(h[0] + ": " + h[1] + "\r\n")
-	}
-	text.WriteString("\r\n")
-	text.Write(body)
-	if !m.Deliver(text.Bytes(), req.Time) {
-		return nil, errors.New("the request is too large for the program")
+	if err := deliver(m); err != nil {
+		return nil, err
 	}
 	m.RunUntil(m.Cycles + limit)
 	m.KeepFiles()
@@ -137,18 +161,51 @@ func (r *Runner) serve(k kept, method, target string, headers [][2]string, body 
 	if used(m) > m.Room {
 		return nil, fmt.Errorf("the program holds more than %d MiB of memory", m.Room*rv.PageSize>>20)
 	}
-	status, kind, extra, answer, err := parseAnswer(m.Response())
-	if err != nil {
-		return nil, err
-	}
-	out, err := form(status, kind, extra, answer)
-	if err != nil || req.Query {
-		return out, err
-	}
+	return m, nil
+}
+
+// goesOn puts the copy that answered in the place of the server.
+func (r *Runner) goesOn(k kept, m *rv.Machine) {
 	sum := m.Hash()
 	m.Files, m.Service = nil, nil
 	k.server = &server{m: m, sum: sum[:]}
 	r.keep(k)
+}
+
+// databasePort is where the Postgres an app brought is looked for. It is not
+// the one of serv's own SQL service, which listens there for programs only.
+const databasePort = postgresPort
+
+var errNoDatabase = fmt.Errorf("no program of the app listens on port %d: it brought no Postgres", databasePort)
+
+// Connect implements state.Connector: one connection to the Postgres of the
+// app, with all that the client says at once. What it changed counts when
+// the database answered to the end: one that was cut off may have done a
+// part, and nobody was told.
+func (r *Runner) Connect(hash [32]byte, _ []byte, req state.Request, store state.Store) ([]byte, error) {
+	k, err := r.of(hash)
+	if err != nil {
+		return nil, err
+	}
+	if k.server == nil {
+		return nil, errNoDatabase
+	}
+	m, err := r.ask(k, store, func(m *rv.Machine) error {
+		if !m.DeliverTo(databasePort, req.Payload, req.Time) {
+			return errNoDatabase
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := m.Response()
+	if !wire.AnsweredWhole(out) {
+		return nil, fmt.Errorf("the database did not answer to the end; an answer can be %d bytes", rv.MaxIO)
+	}
+	if !req.Query {
+		r.goesOn(k, m)
+	}
 	return out, nil
 }
 

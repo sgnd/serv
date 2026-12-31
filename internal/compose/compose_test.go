@@ -70,7 +70,7 @@ volumes: {pg: {}, media: {}}
 		}
 		fmt.Fprintf(&got, "%s %d %q %q %q %q %q %v %v %v %v\n", s.Name, s.Kind, s.Image, b, s.Entrypoint, s.Command, s.Env, s.Ports, s.Mounts, s.After, s.Ready)
 	}
-	want := `myshop [admin: left out, it is only for a profile db: its ports are for the other services only worker: "mem_limit" does nothing here web: "restart" does nothing here, a program that ends stays ended web: it starts when db listens; the health check is not run]
+	want := `myshop [admin: left out, it is only for a profile worker: "mem_limit" does nothing here web: "restart" does nothing here, a program that ends stays ended web: it starts when db listens; the health check is not run db: clients of Postgres reach it at 127.0.0.1:5432; each message of theirs is an entry of the log]
 web 0 "" {"." "" "" []} [] ["gunicorn" "my app" "-b" "0.0.0.0:8000"] ["DATABASE_URL=postgres://u:p@db/shop" "DEBUG=false" "PORT=8000" "MODE=prod" "QUOTED=a b" "BARE=1"] [{80 8000}] [{media  srv/media false} { conf/app.ini etc/app.ini false} {  srv/node_modules false}] [migrate] [db]
 cache 2 "redis:7" {"" "" "" []} [] [] [] [] [] [] []
 db 1 "postgres:16-alpine" {"" "" "" []} [] [] [] [{5432 5432}] [{pg  var/lib/postgresql/data false}] [] []
@@ -150,6 +150,28 @@ a: it starts when b listens; the health check is not run
 a: it starts when d listens; the health check is not run`
 	if got := strings.Join(p.Notes, "\n"); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Port 5432 is for clients of Postgres, whatever the service is called; one
+// service of an app has it.
+func TestThePortOfADatabase(t *testing.T) {
+	p, err := read(t, `services:
+  a: {build: ./db, ports: ["7000:5432"]}
+  b: {image: postgres, ports: ["7001:5432"]}
+  web: {image: x, ports: ["80:80"]}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Services[0].Name != "web" || p.Database != 7000 {
+		t.Errorf("requests go to %s, clients of Postgres to port %d", p.Services[0].Name, p.Database)
+	}
+	if got := strings.Join(p.Notes, "\n"); !strings.Contains(got, "b: its ports are for the other services only") {
+		t.Errorf("notes: %s", got)
+	}
+	if p, err = read(t, `services: {a: {image: postgres}, web: {image: x, ports: ["80:80"]}}`); err != nil || p.Database != 0 {
+		t.Errorf("without ports: %+v, %v", p, err)
 	}
 }
 

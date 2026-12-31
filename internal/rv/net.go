@@ -158,16 +158,28 @@ func (m *Machine) Clone() *Machine {
 // sets the program's wall clock to wall (seconds). It reports whether the
 // machine was waiting.
 func (m *Machine) Deliver(request []byte, wall uint64) bool {
+	_, socks := m.objects()
+	return m.deliver(request, wall, socks, m.first().place, m.front(m.listeners(socks)))
+}
+
+// DeliverTo is Deliver for a connection to another port than that of the
+// front, in whatever container somebody listens there. For who listens it
+// comes from its own computer. It is false too when nobody does.
+func (m *Machine) DeliverTo(port uint64, request []byte, wall uint64) bool {
+	_, socks := m.objects()
+	i := slices.IndexFunc(socks, func(s *socket) bool { return s.kind == sockListening && !s.local && s.port == port })
+	return i >= 0 && m.deliver(request, wall, socks, socks[i].place, port)
+}
+
+func (m *Machine) deliver(request []byte, wall uint64, socks []*socket, place, port uint64) bool {
 	if m.Halt != Waiting || len(request) > MaxIO {
 		return false
 	}
 	// What the program said until now is told to nobody: it begins anew.
 	m.response, m.output, m.errors, m.kept = nil, nil, nil, 0
-	_, socks := m.objects()
-	listen := m.listeners(socks)
-	m.arriving = &socket{kind: sockConnection, in: slices.Clone(request), port: m.front(listen), peer: 1, place: m.first().place}
-	for _, s := range listen {
-		if s.port == m.arriving.port {
+	m.arriving = &socket{kind: sockConnection, in: slices.Clone(request), port: port, peer: 1, place: place}
+	for _, s := range socks {
+		if s.kind == sockListening && !s.local && s.port == port && s.place == place {
 			s.news++
 		}
 	}
@@ -633,7 +645,7 @@ func (m *Machine) answer(s *socket) bool {
 func (m *Machine) ready(s *socket) uint64 {
 	switch s.kind {
 	case sockListening:
-		return b2u(len(s.queue) > 0 || m.arriving != nil && m.arriving.port == s.port && s.place == m.first().place) * pollIn
+		return b2u(len(s.queue) > 0 || m.arriving != nil && m.arriving.port == s.port && s.place == m.arriving.place) * pollIn
 	case sockConnection, sockDialed:
 		switch {
 		case s.noMore:
