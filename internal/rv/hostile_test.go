@@ -195,11 +195,6 @@ func TestHostileCalls(t *testing.T) {
 			// runner it would take 303 ns or more: above tooMuch, whatever
 			// newMemory says.
 			//
-			// That call is the dearest here: its three tries took 10.5 s on that
-			// runner, all other cases together 8.1 s. If it is above enough on
-			// computers that are not busy too, the price of new memory is too low
-			// (grewFile: a step for 64 bytes), and not this limit.
-			//
 			// A computer that stands still for a moment is asked again: what is
 			// too cheap is slow every time. The race detector makes memory many
 			// times slower, and says nothing about what a node needs.
