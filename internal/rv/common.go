@@ -34,6 +34,9 @@ type piece struct {
 	place        uint64 // the container it was made in
 	named        bool   // made with shmget: it stays when nobody has it, until it is removed
 	has          uint64 // how many times a process has it
+	file         bool   // it is a file in /dev/shm: see memfiles.go
+	path         string // its name, as Files would know it; empty: it has none any more
+	opens        uint64 // how many open files stand for it
 }
 
 // holding is how many times a process has a piece.
@@ -125,7 +128,7 @@ func (m *Machine) gives(from *memory, id, times uint64) {
 
 func (m *Machine) gone(i int) {
 	p := m.common.pieces[i]
-	if p.has > 0 || p.named {
+	if p.has > 0 || p.named || p.opens > 0 || p.path != "" {
 		return
 	}
 	m.empty(p.from, p.length)
@@ -277,6 +280,7 @@ func (m *Machine) hashCommon(state []byte) []byte {
 	add(m.common.ids, uint64(len(m.common.pieces)))
 	for _, p := range m.common.pieces {
 		add(p.from, p.size, p.id, p.key, p.place, b2u(p.named), p.has)
+		state = p.hashFile(state)
 	}
 	return state
 }

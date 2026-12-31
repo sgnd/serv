@@ -287,11 +287,16 @@ func (p *Postgres) fail(err error, severity string) {
 }
 
 func (p *Postgres) note(severity, code, text string, kind byte) {
+	p.send(kind, note(severity, code, text))
+}
+
+// note is the content of an error or a warning.
+func note(severity, code, text string) []byte {
 	var b []byte
 	for _, f := range [][2]string{{"S", severity}, {"V", severity}, {"C", code}, {"M", text}} {
 		b = append(append(append(b, f[0]...), strings.ReplaceAll(f[1], "\x00", " ")...), 0)
 	}
-	p.send(kind, append(b, 0))
+	return append(b, 0)
 }
 
 // forget is DEALLOCATE and DISCARD: the prepared statements of the

@@ -57,6 +57,28 @@ func BenchmarkPrice(b *testing.B) {
 			fd := uint64(sys(m, 56, atHere, nameAt, 2))
 			return func(uint64) { m.kept = 0; sys(m, 46, fd, MaxIO); sys(m, 82, fd); sys(m, 46, fd, 0) }
 		},
+		"grow a file in memory, write to it, empty it": func(m *Machine) func(uint64) {
+			fd := uint64(open(m, "/dev/shm/a", oCreate|2))
+			return func(uint64) { sys(m, 62, fd, 0, 0); sys(m, 64, fd, mmapBase, MaxIO); sys(m, 46, fd, 0) }
+		},
+		"move a file in memory": func(m *Machine) func(uint64) {
+			return func(uint64) {
+				a := uint64(open(m, "/dev/shm/a", oCreate|2))
+				sys(m, 35, atHere, nameAt, 0)
+				sys(m, 64, a, mmapBase, MaxIO)
+				b := uint64(open(m, "/dev/shm/b", oCreate|2)) // stands behind it
+				sys(m, 35, atHere, nameAt, 0)
+				sys(m, 46, a, MaxIO+PageSize)
+				sys(m, 57, a)
+				sys(m, 57, b)
+			}
+		},
+		"open one of 250 files in memory": func(m *Machine) func(uint64) {
+			for i := range 250 {
+				m.close(m.self(), uint64(open(m, fmt.Sprint("/dev/shm/", i), oCreate|2)))
+			}
+			return func(uint64) { sys(m, 57, uint64(sys(m, 56, atHere, nameAt, 0))) }
+		},
 		"read a file": func(m *Machine) func(uint64) {
 			fd := uint64(sys(m, 56, atHere, nameAt+512, 0))
 			return func(uint64) { sys(m, 62, fd, 0, 0); sys(m, 63, fd, mmapBase, MaxIO) }

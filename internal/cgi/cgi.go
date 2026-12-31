@@ -88,17 +88,23 @@ const (
 	_ = uint(rv.MaxIO - state.MaxAppValue)
 )
 
-// Run starts the program for one request and returns its answer in the form
-// the node serves: "status content-type\n" and the body.
-func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {
+// of is what is kept of the code with this hash.
+func (r *Runner) of(hash [32]byte) (kept, error) {
 	k := r.keeps()
 	if !k.started || k.hash != hash {
 		// Starting it now, with what is stored now, could give another
 		// program than the one the other nodes started.
-		return nil, errors.New("this code was not started when it became the app")
+		return k, errors.New("this code was not started when it became the app")
 	}
-	if k.broken != nil {
-		return nil, k.broken
+	return k, k.broken
+}
+
+// Run starts the program for one request and returns its answer in the form
+// the node serves: "status content-type\n" and the body.
+func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {
+	k, err := r.of(hash)
+	if err != nil {
+		return nil, err
 	}
 	line, body, _ := bytes.Cut(req.Payload, []byte("\n"))
 	method, target, _ := strings.Cut(string(line), " ")
@@ -295,4 +301,12 @@ func (e Either) Run(hash [32]byte, code []byte, req state.Request, store state.S
 		return e.Program.Run(hash, code, req, store)
 	}
 	return e.Other.Run(hash, code, req, store)
+}
+
+// Connect implements state.Connector for a Linux program.
+func (e Either) Connect(hash [32]byte, code []byte, req state.Request, store state.Store) ([]byte, error) {
+	if c, ok := e.Program.(state.Connector); ok && IsProgram(code) {
+		return c.Connect(hash, code, req, store)
+	}
+	return nil, errNoDatabase
 }

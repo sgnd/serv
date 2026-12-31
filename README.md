@@ -60,7 +60,7 @@ Two deploys of one app at the same time do not mix their code: the deploy that b
 
 ### A compose file
 
-`serv up` also takes an ordinary `docker-compose.yml`, unchanged. All its services become one app: each is a container with its own files and ports, they reach each other by name. `postgres` is the official image, run as it is; `redis` is the one Serv has itself.
+`serv up` also takes an ordinary `docker-compose.yml`, unchanged. All its services become one app: each is a container with its own files and ports, they reach each other by name. `postgres` is the official image, or one you built from it, run as it is; `redis` is the one Serv has itself.
 
 ```sh
 cd examples/compose
@@ -409,7 +409,9 @@ redis-cli set greeting hello
 psql "host=127.0.0.1 port=5432 sslmode=disable" -c "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"
 ```
 
-The Postgres protocol is in front of the SQL service, so the SQL is SQLite's, and for a client of a node there are no transactions over more than one statement (a program inside an app has them). What each one can and cannot do is in [the list of what works](docs/compatibility.md).
+The Postgres protocol is in front of the SQL service, so the SQL is SQLite's, and for a client of a node there are no transactions over more than one statement (a program inside an app has them). A Postgres the app brought itself, as a container, is another thing: `-database 127.0.0.1:5433` (`database:` in `serv.yaml`, the port for 5432 in a compose file) lets clients reach that one. There the SQL is that of Postgres, every message is a paid entry of the log, and a transaction has to be one message.
+
+What each one can and cannot do is in [the list of what works](docs/compatibility.md).
 
 ## Layout
 
