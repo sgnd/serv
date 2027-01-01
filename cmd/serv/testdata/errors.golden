@@ -70,6 +70,15 @@ serv: -to is given and is empty: say what is meant, or leave it out
 $ serv rollback shop
 serv: "shop" is not understood; everything is given with a flag
 
+$ serv logs
+serv: name one app, after the flags: serv logs -follow shop
+
+$ serv logs shop -follow
+serv: name one app, after the flags: serv logs -follow shop
+
+$ serv logs -node  shop
+serv: -node is given and is empty: say what is meant, or leave it out
+
 $ serv manifest
 serv: there is no serv.yaml: give the code of an app or the archive of an image, or name the file that describes the app with -f
 

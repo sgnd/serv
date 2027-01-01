@@ -167,7 +167,7 @@ func TestAHostNamesTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SERV_READ_KEY", secret)
-	api, _, err := openApp(ctx, theirs, "api", nil, &privacy{readers: []seal.Public{me.Public()}}, theirs.Address(), &out)
+	api, _, err := openApp(ctx, theirs, "api", nil, &privacy{readers: []seal.Public{me.Public()}}, theirs.Address(), 0, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestAHostNamesTheOwner(t *testing.T) {
 	if err := theirs.Send(ctx, theirs.Contract(), allow); err != nil {
 		t.Fatal(err)
 	}
-	own, _, err := nodeFor(ctx, mine, "own", "", nil, privacy{}, chain.Address{}, &out)
+	own, _, err := nodeFor(ctx, mine, "own", "", nil, privacy{}, chain.Address{}, 0, &out)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -82,14 +82,15 @@ worker 0 "example.com/worker:3" {"" "" "" []} [] [] [] [] [] [] []
 	}
 }
 
-// The part of the file about the chain says how it is read.
+// The part of the file about the chain says how it is read, and where the
+// services are.
 func TestHowTheChainIsRead(t *testing.T) {
-	p, err := read(t, "x-serv: {rpc: \"http://127.0.0.1:1\", confirmations: 12, from_block: 345}\nservices: {a: {image: x, ports: [\"1:1\"]}}")
+	p, err := read(t, "x-serv: {rpc: \"http://127.0.0.1:1\", confirmations: 12, from_block: 345, services: \"127.0.0.1:7377\"}\nservices: {a: {image: x, ports: [\"1:1\"]}}")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Chain == nil || p.Chain.Confirmations != 12 || p.Chain.FromBlock != 345 {
-		t.Errorf("the chain is %+v, want 12 confirmations from block 345", p.Chain)
+	if p.Chain == nil || p.Chain.Confirmations != 12 || p.Chain.FromBlock != 345 || p.Chain.Services != "127.0.0.1:7377" {
+		t.Errorf("the chain is %+v, want 12 confirmations from block 345, and services at 127.0.0.1:7377", p.Chain)
 	}
 }
 

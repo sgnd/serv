@@ -45,6 +45,10 @@ func (n *Node) Handler() http.Handler {
 //	/_serv/s3/{bucket}/{key}   the S3 API (see s3.go)
 //	POST /_serv/deploy         the app's code; answers with its hash. With ?check=<path>
 //	                           the code has to answer a GET for that path first
+//	GET  /_serv/logs           what the app printed, newest last, as JSON (Output), when
+//	                           the node keeps it (KeepOutput). ?lines=<n>: the newest n;
+//	                           ?after=<number>: those after that line; ?app=<id in hex>:
+//	                           only when it is this app
 //
 // The handler has no sign-in: whoever reaches it reads and changes all of the
 // app, and writes with the node's account. It is for a local address only,
@@ -58,6 +62,7 @@ func (n *Node) Handler() http.Handler {
 func (n *Node) Services() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_serv/status", n.status)
+	mux.HandleFunc("GET /_serv/logs", n.logs)
 	mux.HandleFunc("GET /_serv/kv/{key}", func(w http.ResponseWriter, r *http.Request) {
 		var v []byte
 		var ok bool

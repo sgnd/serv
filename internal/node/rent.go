@@ -234,6 +234,7 @@ func (n *Node) keep(read bool) bool {
 	n.shut.Store(false)
 	hash, deployed := n.AppHash()
 	n.seals.Forget()
+	n.output.forget() // after released is set: see printed
 	n.machine = *n.empty.Picture()
 	// The time stays: what the chain said of it does not go back.
 	n.now.Store(&moment{machine: n.empty.Picture(), clock: n.now.Load().clock, cover: n.seals.Cover()})

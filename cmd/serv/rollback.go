@@ -80,7 +80,7 @@ func rollback(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return err
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
-	n, _, err := openApp(ctx, client, *name, runner(rt), nil, must, stdout)
+	n, _, err := openApp(ctx, client, *name, runner(rt), nil, must, 0, stdout)
 	if err != nil {
 		return err
 	}

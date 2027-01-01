@@ -49,11 +49,12 @@ Usage:
               [-redis host:port] [-postgres host:port] [-database [container@]host:port]
         Run one node on a chain held in memory. Everything is lost on exit.
         Visitors use -addr. At -services, a local address only, are the
-        services over HTTP: key-value, cache, queue, files, SQL and S3, and
-        new code for the app. At -redis and -postgres are the cache and the
-        SQL of serv for their clients, and at -database the Postgres the app
-        brought itself, on port 5432 of its container: name the container
-        when the app has several databases.
+        services over HTTP: key-value, cache, queue, files, SQL and S3,
+        what the app printed (see serv logs), and new code for the app. At
+        -redis and -postgres are the cache and the SQL of serv for their
+        clients, and at -database the Postgres the app brought itself, on
+        port 5432 of its container: name the container when the app has
+        several databases.
 
   serv node   -rpc url [-contract 0x...] [-rent 0x...] [-app name] [-addr host:port]
               [-services host:port] [-redis host:port] [-postgres host:port]
@@ -173,6 +174,17 @@ Usage:
         next deploy, and after that answers from other data than the other
         nodes, without a word, until a newer serv is started in its place.
 
+  serv logs   [-node url] [-lines n] [-follow] app
+        Print what the app of that name printed: each line with the time, the
+        entry of the log it was printed for, or "question" for a request that
+        only reads, and where it went, stdout or stderr. It asks a running
+        node at its -services address (http://127.0.0.1:7377 without -node).
+        -lines is how many of the newest lines to begin with, 100 without it;
+        -follow goes on with new ones. A node with such an address keeps the
+        newest 1 MiB in memory, and nothing of it is on the chain. After a
+        start it has again what was printed for entries, not for questions.
+        What was dropped is said. Control characters are printed as numbers.
+
   serv manifest [-f serv.yaml] [-app name] [file]
         Print the manifest of the code of an app: its hash, its kind, how it
         starts, and the memory and the services it may use. The same code has
@@ -236,6 +248,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return keyCommand(args[1:], stdout, stderr)
 	case "deploy":
 		return deploy(ctx, args[1:], stdout, stderr)
+	case "logs":
+		return logs(ctx, args[1:], stdout, stderr)
 	case "rollback":
 		return rollback(ctx, args[1:], stdout, stderr)
 	case "manifest":
@@ -270,6 +284,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
 	n := newNode(&chain.Mem{}, appID(*app), chain.Address{}, runner(rt))
+	n.KeepOutput(outputFor(*services, 1))
 	return listenAndServe(ctx, n, addresses{*addr, *services, *redis, *postgres, []string{*database}}, 0, stdout, fmt.Sprintf("app %q, chain in memory (lost on exit)", *app))
 }
 
@@ -315,7 +330,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
-	n, banner, err := nodeFor(ctx, client, *app, *rent, runner(rt), want, owner, stdout)
+	n, banner, err := nodeFor(ctx, client, *app, *rent, runner(rt), want, owner, outputFor(*services, 1), stdout)
 	if err != nil {
 		return err
 	}
@@ -485,7 +500,8 @@ func openHosted(ctx context.Context, client *evm.Client, app node.App, rent stri
 		return nil, nil, err
 	}
 	free := func() { _ = rt.Close(context.Background()) } // nothing to do about it
-	n, _, err := openApp(ctx, client, app.Name, runner(rt), nil, must, io.Discard)
+	// Nothing is kept of what the app prints: a host has no address for its owner.
+	n, _, err := openApp(ctx, client, app.Name, runner(rt), nil, must, 0, io.Discard)
 	if err == nil && rent != "" {
 		err = askRent(ctx, n, client, rent, app.Name, io.Discard)
 	}
@@ -631,8 +647,9 @@ func runner(rt *wasm.Runtime) state.Runner {
 // openApp returns a node for app on the client's chain, in sync with it. An
 // app nobody created yet is created with the client's account as its owner.
 // want says who may read an app of this account; nil takes it as it is.
-// must is the account the app has to belong to.
-func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runner, want *privacy, must chain.Address, stdout io.Writer) (*node.Node, string, error) {
+// must is the account the app has to belong to. output is how many bytes of
+// what the app prints the node keeps: see node.KeepOutput.
+func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runner, want *privacy, must chain.Address, output int, stdout io.Writer) (*node.Node, string, error) {
 	id := appID(app)
 	owner, err := client.Owner(ctx, id)
 	if err != nil {
@@ -653,6 +670,7 @@ func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runne
 		owner = client.Address()
 	}
 	n := newNode(client, id, client.Address(), rt)
+	n.KeepOutput(output)
 	n.Read(owner, key)
 	if err := replay(ctx, n, client, app, owner); err != nil {
 		return nil, "", err
@@ -834,7 +852,9 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	var nodes []running
 	for _, name := range slices.Sorted(maps.Keys(cfg.Apps)) {
-		n, banner, err := putApp(ctx, client, runner(rt), parcels[name], rent, stdout)
+		p := parcels[name]
+		p.output = outputFor(cfg.Apps[name].Services, len(cfg.Apps))
+		n, banner, err := putApp(ctx, client, runner(rt), p, rent, stdout)
 		if err != nil {
 			return err
 		}
@@ -900,6 +920,8 @@ type parcel struct {
 	code  []byte               // nil: the app has none
 	site  map[string]node.File // nil: the app has none
 	check string               // the path the code has to answer first; empty: none
+	// output is how many bytes of what the app prints its node keeps.
+	output int
 }
 
 // prepare reads and checks what is written of an app beside its code: all of
@@ -933,7 +955,7 @@ func prepare(root *os.Root, name string, app appConfig, code []byte) (parcel, er
 // putApp returns a node for the app as nodeFor does, after it wrote what the
 // chain does not have yet of its code and its site.
 func putApp(ctx context.Context, client *evm.Client, rt state.Runner, p parcel, rent string, stdout io.Writer) (*node.Node, string, error) {
-	n, banner, err := nodeFor(ctx, client, p.name, rent, rt, p.want, p.owner, stdout)
+	n, banner, err := nodeFor(ctx, client, p.name, rent, rt, p.want, p.owner, p.output, stdout)
 	if err != nil {
 		return nil, "", err
 	}
@@ -955,10 +977,12 @@ func putApp(ctx context.Context, client *evm.Client, rt state.Runner, p parcel, 
 // nodeFor returns a node for the app: on the client's chain, where it goes by
 // the rent when rent names the contract for that; without a client on a chain
 // in memory. It writes into an app of another account only when owner
-// names that account.
-func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state.Runner, want privacy, owner chain.Address, stdout io.Writer) (*node.Node, string, error) {
+// names that account. output is as for openApp.
+func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state.Runner, want privacy, owner chain.Address, output int, stdout io.Writer) (*node.Node, string, error) {
 	if client == nil {
-		return newNode(&chain.Mem{}, appID(app), chain.Address{}, rt), fmt.Sprintf("app %q, chain in memory (lost on exit)", app), nil
+		n := newNode(&chain.Mem{}, appID(app), chain.Address{}, rt)
+		n.KeepOutput(output)
+		return n, fmt.Sprintf("app %q, chain in memory (lost on exit)", app), nil
 	}
 	if owner == (chain.Address{}) {
 		owner = client.Address()
@@ -968,7 +992,7 @@ func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state
 			return nil, "", err
 		}
 	}
-	n, banner, err := openApp(ctx, client, app, rt, &want, owner, stdout)
+	n, banner, err := openApp(ctx, client, app, rt, &want, owner, output, stdout)
 	if err == nil && rent != "" {
 		err = askRent(ctx, n, client, rent, app, stdout)
 	}

@@ -82,6 +82,8 @@ type Node struct {
 	deploys     map[[32]byte]*deployRun // by the hash of the code; see deployAsked
 	unsure      [32]byte                // the code whose commit was sent last without a known outcome
 
+	output output // what the app printed; it has a lock of its own
+
 	// See Ask: the questions in work, and whether one of them is the first.
 	slots, first chan struct{}
 	// In a Host: what its apps have together. nil: the node is alone.

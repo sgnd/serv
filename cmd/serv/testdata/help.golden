@@ -5,11 +5,12 @@ Usage:
               [-redis host:port] [-postgres host:port] [-database [container@]host:port]
         Run one node on a chain held in memory. Everything is lost on exit.
         Visitors use -addr. At -services, a local address only, are the
-        services over HTTP: key-value, cache, queue, files, SQL and S3, and
-        new code for the app. At -redis and -postgres are the cache and the
-        SQL of serv for their clients, and at -database the Postgres the app
-        brought itself, on port 5432 of its container: name the container
-        when the app has several databases.
+        services over HTTP: key-value, cache, queue, files, SQL and S3,
+        what the app printed (see serv logs), and new code for the app. At
+        -redis and -postgres are the cache and the SQL of serv for their
+        clients, and at -database the Postgres the app brought itself, on
+        port 5432 of its container: name the container when the app has
+        several databases.
 
   serv node   -rpc url [-contract 0x...] [-rent 0x...] [-app name] [-addr host:port]
               [-services host:port] [-redis host:port] [-postgres host:port]
@@ -128,6 +129,17 @@ Usage:
         this command. An older one fails every request to the app until the
         next deploy, and after that answers from other data than the other
         nodes, without a word, until a newer serv is started in its place.
+
+  serv logs   [-node url] [-lines n] [-follow] app
+        Print what the app of that name printed: each line with the time, the
+        entry of the log it was printed for, or "question" for a request that
+        only reads, and where it went, stdout or stderr. It asks a running
+        node at its -services address (http://127.0.0.1:7377 without -node).
+        -lines is how many of the newest lines to begin with, 100 without it;
+        -follow goes on with new ones. A node with such an address keeps the
+        newest 1 MiB in memory, and nothing of it is on the chain. After a
+        start it has again what was printed for entries, not for questions.
+        What was dropped is said. Control characters are printed as numbers.
 
   serv manifest [-f serv.yaml] [-app name] [file]
         Print the manifest of the code of an app: its hash, its kind, how it
