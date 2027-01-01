@@ -1,5 +1,5 @@
 // A server that keeps a connection to Redis and one to Postgres, each found
-// by its name, and speaks to them in plain bytes.
+// by its name, and speaks to them in plain bytes. It keeps blobs over HTTP.
 package main
 
 import (
@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -69,7 +70,24 @@ func main() {
 	}
 	query("CREATE TABLE IF NOT EXISTS t (n INTEGER)")
 	redis("SET", "started", "yes")
+	// blob keeps size bytes, and tells their address and how many come back.
+	blob := func(size int) string {
+		base := os.Getenv("SERV_URL") + "/_serv/blob"
+		call := func(resp *http.Response, err error) string {
+			must(err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			must(err)
+			return string(body)
+		}
+		address := call(http.Post(base, "application/octet-stream", strings.NewReader(strings.Repeat("b", size))))
+		return fmt.Sprint(address, " ", len(call(http.Get(base+"/"+address))))
+	}
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if size, err := strconv.Atoi(r.URL.Query().Get("blob")); err == nil {
+			fmt.Fprintln(w, blob(size))
+			return
+		}
 		sql := r.URL.Query().Get("sql")
 		if sql == "" {
 			fmt.Fprintln(w, redis(strings.Fields(r.URL.Query().Get("redis"))...))

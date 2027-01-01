@@ -3,6 +3,7 @@ package cgi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -242,6 +243,55 @@ func TestAProgramPaysForItsSQL(t *testing.T) {
 	}
 	if got, want := post("/_serv/sql"), uint64(200_000+200+3*1500+4*24); got != want {
 		t.Errorf("a statement that writes over HTTP: cost %d, want %d", got, want)
+	}
+}
+
+// A program keeps blobs larger than an entry and reads them back, each up to
+// what one answer holds. The prices are written out: a write is 1200 and one
+// for 4 bytes, with the 32 of the hash, and the hash one more for 4 bytes; a
+// read is 300 and one for 4 bytes.
+func TestTheServiceInsideKeepsBlobs(t *testing.T) {
+	s := services(state.Scratch(priceEngine{}, 1))
+	call := func(line, body string) (status, content string, cost uint64) {
+		t.Helper()
+		sent := line + " HTTP/1.1\r\nContent-Length: " + itoa(len(body)) + "\r\n\r\n" + body
+		answer, used, cost, _ := s.Answer(InsidePort, nil, []byte(sent))
+		if used != len(sent) {
+			t.Fatalf("%s: used %d of %d", line, used, len(sent))
+		}
+		head, content, _ := strings.Cut(string(answer), "\r\n\r\n")
+		return strings.Fields(head)[1], content, cost
+	}
+	large := strings.Repeat("b", 200_000)
+	const address = "/_serv/blob/31731ec46c3318e622490d1102d6a5f2d0b33995b35ede8cdbbb76252ee6d87b"
+	if status, _, _ := call("GET "+address, ""); status != "404" {
+		t.Errorf("a blob nobody kept: %s", status)
+	}
+	if status, said, cost := call("POST /_serv/blob", large); status != "200" || "/_serv/blob/"+said != address || cost != 1200+200_032/4+200_000/4 {
+		t.Errorf("keeping it: %s %.80q for %d steps", status, said, cost)
+	}
+	if status, said, cost := call("GET "+address, ""); status != "200" || said != large || cost != 300+200_000/4 {
+		t.Errorf("reading it: %s, %d bytes for %d steps", status, len(said), cost)
+	}
+	if status, _, _ := call("GET /_serv/blob/zz", ""); status != "400" {
+		t.Errorf("an address that is none: %s", status)
+	}
+	most := strings.Repeat("m", maxInsideBlob)
+	_, said, _ := call("POST /_serv/blob", most)
+	if status, back, _ := call("GET /_serv/blob/"+said, ""); status != "200" || back != most {
+		t.Errorf("the largest: %s, %d bytes", status, len(back))
+	}
+	if status, _, _ := call("POST /_serv/blob", most+"m"); status != "413" {
+		t.Errorf("one byte more: %s", status)
+	}
+	// One that came from outside can be larger than an answer.
+	sum, err := s.store.(state.Services).BlobPut([]byte(most + "m"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, _, _, _ := s.Answer(InsidePort, nil, fmt.Appendf(nil, "GET /_serv/blob/%x HTTP/1.1\r\n\r\n", sum))
+	if !strings.HasPrefix(string(answer), "HTTP/1.1 413 ") {
+		t.Errorf("reading a larger one: %.40q", answer)
 	}
 }
 

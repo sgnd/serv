@@ -94,6 +94,23 @@ func TestAServerUsesRedisAndPostgres(t *testing.T) {
 	if bytes.Equal(process, r.Process()) {
 		t.Error("the state of the connection is not in the hash of the server")
 	}
+	// A blob larger than an entry is kept with the request, and not before.
+	const large = "31731ec46c3318e622490d1102d6a5f2d0b33995b35ede8cdbbb76252ee6d87b" // the SHA-256 of 200,000 times "b"
+	sum, err := hex.DecodeString(large)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		how  func(kind, what string) string
+		kept bool
+	}{{ask, false}, {do, true}} {
+		if got := c.how("blob", "200000"); got != large+" 200000" {
+			t.Errorf("a blob: %q", got)
+		}
+		if v, ok := m.Blob([32]byte(sum)); ok != c.kept || ok && len(v) != 200_000 {
+			t.Errorf("the state has it: %v, %d bytes; want %v", ok, len(v), c.kept)
+		}
+	}
 	now += 200
 	if got := ask("redis", "GET a"); got != "$-1" {
 		t.Errorf("a value that ran out: %q", got)
