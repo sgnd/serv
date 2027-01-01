@@ -12,7 +12,8 @@
 #   - the guestbook in Go and the one in Rust, each on a node of its own, give
 #     the same answers to the same requests: status, content type, cookie, body;
 #   - sdk/rust/serv/examples/calls.rs uses every call of the SDK, and each
-#     gives what it has to.
+#     gives what it has to; its migration step runs at the deploy, and when it
+#     gives an error the deploy is refused with that error.
 # After its requests a second node, of another account, replays the log of each
 # app and must come to the same entries, head and hash of the state.
 #
@@ -180,16 +181,31 @@ ok "the guestbook in Rust answers as the one in Go"
 
 # --- Every call of the SDK
 (cd "$root/sdk/rust/serv" && cargo build --release --locked --offline --target "$target" --example calls)
+calls_wasm="$root/sdk/rust/serv/target/$target/release/examples/calls.wasm"
 calls() {
+  ask GET /step
+  curl -sSf -o /dev/null -X PUT --data-binary 'not now' "$services/_serv/kv/fail"
+  if "$serv" deploy -node "$services" "$calls_wasm" >"$work/refused" 2>&1; then fail "code whose migration step gives an error is deployed"; fi
+  grep -q 'not now' "$work/refused" || fail "the refusal does not say the error of the step: $(cat "$work/refused")"
+  ask GET /step
   ask POST /write --data-binary 'the body'
   ask GET /read
   ask GET '/echo?a=%20b' -H 'accept: text/x'
   ask GET /split
 }
-on_two_nodes calls "$root/sdk/rust/serv/target/$target/release/examples/calls.wasm" calls
+on_two_nodes calls "$calls_wasm" calls
 text='content-type: text/plain; charset=utf-8'
 sum=$(printf 'file content' | sha256sum | cut -d' ' -f1)
+nobody=0000000000000000000000000000000000000000
 cat >"$work/want" <<EOF
+== GET /step: 200
+$text
+$nobody
+
+== GET /step: 200
+$text
+$nobody
+
 == POST /write: 200
 $text
 body the body
