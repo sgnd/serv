@@ -119,6 +119,34 @@ func TestUnsignedLoadsDoNotExtendTheSign(t *testing.T) {
 	}
 }
 
+// A program that changes its own code runs the new code after fence.i, also
+// when a copy of the machine has the page of the code too. What the fields of
+// fence.i hold does not matter.
+func TestChangedCodeRunsAfterFenceI(t *testing.T) {
+	const (
+		reserved = 0xffff970f // fence.i with rd (a4), rs1 and the constant set
+		a4       = 14
+	)
+	for _, fence := range []uint32{0x0000100f, reserved} {
+		code := []uint32{addi(a0, a0, 1), sType(0, t1, t0, 2), fence, jal(zero, -12)}
+		for name, m := range map[string]*Machine{"bare": boot(t, program(code...), ""), "linux": linuxMachine(code...)} {
+			m.X[t0], m.X[t1], m.X[a0], m.X[a4] = m.PC, uint64(addi(a0, a0, 100)), 0, 7
+			m.Step()
+			other := &Machine{Linux: m.Linux, PC: m.PC, X: m.X, threads: []thread{{}}}
+			other.share(m)
+			for range 4 {
+				m.Step()
+			}
+			if m.Halt != Running || m.X[a0] != 101 || m.X[a4] != 7 {
+				t.Errorf("%s, %#x: halt %d, a0 is %d, want 101; a4 is %d, want 7", name, fence, m.Halt, m.X[a0], m.X[a4])
+			}
+			if in, _ := other.read(m.X[t0], 4); uint32(in) != code[0] {
+				t.Errorf("%s, %#x: the copy of the machine has the changed code %#x", name, fence, in)
+			}
+		}
+	}
+}
+
 func TestEncodingsTheMachineDoesNotHave(t *testing.T) {
 	for name, in := range map[string]uint32{
 		"slli with bit 26 set":      iType(0x800|1, t0, 1, a0, 0x13),
@@ -133,7 +161,7 @@ func TestEncodingsTheMachineDoesNotHave(t *testing.T) {
 		"store with funct3 4":       sType(0, t1, t0, 4),
 		"branch with funct3 2":      bType(8, t1, t0, 2),
 		"jalr with funct3 1":        iType(0, t0, 1, a0, 0x67),
-		"fence.i":                   0x0000100f,
+		"fence with funct3 2":       0x0000200f,
 		"csr instruction":           0x00101073,
 		"compressed instruction":    0x00000001,
 		"atomic instruction (lr.d)": 0x1002b52f,

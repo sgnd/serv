@@ -68,8 +68,9 @@ machine, ended in the same hash of the whole machine, with the clock and
 the random source fixed by the machine. That probe used an existing
 emulator; it is not part of Serv.
 
-Serv's own machine has started in `internal/rv`: a RISC-V computer (RV64IM)
-written from scratch. It has no clock, no random source and no devices. Its
+Serv's own machine has started in `internal/rv`: a RISC-V computer (RV64IM,
+and `fence.i`) written from scratch. Each step reads its instruction from
+memory, so a program that changes its own code runs the new code at once. It has no clock, no random source and no devices. Its
 input is placed in memory before it starts and its output is the memory it
 names when it exits. Its whole state (registers and a Merkle tree over 4 GiB
 of memory) has one hash, and a program that breaks the rules halts with the
@@ -85,7 +86,7 @@ step on the EVM chain and returns the hash before and after. So:
    tests; about 40 for a trillion).
 2. The contract runs that one step. Whoever's hash it does not give is wrong.
 
-Checked on a local chain: two whole programs and 3,786 single instructions
+Checked on a local chain: two whole programs and 3,814 single instructions
 (every operation with operands at the edges; loads and stores of every size,
 across leaves and pages, at and past the end of memory) give the same hash
 in Go and in the contract, and a changed proof is refused. Breaking one
@@ -134,8 +135,14 @@ and leaves nothing a node could answer differently:
 
 Linux mode adds to the instruction set what compiled programs use: the
 short (compressed) instructions, atomics, and floating point with one
-canonical NaN and, in arithmetic, the default rounding only. The hash of a machine in Linux
-mode covers the float registers, every thread, every process with what it has open, and the clock.
+canonical NaN, all five roundings and the exception flags. Floating point is
+worked out in whole numbers, and the exception flags come from what a rounding
+cut off: the flags of the node's own processor are never read and its rounding
+is never set, so they cannot differ. Only a square root starts from the one the
+processor gives, which IEEE 754 fixes to the last digit, and is then checked in
+whole numbers. The hash of a machine in Linux
+mode covers the float registers, the flags and the rounding mode of each
+thread, every thread, every process with what it has open, and the clock.
 
 `internal/cgi` makes such a program an app of a node: one run for every
 request, in the form of CGI (RFC 3875), with the app's stored values as the
@@ -236,10 +243,9 @@ each and 256 locks on a file; a sleep that a signal ends does not tell the time
 that was left, and `wait4` tells no use of time or memory.
 
 Not there yet: the judge on the chain does not know Linux mode (a result of
-a Linux program cannot be disputed), connections out of a program to another computer, the
-official RISC-V tests, a claim bound to an app's log (today the two sides
-are given the same program by hand), who may be a node for which app, and
-payment.
+a Linux program cannot be disputed), connections out of a program to another computer, a
+claim bound to an app's log (today the two sides are given the same program by
+hand), who may be a node for which app, and payment.
 
 ### WebAssembly apps
 

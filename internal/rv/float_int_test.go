@@ -8,7 +8,7 @@ import (
 )
 
 // A whole number becomes a float as big numbers say it must, in every
-// rounding mode and width.
+// rounding mode and width, and the flag says when it is not the same number.
 func TestFromIntInEveryMode(t *testing.T) {
 	modes := []big.RoundingMode{big.ToNearestEven, big.ToZero, big.ToNegativeInf, big.ToPositiveInf, big.ToNearestAway}
 	values := []uint64{0, 1, 1<<24 + 1, 1<<25 + 2, 1<<53 + 1, 1<<54 + 2, 3<<53 + 3, 1 << 63, math.MaxUint64, math.MaxUint64 - 1023}
@@ -18,15 +18,21 @@ func TestFromIntInEveryMode(t *testing.T) {
 	}
 	for _, v := range values {
 		for rm, mode := range modes {
-			for _, digits := range []int{24, 53} {
+			for _, f := range []*format{&single, &double} {
 				for _, negative := range []bool{false, true} {
 					x := new(big.Float).SetPrec(64).SetUint64(v)
 					if negative && v != 0 {
 						x.Neg(x)
 					}
-					want, _ := new(big.Float).SetMode(mode).SetPrec(uint(digits)).Set(x).Float64()
-					if got := fromInt(negative && v != 0, v, digits, uint32(rm)); got != want {
-						t.Fatalf("%d (negative %v) to %d digits in mode %d: %v, want %v", v, negative, digits, rm, got, want)
+					rounded := new(big.Float).SetMode(mode).SetPrec(f.digits).Set(x)
+					want, _ := rounded.Float64()
+					number, flags := f.fromInt(negative && v != 0, v, uint32(rm))
+					got := math.Float64frombits(number)
+					if f == &single {
+						got = float64(math.Float32frombits(uint32(number)))
+					}
+					if got != want || flags != flagNX*b2u(rounded.Cmp(x) != 0) {
+						t.Fatalf("%d (negative %v) to %d digits in mode %d: %v with flags %#x, want %v", v, negative, f.digits, rm, got, flags, want)
 					}
 				}
 			}

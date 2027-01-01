@@ -1,5 +1,5 @@
-// Package rv is serv's deterministic machine: a RISC-V computer (RV64IM)
-// written from scratch. Given the same memory it takes the same steps on
+// Package rv is serv's deterministic machine: a RISC-V computer (RV64IM and
+// fence.i) written from scratch. Given the same memory it takes the same steps on
 // every node, and its whole state has one hash. Two nodes that disagree
 // about a result can therefore narrow the disagreement down to one step, and
 // one step is small enough for a contract to run again: contracts/ServStep.sol
@@ -713,8 +713,8 @@ func (m *Machine) Step() {
 			return
 		}
 		result = v
-	case 0x0f: // FENCE: one hart, nothing to order
-		if f3 != 0 {
+	case 0x0f: // FENCE and FENCE.I: one hart, and every step reads its instruction from memory
+		if f3 > 1 {
 			m.fault(FaultInstr)
 			return
 		}
