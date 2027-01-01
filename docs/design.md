@@ -366,7 +366,8 @@ what it has.
 
 A list counts as one value, however long it is: its messages are beside each
 other in the tree of the state, and are cut off in one piece. A list that ran
-out and is filled again before its turn came begins as a new one.
+out and is filled again before its turn came begins as a new one. A list that is
+emptied leaves the state with its last message.
 
 To find what ran out, a machine keeps the values that do in the order of their
 seconds. That order is made from the values, so it is not in the root, and it
@@ -377,7 +378,10 @@ towards the 64 MiB a request may write.
 There is no switch for this in the log. A node built before it keeps what ran
 out, so its root is another from the first value on that runs out, and so are
 the steps of what looks through all stored values (`KEYS`, a folder that is
-listed). Build all nodes of an app from a version that has it.
+listed). A command on one string that ran out, such as `GET`, takes steps for its
+bytes while it is stored and none for them once it is taken out, so a node built
+before counts other steps there too. And it keeps a short record of a list that
+was emptied. Build all nodes of an app from a version that has it.
 
 ## A safe update
 
