@@ -297,6 +297,8 @@ curl http://127.0.0.1:7377/_serv/status                            # entries app
 curl -X PUT -d 'meow' http://127.0.0.1:7377/_serv/s3/photos/cat.txt   # object cat.txt in bucket photos
 ```
 
+A blob is at most 16 MiB. One above 48 KiB goes over several entries, each a paid transaction, and is there when the last one is: whole, or not at all. When an upload stops, give the same file again (`--data-binary @file` with `curl`): what was written in the last day is not paid for twice. An account writes one such blob at a time, so do not upload from two nodes with one account at once. What 1 MiB costs: "Large blobs" in [`docs/design.md`](docs/design.md).
+
 A cached value is gone after its `ttl`, in seconds, and the writes that follow take it out of the state, so a cache does not grow with its age.
 
 The S3 API is at `/_serv/s3` of the same address, in path style: `/_serv/s3/<bucket>/<key>`. Signatures are not checked. What of it works, and what the `aws` command was tried with, is in [`docs/compatibility.md`](docs/compatibility.md).
@@ -445,7 +447,9 @@ The SQL database is there over HTTP too, at the
 address in `SERV_URL` (`http://127.0.0.1:7378`), with the same two calls a
 client outside uses: `POST /_serv/sql` for a statement that writes,
 `POST /_serv/sql/query` for one that reads, the body
-`{"sql":"...","args":[...]}` (`examples/notes-server`). Nothing leaves the
+`{"sql":"...","args":[...]}` (`examples/notes-server`). Blobs are there as
+well, each up to 523,776 bytes: `POST /_serv/blob` keeps the body and answers
+with its address, `GET /_serv/blob/<address>` reads it. Nothing leaves the
 machine for it: every node gives the same answer. What the statements of
 one request write is kept together when the request is answered, and
 dropped together when the program ends, does not answer in time, or the

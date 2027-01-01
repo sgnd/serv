@@ -14,7 +14,7 @@ Think of a recipe book nobody can change, and cooks. Any cook who follows the sa
 - A **node** is a cook. It reads the log from the start and computes the state of every service and of the app. Two nodes that read the same log hold the same state, byte for byte.
 - The app's code is in the log too. A new node needs only the chain's address to run the app, and for a private one a key its owner named.
 
-An entry holds at most 48 KiB of code, so code goes to the log in parts and a last entry, the commit, makes it the app. Each part names the SHA-256 of the whole code and where in it the part goes; the part at 0 begins a deploy and drops the parts an earlier one left. A part or a commit that does not follow the deploy begun last is refused and changes nothing. So of two deploys at once the one that began last is the app, whole, and the other fails at its next entry. This costs 34 to 37 bytes a part, and up to 4 for the size in the commit.
+An entry holds at most 48 KiB of code, so code goes to the log in parts and a last entry, the commit, makes it the app. Each part names the SHA-256 of the whole code and where in it the part goes; the part at 0 begins a deploy and drops the parts an earlier one left. A part or a commit that does not follow the deploy begun last is refused and changes nothing. So of two deploys at once the one that began last is the app, whole, and the other fails at its next entry. This costs 34 to 37 bytes a part, and up to 4 for the size in the commit. A blob above 48 KiB goes to the log by the same mechanism: see "Large blobs".
 
 | Part | Where | What it does |
 |---|---|---|
@@ -345,11 +345,92 @@ block, so one that answers right is enough. Without `confirmations` that is the
 newest block, which a chain can take back. A private app is checked by those who can read it, since a hash in
 the open would let everybody test a guess.
 
+## Large blobs
+
+A blob above 48 KiB goes over several entries, as the code of an app does, and
+with the same code of the state machine (`internal/state/parts.go`). Each entry
+is a part. It names the SHA-256 of the whole blob, the size of the whole, and
+where in it the part goes.
+
+| Question | Answer |
+|---|---|
+| When is the blob there | With the entry that holds its last part. The node puts the parts together and checks the hash of the whole. Before that a reader finds nothing. When the hash is another one there is no blob, and the parts are dropped. There is no commit after the last part: a blob does nothing when it comes, so one transaction less is paid |
+| Who writes where | The code of an app has one place for its parts, since an app runs one code. For blobs each account that may write has a place of its own. So no account can add to, replace or end the upload of another, also when both write the same blob |
+| What follows what | The part at 0 begins an upload, and drops what the same account left of an earlier one. Any other part has to go on where the last one of its account ended. Else it is refused and changes nothing |
+| Parts that are never completed | They run out 86,400 seconds after the block of the last part, by the rule of "What runs out": nobody sees them from that second on, and an entry after it takes them out, the same one on every node. All parts of an upload count as one value there, and go in one piece |
+| Trying again | The node waits until all that its account sent has a block, looks which parts are in the state, compares them with the data, and writes only the others. A blob that is there already is not written again. An upload that began goes on when the client goes away |
+
+The limits, and why these:
+
+| Limit | Number | Why |
+|---|---|---|
+| One blob | 16 MiB, 342 entries | The size of the largest object of the S3 API. When every entry waits for a block of Ethereum (12 seconds), that is more than an hour |
+| Parts that wait | One blob for each account that may write, so at most 16 MiB for each | The owner of the app decides who may write. There is no limit for all accounts together: with one, some accounts could fill it and keep the others out. And it would save a node nothing: the same bytes, at the same price, can be kept for good as small blobs |
+| Time parts are kept | A day after the last one | Long enough for a person to see that an upload stopped. Each part begins the day anew, so a slow chain does not matter |
+| Memory to put a blob together | 32 MiB: the parts and the whole. A node that has the log to read does it for one blob at a time | Follows from the 16 MiB. A question that is answered meanwhile from an older picture of the state keeps the parts until it ends |
+
+A node writes one large blob after the other, since a second one of its account
+would drop the parts of the first. Two nodes that write with one account do
+disturb each other: the upload that began first ends with an error (409).
+
+Two ways that were there stay as they are. A file of a site, and an object of the
+S3 API, is a list of blobs of at most 48 KiB. Each of these is whole by
+itself, so an upload that stopped goes on, and equal pieces of two files are
+kept and paid for once. As one large blob they would lose the second, and
+every site that is on a chain would be paid for again. So `serv up` and
+`serv deploy` put files of any size a site may have on the chain as before.
+
+What an app keeps while it answers a request is a part of that request, and in
+no entry of its own. A Linux program keeps a blob of up to 523,776 bytes with
+`POST /_serv/blob`, and reads one of that size: it is what one answer on a
+connection inside the machine holds. An app of WebAssembly keeps 48 KiB at a
+time, as before: more would be another meaning of a call that is there. It can
+read larger ones that came from outside.
+
+### What a blob costs
+
+**These numbers are calculated, not measured.** The test `TestTheGasOfABlob`
+keeps 1 MiB through a node on a local chain and prints the gas the chain
+counted; CI runs it in the job `chain`, in the step "The gas of a blob of 1
+MiB".
+
+1 MiB is 22 transactions: 21 parts of 49,152 bytes and one of 16,384. The
+calculation takes the dearest data, without a byte of zero, of a public app:
+
+| Part | Gas | Rule |
+|---|---|---|
+| 22 transactions | 462,000 | 21,000 each |
+| The data as calldata | 41,943,040 | 1,048,576 bytes, 40 each: the least a transaction with much data pays since EIP-7623 (Ethereum has it since the upgrade Prague). A byte of zero is 10 |
+| What is around the data | 90,110 | 3,608 bytes of the calls, most of them zero |
+| **Together** | **42,495,150** | about 40.5 gas a byte |
+
+Under that rule the log and the work of the contract add nothing: a transaction
+pays the larger of two sums, and the other one is smaller. That other sum is
+what a chain without EIP-7623 takes:
+
+| Part | Gas | Rule |
+|---|---|---|
+| 22 transactions | 462,000 | 21,000 each |
+| The data as calldata | 16,777,216 | 1,048,576 bytes, 16 each (EIP-2028); a byte of zero is 4 |
+| The data in the event | 8,388,608 | 8 a byte |
+| The rest | about 1,600,000 | An estimate: the SHA-256 and the memory of the contract, its storage, the topics, and what is around the data |
+| **Together** | **about 27,200,000** | |
+
+The cost grows with the size: 16 MiB takes 16 times as much. Data with zeros
+costs less. An entry of a private app is at most 6.25% and 49 bytes larger, and
+costs that much more.
+
+To get a price, ask the chain for its price of gas (`eth_gasPrice`, or
+`cast gas-price`), and multiply: gas × price in gwei ÷ 1,000,000,000 is the cost
+in the coin of the chain. At 1 gwei the 42.5 million gas above are 0.0425 of the
+coin; that is arithmetic, not the price of any chain. Some layer 2 chains take a
+fee for data beside the gas, which is not in it: look it up for the chain.
+
 ## What runs out
 
 A value of the cache, and every name a client of Redis gives a time to live
 (strings, hashes, sets, sorted sets, lists), has the second at which it runs
-out in it. Two rules hold for every log from its first entry:
+out in it. So have the parts of a large blob that is not whole yet. Two rules hold for every log from its first entry:
 
 - **From that second on nobody sees it.** Every read compares that second with
   the time it reads at: for an entry the time of its block, for a question the
