@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/sgnd/serv/internal/chain"
@@ -44,6 +45,44 @@ func TestOneStateOnEveryComputer(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "3f258808b0a6c58ad510a29cd7446075c7ef4b7b08cf11eb906ce580352a6078"
+	root := n.Status().Root
+	if got := hex.EncodeToString(root[:]); got != want {
+		t.Errorf("the state is %s, want %s", got, want)
+	}
+}
+
+// One log in which more ran out than one entry takes out gives one state on
+// every kind of computer. What goes first, and how many, is in this value: when
+// it changes, nodes of the version before do not agree with those of this one.
+func TestOneStateOfWhatRanOut(t *testing.T) {
+	ctx := context.Background()
+	now := uint64(1_700_000_000)
+	n := New(&chain.Mem{Now: func() uint64 { return now }}, chain.AppID{1}, chain.Address{2}, nil)
+	var commands [][][]byte
+	say := func(line string) {
+		var words [][]byte
+		for _, w := range strings.Fields(line) {
+			words = append(words, []byte(w))
+		}
+		commands = append(commands, words)
+	}
+	for i := range 150 {
+		say(fmt.Sprintf("SET z%03d v EX 4", i))
+		say(fmt.Sprintf("SET a%03d v EX 5", i))
+	}
+	for _, line := range []string{"RPUSH l x y", "EXPIRE l 5", "HSET h f v", "EXPIRE h 5", "RPUSH emptied x", "LPOP emptied", "SET stays v"} {
+		say(line)
+	}
+	if _, err := n.Write(ctx, state.EncodeRedis(commands)); err != nil {
+		t.Fatal(err)
+	}
+	now += 5
+	if _, err := n.Write(ctx, state.EncodeKVSet("k", []byte("v"))); err != nil { // takes out 256 of 302
+		t.Fatal(err)
+	}
+	// PLACEHOLDER: the value of the first run of CI goes here, once both kinds
+	// of processors gave the same. Until then this test fails and says it.
+	const want = "PLACEHOLDER"
 	root := n.Status().Root
 	if got := hex.EncodeToString(root[:]); got != want {
 		t.Errorf("the state is %s, want %s", got, want)

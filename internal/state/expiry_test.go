@@ -184,6 +184,75 @@ func TestAnEntryTakesOutSoMany(t *testing.T) {
 	}
 }
 
+// What ran out first goes first. Of one second it is the order of the keys in
+// the state: cached values, then lists, then hashes, each by name. Which are
+// left is written out here: it is a rule of the log.
+func TestWhatRanOutFirstGoesFirst(t *testing.T) {
+	m, do := commanded(t)
+	lines := []string{"HSET h f v", "EXPIRE h 5", "RPUSH l x", "EXPIRE l 5"}
+	for i := range 150 {
+		lines = append(lines, fmt.Sprintf("SET a%03d v EX 5", 149-i), fmt.Sprintf("SET z%03d v EX 4", i))
+	}
+	do(1, lines...)
+	apply(t, m, 6, nothing) // all 302 ran out: z000 to z149 at 5, the others at 6
+	var left, want []string
+	for k := range m.data.from("") {
+		left = append(left, k)
+	}
+	for i := 106; i < 150; i++ { // 150 and the 106 before these are gone
+		want = append(want, fmt.Sprintf("c\x00a%03d", i))
+	}
+	want = append(want, "m\x00l", "q\x00l\x00\x00\x00\x00\x00\x00\x00\x00\x00", "r\x00h")
+	if !slices.Equal(left, want) {
+		t.Errorf("left are %q, want %q", left, want)
+	}
+	if err := whole(m); err != nil {
+		t.Error(err)
+	}
+	apply(t, m, 6, nothing)
+	if m.data.len != 0 {
+		t.Errorf("%d values are left after the next entry", m.data.len)
+	}
+}
+
+// A list that is emptied leaves nothing, however it is emptied, and a list
+// that is made of its only item again keeps its time.
+func TestAnEmptiedListLeavesNothing(t *testing.T) {
+	for name, entries := range map[string][][]byte{
+		"LPOP":  {EncodeRedis([][][]byte{redisWords("RPUSH l a b"), redisWords("EXPIRE l 60"), redisWords("LPOP l 2")})},
+		"RPOP":  {EncodeRedis([][][]byte{redisWords("LPUSH l a")}), EncodeRedis([][][]byte{redisWords("RPOP l")})},
+		"LTRIM": {EncodeRedis([][][]byte{redisWords("RPUSH l a b")}), EncodeRedis([][][]byte{redisWords("LTRIM l 5 9")})},
+		"LREM":  {EncodeRedis([][][]byte{redisWords("RPUSH l a a")}), EncodeRedis([][][]byte{redisWords("LREM l 0 a")})},
+		"LMOVE": {EncodeRedis([][][]byte{redisWords("RPUSH l a")}), EncodeRedis([][][]byte{redisWords("LMOVE l to LEFT LEFT"), redisWords("LPOP to")})},
+		"HTTP":  {EncodeQueuePush("l", []byte("a")), EncodeQueuePush("l", []byte("b")), EncodeQueuePop("l"), EncodeQueuePop("l")},
+	} {
+		m := &Machine{}
+		for _, e := range entries {
+			apply(t, m, 1, e)
+		}
+		if m.Root() != (&Machine{}).Root() || m.data.len != 0 {
+			t.Errorf("%s: %d values are left", name, m.data.len)
+		}
+		if err := whole(m); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	m := &Machine{}
+	apply(t, m, 1, EncodeQueuePush("l", []byte("a")))
+	o := callOn(m, 1)
+	if v, ok, err := o.QueuePop("l", 9); err != nil || !ok || string(v) != "a" {
+		t.Fatalf("%q, %v, %v", v, ok, err)
+	}
+	o.commit()
+	if m.Root() != (&Machine{}).Root() {
+		t.Error("a call that emptied it left something")
+	}
+	_, do := commanded(t)
+	if got := do(1, "RPUSH l a", "EXPIRE l 60", "LMOVE l l LEFT RIGHT", "TTL l", "LRANGE l 0 -1"); got != ":1 :1 $1 a :60 *1 $1 a " {
+		t.Errorf("a list moved onto itself: %s", got)
+	}
+}
+
 // caching is an app that caches a value for 5 seconds, and fails when it is
 // told to.
 type caching struct{}
@@ -411,15 +480,33 @@ func TestNobodySeesWhatRanOut(t *testing.T) {
 	}
 }
 
-// BenchmarkExpire is the work that ran out values can add to one entry, among
-// a million of them.
+// BenchmarkExpire is the work that values which run out add, among a million of
+// them: what one entry may take out unpaid, and a write that runs out beside one
+// that stays. A write and the taking out of it are to stay below its price, see
+// WriteSteps: 1,200 steps of about 10 ns. Run it on a quiet machine before a
+// release.
+//
+//	go test -run xxx -bench Expire ./internal/state
 func BenchmarkExpire(b *testing.B) {
 	var full flat
 	for i := range 1_000_000 {
 		full.set(fmt.Sprintf("%s%08d", pCache, i*7919%1_000_000), binary.BigEndian.AppendUint64(nil, uint64(i)))
 	}
-	for b.Loop() {
-		f := full
-		f.expire(never, expireEach)
+	b.Run("take out 256", func(b *testing.B) {
+		for b.Loop() {
+			f := full
+			f.expire(never, expireEach)
+		}
+	})
+	for _, c := range []struct {
+		name string
+		end  uint64
+	}{{"a write that stays", never}, {"a write that runs out", 500_000}} {
+		b.Run(c.name, func(b *testing.B) {
+			for i := 0; b.Loop(); i++ {
+				f := full
+				f.set(fmt.Sprintf("%snew%08d", pCache, i), binary.BigEndian.AppendUint64(nil, c.end))
+			}
+		})
 	}
 }
