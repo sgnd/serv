@@ -297,6 +297,8 @@ curl http://127.0.0.1:7377/_serv/status                            # entries app
 curl -X PUT -d 'meow' http://127.0.0.1:7377/_serv/s3/photos/cat.txt   # object cat.txt in bucket photos
 ```
 
+A cached value is gone after its `ttl`, in seconds, and the writes that follow take it out of the state, so a cache does not grow with its age.
+
 The S3 API is at `/_serv/s3` of the same address, in path style: `/_serv/s3/<bucket>/<key>`. Signatures are not checked. What of it works, and what the `aws` command was tried with, is in [`docs/compatibility.md`](docs/compatibility.md).
 
 ### Writing an app
