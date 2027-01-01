@@ -256,8 +256,8 @@ contract ServStep {
                 if (d.f7 == 1) (d.result, ok) = _muldiv32(d.f3, d.rs1, d.rs2);
                 else (d.result, ok) = _alu32(d.f3, d.f7, d.rs1, d.rs2, d.rs2 & 0x1f, false);
             } else if (d.opcode == 0x0f) {
-                if (d.f3 != 0) return FAULT_INSTR;
-                d.writes = false; // FENCE: one hart, nothing to order
+                if (d.f3 > 1) return FAULT_INSTR;
+                d.writes = false; // FENCE, FENCE.I: one hart, no cache of instructions
             } else if (d.opcode == 0x73) {
                 if (ins != 0x73) return FAULT_INSTR;
                 if (m.x[17] != 0) return FAULT_CALL;

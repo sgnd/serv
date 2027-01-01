@@ -18,7 +18,7 @@ func TestAHandlerRunsAndReturns(t *testing.T) {
 	m := linuxMachine(ecallWord)
 	m.X[2] = 0x9000
 	m.handle(10, handlerAt, 0, 1<<11)
-	m.X[9], m.F[3] = 77, 5
+	m.X[9], m.F[3], m.FCSR = 77, 5, roundUp<<5|flagDZ
 	if got := sys(m, 129, 1, 10); got != 10 || m.PC != handlerAt || m.X[1] != returnAt || m.X[2] >= 0x9000 || m.X[2]%16 != 0 {
 		t.Fatalf("a0 %d at %#x, returns to %#x, stack %#x", got, m.PC, m.X[1], m.X[2])
 	}
@@ -26,7 +26,7 @@ func TestAHandlerRunsAndReturns(t *testing.T) {
 		t.Errorf("mask %#x", mask)
 	}
 	stack := m.X[2]
-	m.X[9], m.F[3] = 1, 1
+	m.X[9], m.F[3], m.FCSR = 1, 1, flagNV
 	// The same signal waits while its handler runs.
 	m.PC = 0x1000
 	if sys(m, 129, 1, 10); m.PC != 0x1004 {
@@ -42,8 +42,8 @@ func TestAHandlerRunsAndReturns(t *testing.T) {
 	m.PC = returnAt
 	m.Step()
 	m.Step()
-	if m.PC != 0x1004 || m.X[9] != 77 || m.F[3] != 5 || m.X[2] != 0x9000 || m.X[10] != 0 || m.threads[0].mask != 0 {
-		t.Errorf("it goes on at %#x with %d, %d, stack %#x, answer %d", m.PC, m.X[9], m.F[3], m.X[2], int64(m.X[10]))
+	if m.PC != 0x1004 || m.X[9] != 77 || m.F[3] != 5 || m.FCSR != roundUp<<5|flagDZ || m.X[2] != 0x9000 || m.X[10] != 0 || m.threads[0].mask != 0 {
+		t.Errorf("it goes on at %#x with %d, %d, %#x, stack %#x, answer %d", m.PC, m.X[9], m.F[3], m.FCSR, m.X[2], int64(m.X[10]))
 	}
 }
 

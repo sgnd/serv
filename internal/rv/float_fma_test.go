@@ -11,14 +11,14 @@ import (
 func runFMA(t *testing.T, opcode uint32, a, b, c float32) float32 {
 	t.Helper()
 	m := linuxMachine(3<<27 | 2<<20 | 1<<15 | 4<<7 | opcode) // f4 from f1, f2 and f3
-	m.setS(1, a)
-	m.setS(2, b)
-	m.setS(3, c)
+	for i, v := range []float32{a, b, c} {
+		m.F[i+1] = boxed | uint64(math.Float32bits(v))
+	}
 	m.Step()
 	if m.Halt != Running {
 		t.Fatalf("%x stopped: %d", opcode, m.Halt)
 	}
-	return m.getS(4)
+	return math.Float32frombits(uint32(m.F[4]))
 }
 
 // The exact result lies so close to the middle of two singles that a double
@@ -82,7 +82,7 @@ func TestFusedSinglesAtTheEdges(t *testing.T) {
 // Big numbers, which hold every sum exactly, say the same.
 func TestFusedSinglesAgreeWithBigNumbers(t *testing.T) {
 	r := draw(7)
-	single := func() float32 {
+	drawn := func() float32 {
 		// Few digits set make sums that lie in the middle or next to it.
 		digits := uint32(r.Uint64()) & uint32(r.Uint64()) & (1<<23 - 1)
 		if r.IntN(2) == 0 {
@@ -96,11 +96,12 @@ func TestFusedSinglesAgreeWithBigNumbers(t *testing.T) {
 	}
 	exact := func(v float32) *big.Float { return new(big.Float).SetPrec(1000).SetFloat64(float64(v)) }
 	for range 200_000 {
-		a, b, c := single(), single(), single()
+		a, b, c := drawn(), drawn(), drawn()
 		sum := exact(a)
 		sum.Mul(sum, exact(b))
 		want, _ := sum.Add(sum, exact(c)).Float32()
-		if got := fmaS(a, b, c); got != want {
+		v, _ := single.fused(uint64(math.Float32bits(a)), uint64(math.Float32bits(b)), uint64(math.Float32bits(c)), roundEven)
+		if got := math.Float32frombits(uint32(v)); got != want {
 			t.Fatalf("%x * %x + %x: %x, want %x", a, b, c, got, want)
 		}
 	}

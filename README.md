@@ -455,10 +455,9 @@ then. An answer of the database to a
 program holds at most half a MiB.
 
 Not there yet for Linux programs: connections to anywhere else,
-programs that are not statically linked, vector instructions, and a float
-rounding mode other than the default. Random bytes a program asks for are
-the same in every run (every node must be able to repeat it): a program
-must not make secrets from them. A system call the machine does not know answers "not
+programs that are not statically linked, and vector instructions. Random
+bytes a program asks for are the same in every run (every node must be able to
+repeat it): a program must not make secrets from them. A system call the machine does not know answers "not
 there". The machine is far slower than a real processor: see the time a
 request may take, above.
 
@@ -559,7 +558,7 @@ anvil &
 SERV_TEST_RPC=http://127.0.0.1:8545 go test ./internal/evm
 ```
 
-After a change to `contracts/ServLog.sol`, run `forge build` and copy the new bytecode into `internal/evm/servlog.hex`; `TestBytecodeMatchesTheBuild` fails until you do. The same holds for `contracts/ServRent.sol` and `internal/evm/servrent.hex`.
+After a change to `contracts/ServLog.sol`, run `forge build` and copy the new bytecode into `internal/evm/servlog.hex`; `TestBytecodeMatchesTheBuild` fails until you do. The same holds for `contracts/ServRent.sol` and `internal/evm/servrent.hex`, and for the two contracts of the court, `ServStep.sol` and `ServCourt.sol`, in `internal/court`; there `TestEmbeddedCodeIsTheCurrentBuild` fails and prints the new bytecode.
 
 CI runs the tests for every change on two kinds of processors, and on one of them the contracts, the tests on a chain, the race detector for the packages where it matters most, and the fuzz tests. The full run with the race detector belongs to a release. CI also compares the commands of Redis with a real one (Redis 8.10), walks the built command through the workflows above on a local chain, all but a compose file and the court (`scripts/walk.sh path/to/serv`, with `anvil` running; the script says why those two are left out), holds the size of the build and the start time of `serv version` to limits (`scripts/budgets.sh`), scans for secrets (`scripts/secret-scan.sh`: the new commits of a pull request, and on a push to `main` or a `v*` tag those since the last `v*` tag), and rehearses a release with a rollback to the one before. The two scripts run on Linux only. Mutation testing of the code that decides who may read or write (`.github/mutation-targets.txt`) is not in CI: run `scripts/mutation.sh` on your own computer; it waits for a gate that gives it room, and writes its results outside the repository. [AGENTS.md](AGENTS.md) has the rules of the code; [skills/serv/SKILL.md](skills/serv/SKILL.md) teaches an AI agent to use Serv (copy the folder to where your agent keeps its skills).
 

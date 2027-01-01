@@ -40,8 +40,9 @@ func TestEmbeddedCodeIsTheCurrentBuild(t *testing.T) {
 		if err := json.Unmarshal(raw, &artifact); err != nil {
 			t.Fatal(err)
 		}
-		if strings.TrimPrefix(artifact.Bytecode.Object, "0x") != strings.TrimSpace(embedded) {
-			t.Errorf("the embedded code of %s is not the current build of %s.sol", name, name)
+		// The build is told too, for whoever has no forge to make it.
+		if built := strings.TrimPrefix(artifact.Bytecode.Object, "0x"); built != strings.TrimSpace(embedded) {
+			t.Errorf("the embedded code of %s is not the current build of %s.sol; that is:\n%s", name, name, built)
 		}
 	}
 }

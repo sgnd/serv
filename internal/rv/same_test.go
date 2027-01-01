@@ -10,7 +10,9 @@ import (
 
 // Every kind of computer gives the same results, also for numbers with a
 // point: CI runs this on two kinds of processors. The value changes only
-// when the machine itself does, and then old logs give another state too.
+// when the machine itself does, and then old logs give another state too. It
+// was worked out outside of Go, by the script that testdata/floats.txt tells
+// of, which takes the same steps with exact fractions.
 func TestTheSameOnEveryComputer(t *testing.T) {
 	r := draw(1)
 	opcodes := []uint32{0x53, 0x53, 0x53, 0x53, 0x43, 0x47, 0x4b, 0x4f, 0x33, 0x3b, 0x13, 0x1b}
@@ -55,10 +57,10 @@ func TestTheSameOnEveryComputer(t *testing.T) {
 		}
 		h.Write(binary.BigEndian.AppendUint64(all, m.FCSR))
 	}
-	if ran < 80_000 {
+	if ran < 130_000 {
 		t.Errorf("only %d instructions mean something", ran)
 	}
-	const want = "513aef1ca04aa75ccf7e593344a61405e2a6c7396181ab0ea12bcda57856fa28"
+	const want = "d5eaeecbae9fbb09329b7910824de787f646d01f387113e1159f73add417a92e"
 	if got := hex.EncodeToString(h.Sum(nil)); got != want {
 		t.Errorf("%d instructions give %s, want %s", ran, got, want)
 	}
