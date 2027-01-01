@@ -16,6 +16,7 @@ import (
 	"maps"
 	"math/big"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -268,7 +269,7 @@ func (c *Client) unlearn(app chain.AppID, cur cursor) {
 func Dial(ctx context.Context, url, keyHex string, contract chain.Address) (*Client, error) {
 	c := &Client{
 		url:      url,
-		http:     &http.Client{Timeout: 30 * time.Second},
+		http:     &http.Client{Timeout: 30 * time.Second, Transport: redirects{}},
 		contract: contract,
 		cursors:  make(map[chain.AppID][]cursor),
 	}
@@ -1172,6 +1173,37 @@ func (c *Client) sign(payload []byte) (recovery int64, r, s *big.Int) {
 	return int64(sig[0] - 27), new(big.Int).SetBytes(sig[1:33]), new(big.Int).SetBytes(sig[33:65])
 }
 
+// errNoAddress means that what was given as the address of a node of the chain
+// is none. It does not repeat what was given.
+var errNoAddress = errors.New("the address of a node of the chain has to begin with http:// or https:// and name a host")
+
+// origin is the scheme, the host and the port of address: what messages and
+// logs call a node of the chain.
+func origin(address string) string {
+	u, err := url.Parse(address)
+	if err != nil || u.Host == "" { // the end of too many redirects may name a path alone
+		return "a node of the chain"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// redirects is the transport of a client. An answer that sends the client on
+// to something that is no address is an error here: that of net/http would
+// repeat what the answer named.
+type redirects struct{}
+
+func (redirects) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil || resp.StatusCode/100 != 3 {
+		return resp, err
+	}
+	if _, err := req.URL.Parse(resp.Header.Get("Location")); err != nil {
+		_ = resp.Body.Close() // nothing of it is read
+		return nil, errors.New("it sends the question on to something that is no address")
+	}
+	return resp, nil
+}
+
 // rpcError is an error that a node of the chain answered with.
 type rpcError struct {
 	method, message string
@@ -1191,12 +1223,16 @@ func (c *Client) rpc(ctx context.Context, out any, method string, params ...any)
 		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
-	if err != nil {
-		return err
+	if err != nil || req.URL.Host == "" || req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+		return errNoAddress
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
+		var failed *url.Error
+		if errors.As(err, &failed) {
+			failed.URL = origin(failed.URL) // after a redirect it is the address the question went to last
+		}
 		return fmt.Errorf("%s: %w", method, err)
 	}
 	defer resp.Body.Close()

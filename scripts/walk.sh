@@ -312,6 +312,8 @@ expect_exit 1 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app 
 has "serv verify of other code" "$(cat "$work/err")" "runs other code"
 expect_exit 1 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app guestbook "$work/guestbook.wasm"
 has "serv verify of a private app by a stranger" "$(cat "$work/err")" "the app is private"
+expect_exit 1 as stranger "$serv" verify -rpc http://127.0.0.1:1/some-path -contract "$contract" -app open "$work/guestbook.wasm"
+has "serv verify with a chain that does not answer" "$(cat "$work/err")" '"http://127.0.0.1:1": '
 ok "serv deploy without a node, serv manifest, serv verify"
 
 # --- serv rollback: what it would do first, then the code before is back, and
