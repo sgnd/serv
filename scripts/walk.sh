@@ -318,7 +318,7 @@ ok "serv deploy without a node, serv manifest, serv verify"
 # the data the newer code wrote stays. The newer code is the same guestbook
 # with a section of notes at its end, so its hash is another.
 cp "$work/guestbook.wasm" "$work/newer.wasm"
-printf '\000\005\004walk' >>"$work/newer.wasm"
+printf '\000\006\004walk1' >>"$work/newer.wasm"
 older=$(sha256sum "$work/guestbook.wasm" | cut -d' ' -f1)
 expect_exit 0 as owner env SERV_KEY=$key0 "$serv" deploy -f "$chain/deploy.yaml" -chain local -app open "$work/newer.wasm"
 has "serv deploy of newer code" "$(cat "$work/out")" "open: code deployed"
