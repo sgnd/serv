@@ -21,7 +21,7 @@ var nothing = EncodeKVDel("none")
 func endsOf(m *Machine) []string {
 	var ends []string
 	for k, v := range m.data.from("") {
-		at := map[string]int{"c\x00": 0, "r\x00": 1, "m\x00": 16}
+		at := map[string]int{"c\x00": 0, "r\x00": 1, "m\x00": 16, "o\x00": 48}
 		if from, ok := at[k[:2]]; ok && len(v) >= from+8 {
 			if end := string(v[from : from+8]); end != "\xff\xff\xff\xff\xff\xff\xff\xff" {
 				ends = append(ends, end+k)

@@ -3,6 +3,8 @@ package state
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"slices"
@@ -282,13 +284,19 @@ func (o *overlay) BlobGet(sum [32]byte) ([]byte, bool) {
 	return o.get(pBlob + string(sum[:]))
 }
 
-// BlobPut implements Services.
+// BlobPut implements Services. A call is one piece of work, whatever it writes:
+// its blob needs no parts, and may be larger than an entry.
 func (o *overlay) BlobPut(data []byte) ([32]byte, error) {
-	r, err := o.enter(EncodeBlobPut(data), 0)
-	if err != nil {
+	if len(data) > MaxBlob {
+		return [32]byte{}, fmt.Errorf("a blob of %d bytes is above the limit of %d", len(data), MaxBlob)
+	}
+	entry := binary.AppendUvarint([]byte{OpBlobPut}, uint64(len(data))) // and the data: it counts as from the log
+	if err := o.grows(len(entry) + len(data)); err != nil {
 		return [32]byte{}, err
 	}
-	return [32]byte(r.Value), nil
+	sum := sha256.Sum256(data)
+	o.put(pBlob+string(sum[:]), data)
+	return sum, nil
 }
 
 func (o *overlay) Get(key string) ([]byte, bool) {
