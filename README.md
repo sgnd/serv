@@ -396,10 +396,9 @@ then. An answer of the database to a
 program holds at most half a MiB.
 
 Not there yet for Linux programs: connections to anywhere else,
-programs that are not statically linked, vector instructions, and a float
-rounding mode other than the default. Random bytes a program asks for are
-the same in every run (every node must be able to repeat it): a program
-must not make secrets from them. A system call the machine does not know answers "not
+programs that are not statically linked, and vector instructions. Random
+bytes a program asks for are the same in every run (every node must be able to
+repeat it): a program must not make secrets from them. A system call the machine does not know answers "not
 there". The machine is far slower than a real processor: see the time a
 request may take, above.
 

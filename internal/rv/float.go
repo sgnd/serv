@@ -7,12 +7,12 @@ import (
 
 // Floating point (the F and D extensions), in Linux mode only. It is worked
 // out on the bits, in whole numbers: a result is the exact one rounded once,
-// and the exception flags follow from what the rounding cut off. The
-// processor of the node is never asked how it rounds or what it noticed, so
+// and the exception flags follow from what the rounding cut off. The flags of
+// the node's processor are never read and its rounding is never set, so
 // results and flags are the same on every kind of computer. Every NaN that
-// comes out is the one canonical NaN. Arithmetic is done in
-// round-to-nearest-even only; conversions to and from whole numbers have all
-// five rounding modes.
+// comes out is the one canonical NaN. Every instruction that rounds has all
+// five rounding modes; one that names a mode that does not exist, or finds it
+// in FCSR, is no instruction.
 
 const (
 	nan64 = 0x7ff8_0000_0000_0000
@@ -479,12 +479,11 @@ func (m *Machine) float(in uint32, rs1x uint64) (x uint64, toX bool, why uint64)
 	if mode == roundDynamic {
 		mode = uint32(m.FCSR >> 5 & 7)
 	}
-	rounds := mode <= roundAway  // such a mode exists
-	nearest := mode == roundEven // arithmetic is done in this one only
+	rounds := mode <= roundAway // such a mode exists
 	var v, flags uint64
 
 	if opcode != 0x53 { // a*b+c and its three relatives: -(a*b)+c, and both with -c
-		if !nearest {
+		if !rounds {
 			return 0, false, FaultInstr
 		}
 		c := f.in(m.F[in>>27])
@@ -502,7 +501,7 @@ func (m *Machine) float(in uint32, rs1x uint64) (x uint64, toX bool, why uint64)
 
 	switch f7 >> 2 {
 	case 0, 1, 2, 3, 11:
-		if !nearest || f7>>2 == 11 && r2 != 0 {
+		if !rounds || f7>>2 == 11 && r2 != 0 {
 			return 0, false, FaultInstr
 		}
 		switch f7 >> 2 {
@@ -536,9 +535,11 @@ func (m *Machine) float(in uint32, rs1x uint64) (x uint64, toX bool, why uint64)
 		v, flags = f.pick(a, b, f3 == 1)
 	case 8: // single to double and back
 		switch {
+		case !rounds:
+			return 0, false, FaultInstr
 		case f == &double && r2 == 0:
 			v, flags = f.from(&single, single.in(m.F[r1]), mode) // exact
-		case f == &single && r2 == 1 && nearest:
+		case f == &single && r2 == 1:
 			v, flags = f.from(&double, m.F[r1], mode)
 		default:
 			return 0, false, FaultInstr

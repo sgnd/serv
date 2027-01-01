@@ -163,3 +163,152 @@ func TestEachThreadHasItsOwnFlags(t *testing.T) {
 		t.Errorf("the thread that divided has the flags %#x", m.FCSR)
 	}
 }
+
+// A rounding mode that does not exist, in the instruction or in FCSR, is a
+// fault for whatever rounds, and nothing changes. What does not round does
+// not look at FCSR.
+func TestRoundingModesThatDoNotExist(t *testing.T) {
+	for name, op := range floatOps {
+		for _, way := range [][2]uint32{{5, 0}, {6, 0}, {roundDynamic, 5}, {roundDynamic, 6}, {roundDynamic, 7}, {roundZero, 7}} {
+			field, frm := way[0], way[1]
+			want := uint64(FaultInstr)
+			if !op.rounds {
+				field, want = 0, Running
+			} else if field == roundZero {
+				want = Running
+			}
+			m := linuxMachine(op.word | field<<12)
+			m.FCSR, m.X[4], m.F[4] = uint64(frm)<<5, 99, 99
+			if m.Step(); m.Halt != want {
+				t.Errorf("%s with mode %d and %d in the register: halt %d, want %d", name, field, frm, m.Halt, want)
+			}
+			if want != Running && (m.X[4] != 99 || m.F[4] != 99 || m.FCSR != uint64(frm)<<5) {
+				t.Errorf("%s with mode %d and %d in the register: the fault changed the machine", name, field, frm)
+			}
+		}
+	}
+}
+
+// hard draws a number that makes for close roundings: few digits are set, or
+// all but one, and the exponent is often near that of 1 or the smallest.
+func hard(r *draw, f *format) uint64 {
+	behind := int(f.digits) - 1
+	all := uint64(1)<<behind - 1
+	digits := r.Uint64() & all
+	switch r.IntN(5) {
+	case 0:
+		digits &= r.Uint64() & r.Uint64()
+	case 1:
+		digits = 1 << r.IntN(behind)
+	case 2:
+		digits = all ^ 1<<r.IntN(behind)
+	case 3:
+		digits = 0
+	}
+	exp := r.IntN(int(f.inf>>behind) + 1)
+	switch r.IntN(4) {
+	case 0:
+		exp = r.IntN(2)
+	case 1, 2:
+		exp = f.bias - behind - 3 + r.IntN(2*behind+6)
+	}
+	return f.sign*uint64(r.IntN(2)) | uint64(exp)<<behind | digits
+}
+
+// To the nearest even number is what the processor of this computer does, so
+// it has to say the same.
+func TestTheProcessorGivesTheNearestToo(t *testing.T) {
+	r := draw(3)
+	same := func(name string, got uint64, want float64, args ...uint64) {
+		t.Helper()
+		bits := math.Float64bits(want)
+		if want != want {
+			bits = nan64
+		}
+		if got != bits {
+			t.Errorf("%s of %x: %x, the processor says %x", name, args, got, bits)
+		}
+	}
+	sameSingle := func(name string, got uint64, want float32, args ...uint64) {
+		t.Helper()
+		bits := math.Float32bits(want)
+		if want != want {
+			bits = nan32
+		}
+		if got != uint64(bits) {
+			t.Errorf("%s of %x: %x, the processor says %x", name, args, got, bits)
+		}
+	}
+	for range 100_000 {
+		a, b, c := hard(&r, &double), hard(&r, &double), hard(&r, &double)
+		x, y, z := math.Float64frombits(a), math.Float64frombits(b), math.Float64frombits(c)
+		v, _ := double.add(a, b, roundEven)
+		same("fadd.d", v, x+y, a, b)
+		v, _ = double.multiply(a, b, roundEven)
+		same("fmul.d", v, x*y, a, b)
+		v, _ = double.divide(a, b, roundEven)
+		same("fdiv.d", v, x/y, a, b)
+		v, _ = double.root(a, roundEven)
+		same("fsqrt.d", v, math.Sqrt(x), a)
+		v, _ = double.fused(a, b, c, roundEven)
+		same("fmadd.d", v, math.FMA(x, y, z), a, b, c)
+		v, _ = single.from(&double, a, roundEven)
+		sameSingle("fcvt.s.d", v, float32(x), a)
+
+		a, b = hard(&r, &single), hard(&r, &single)
+		p, q := math.Float32frombits(uint32(a)), math.Float32frombits(uint32(b))
+		v, _ = single.add(a, b, roundEven)
+		sameSingle("fadd.s", v, p+q, a, b)
+		v, _ = single.multiply(a, b, roundEven)
+		sameSingle("fmul.s", v, p*q, a, b)
+		v, _ = single.divide(a, b, roundEven)
+		sameSingle("fdiv.s", v, p/q, a, b)
+		v, _ = single.root(a, roundEven)
+		sameSingle("fsqrt.s", v, float32(math.Sqrt(float64(p))), a) // rounded twice, which is exact for a root
+		v, _ = double.from(&single, a, roundEven)
+		same("fcvt.d.s", v, float64(p), a)
+		if t.Failed() {
+			return
+		}
+	}
+}
+
+// Down and up are two neighbours around the exact result when it is inexact,
+// and the same number when it is not. Every other mode gives one of the two.
+func TestRoundingsAreNeighbours(t *testing.T) {
+	r := draw(4)
+	for range 50_000 {
+		for _, f := range []*format{&single, &double} {
+			a, b, c := hard(&r, f), hard(&r, f), hard(&r, f)
+			for name, op := range map[string]func(mode uint32) (uint64, uint64){
+				"sum":      func(mode uint32) (uint64, uint64) { return f.add(a, b, mode) },
+				"product":  func(mode uint32) (uint64, uint64) { return f.multiply(a, b, mode) },
+				"quotient": func(mode uint32) (uint64, uint64) { return f.divide(a, b, mode) },
+				"root":     func(mode uint32) (uint64, uint64) { return f.root(a, mode) },
+				"fused":    func(mode uint32) (uint64, uint64) { return f.fused(a, b, c, mode) },
+			} {
+				var v, flags [5]uint64
+				for mode := range uint32(5) {
+					v[mode], flags[mode] = op(mode)
+				}
+				down, up, zero := v[roundDown], v[roundUp], v[roundUp]
+				if down&f.sign == 0 {
+					zero = down
+				}
+				good := v[roundZero] == zero
+				for mode := range v {
+					good = good && (v[mode] == down || v[mode] == up) && (flags[mode]^flags[0])&^(flagOF|flagUF) == 0
+				}
+				switch {
+				case flags[0]&flagNX != 0:
+					good = good && f.rank(up)-f.rank(down) == 1
+				case down != up: // a sum of 0
+					good = good && down == f.sign && up == 0
+				}
+				if !good {
+					t.Fatalf("%s of %x, %x, %x: %x with flags %x", name, a, b, c, v, flags)
+				}
+			}
+		}
+	}
+}

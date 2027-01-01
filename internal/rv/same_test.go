@@ -57,10 +57,10 @@ func TestTheSameOnEveryComputer(t *testing.T) {
 		}
 		h.Write(binary.BigEndian.AppendUint64(all, m.FCSR))
 	}
-	if ran < 80_000 {
+	if ran < 130_000 {
 		t.Errorf("only %d instructions mean something", ran)
 	}
-	const want = "68d5fc645440f47b21fa903482566ab3ee41a52b43e1db9dee24cd23b438d6b4"
+	const want = "d5eaeecbae9fbb09329b7910824de787f646d01f387113e1159f73add417a92e"
 	if got := hex.EncodeToString(h.Sum(nil)); got != want {
 		t.Errorf("%d instructions give %s, want %s", ran, got, want)
 	}

@@ -135,10 +135,12 @@ and leaves nothing a node could answer differently:
 
 Linux mode adds to the instruction set what compiled programs use: the
 short (compressed) instructions, atomics, and floating point with one
-canonical NaN and, in arithmetic, the default rounding only. Floating point is
+canonical NaN, all five roundings and the exception flags. Floating point is
 worked out in whole numbers, and the exception flags come from what a rounding
-cut off: the flags and the rounding of the node's own processor are never
-used, so they cannot differ. The hash of a machine in Linux
+cut off: the flags of the node's own processor are never read and its rounding
+is never set, so they cannot differ. Only a square root starts from the one the
+processor gives, which IEEE 754 fixes to the last digit, and is then checked in
+whole numbers. The hash of a machine in Linux
 mode covers the float registers, the flags and the rounding mode of each
 thread, every thread, every process with what it has open, and the clock.
 
@@ -240,10 +242,9 @@ each and 256 locks on a file; a sleep that a signal ends does not tell the time
 that was left, and `wait4` tells no use of time or memory.
 
 Not there yet: the judge on the chain does not know Linux mode (a result of
-a Linux program cannot be disputed), connections out of a program to another computer, the
-official RISC-V tests, a claim bound to an app's log (today the two sides
-are given the same program by hand), who may be a node for which app, and
-payment.
+a Linux program cannot be disputed), connections out of a program to another computer, a
+claim bound to an app's log (today the two sides are given the same program by
+hand), who may be a node for which app, and payment.
 
 ### WebAssembly apps
 
