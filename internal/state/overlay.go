@@ -14,15 +14,19 @@ import (
 type overlay struct {
 	m      *Machine
 	writes map[string][]byte
-	now    uint64 // the time of the call, for the SQL service
-	size   uint64 // bytes written so far, without the database
-	work   uint64 // see SQLWork
+	// gone are the queues of the machine that ran out and whose messages go,
+	// before the writes come: see flat.drop.
+	gone map[string]bool
+	now  uint64 // the time of the call, for the SQL service
+	size uint64 // bytes written so far, without the database
+	work uint64 // see SQLWork
 }
 
 var _ Services = (*overlay)(nil) // a runner asks the Store of a call for them
 
 // MaxWritten is the most bytes one call may write, the database aside: every
-// write counts, also one over another.
+// write counts, also one over another, and so does the place of a value that
+// runs out in the order of those.
 const MaxWritten = 64 << 20
 
 // grows counts n bytes that a call is about to write.
@@ -35,6 +39,9 @@ func (o *overlay) grows(n int) error {
 
 // commit makes the writes those of the machine.
 func (o *overlay) commit() {
+	for name := range o.gone {
+		o.m.data.drop(name)
+	}
 	for k, v := range o.writes {
 		if v == nil {
 			o.m.data.del(k)
@@ -146,7 +153,19 @@ func (o *overlay) get(key string) ([]byte, bool) {
 	if v, ok := o.writes[key]; ok {
 		return v, v != nil
 	}
+	if name, ok := strings.CutPrefix(key, pQueue); ok && o.gone[name[:len(name)-9]] { // NUL and the index
+		return nil, false
+	}
 	return o.m.get(key)
+}
+
+// drop is for a queue that ran out. The call itself wrote nothing to it: what
+// it writes has not run out.
+func (o *overlay) drop(name string) {
+	if o.gone == nil {
+		o.gone = map[string]bool{}
+	}
+	o.gone[name] = true
 }
 
 func (o *overlay) put(key string, value []byte) { o.writes[key] = append([]byte{}, value...) } // never nil: nil means deleted
@@ -218,9 +237,10 @@ func (o *overlay) List(prefix, after string, yield func(key string) bool) (looke
 }
 
 // enter carries out an entry for one of the services as a part of the call,
-// so that it takes, refuses and writes the same as from the log.
-func (o *overlay) enter(entry []byte) (Result, error) {
-	if err := o.grows(len(entry)); err != nil {
+// so that it takes, refuses and writes the same as from the log. beside is what
+// the machine holds for it beside its bytes.
+func (o *overlay) enter(entry []byte, beside int) (Result, error) {
+	if err := o.grows(len(entry) + beside); err != nil {
 		return Result{}, err
 	}
 	return serve(o, o.now, entry)
@@ -234,13 +254,13 @@ func (o *overlay) CacheSet(key string, value []byte, ttl uint64) error {
 	if ttl == 0 {
 		return errors.New("a cached value is kept for 1 second or more")
 	}
-	_, err := o.enter(EncodeCacheSet(key, value, ttl))
+	_, err := o.enter(EncodeCacheSet(key, value, ttl), endSize+len(pCache)+len(key))
 	return err
 }
 
 // QueuePush implements Services.
 func (o *overlay) QueuePush(name string, message []byte) error {
-	_, err := o.enter(EncodeQueuePush(name, message))
+	_, err := o.enter(EncodeQueuePush(name, message), 0)
 	return err
 }
 
@@ -251,7 +271,7 @@ func (o *overlay) QueuePop(name string, room int) ([]byte, bool, error) {
 			return message, true, nil
 		}
 	}
-	r, err := o.enter(EncodeQueuePop(name))
+	r, err := o.enter(EncodeQueuePop(name), 0)
 	return r.Value, r.Found, err
 }
 
@@ -262,7 +282,7 @@ func (o *overlay) BlobGet(sum [32]byte) ([]byte, bool) {
 
 // BlobPut implements Services.
 func (o *overlay) BlobPut(data []byte) ([32]byte, error) {
-	r, err := o.enter(EncodeBlobPut(data))
+	r, err := o.enter(EncodeBlobPut(data), 0)
 	if err != nil {
 		return [32]byte{}, err
 	}

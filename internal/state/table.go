@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// table is the flat map of a machine. A copy of it is a picture that stays
+// table is a map of a machine: see flat. A copy of it is a picture that stays
 // as it is, and is made at once however much there is: what changes the
 // table makes new nodes and leaves the old ones alone. So a question is
 // answered from a picture while the next entries are applied.
@@ -119,6 +119,28 @@ func join(a, b *node) *node {
 	c := *b
 	c.left = join(a, b.left)
 	return &c
+}
+
+// cut takes out the keys from start on and before end, which are this many. It
+// looks at no more nodes than a few values take, however many go.
+func (t *table) cut(start, end string, many int) {
+	before, rest := t.root.split(start)
+	_, after := rest.split(end)
+	t.root, t.len = join(before, after), t.len-many
+}
+
+// split makes two trees of one: the keys before key, and the others.
+func (n *node) split(key string) (before, others *node) {
+	if n == nil {
+		return nil, nil
+	}
+	c := *n
+	if n.key < key {
+		c.right, others = n.right.split(key)
+		return &c, others
+	}
+	before, c.left = n.left.split(key)
+	return before, &c
 }
 
 // from gives the keys that begin with prefix and their values, in order.
