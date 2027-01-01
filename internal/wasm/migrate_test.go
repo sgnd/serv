@@ -190,7 +190,7 @@ func TestTheLimitOfAStep(t *testing.T) {
 
 // The clock of a step begins at its start, as that of a request does, and a
 // poll of more than the memory holds is refused also where a step could pay
-// for it: 89,478,486 subscriptions are 32 bytes more than 2^32.
+// for it: the bytes of 2^28 subscriptions, and of their events, are 0 in 32 bits.
 func TestWASIInAStep(t *testing.T) {
 	keep := cat(i32c(0), i32c(1), i32c(1024), i32c(8), []byte{0x10, 0}) // kv_set("k", the 8 bytes at 1024)
 	for _, tc := range []struct {
@@ -201,7 +201,7 @@ func TestWASIInAStep(t *testing.T) {
 	}{
 		{"the clock", wasiClock, cat(i32c(1), i64c(0), i32c(1024), []byte{0x10, 1, 0x1a}),
 			func(v uint64) bool { return v > 2000 && v < 10_000 }}, // a page of memory and some calls
-		{"a large poll", wasiPoll, cat(i32c(1024), i32c(0), i32c(0), i32c(89_478_486), i32c(2048), []byte{0x10, 1, 0x36, 2, 0}),
+		{"a large poll", wasiPoll, cat(i32c(1024), i32c(0), i32c(0), i32c(1<<28), i32c(2048), []byte{0x10, 1, 0x36, 2, 0}),
 			func(v uint64) bool { return v == errnoFault }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

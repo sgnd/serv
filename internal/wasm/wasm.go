@@ -300,8 +300,9 @@ func (r *Runtime) instance(ctx context.Context, m *module) (instance, error) {
 // instance of it. So it refuses what the rewrite refuses, among it code whose
 // compile would take too long (compileLimit), what wazero's compiler refuses,
 // and a module that cannot start as an app: an import no node has, no
-// serv_call, a migration step of another type, data past its memory. It runs where a node runs apps: on amd64
-// and arm64. A failure of this computer is told as an error too.
+// serv_call, a migration step of another type, data past its memory. It runs
+// where a node runs apps: on amd64 and arm64. A failure of this computer is
+// told as an error too.
 func Check(code []byte) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
