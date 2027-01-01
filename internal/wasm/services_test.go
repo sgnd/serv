@@ -55,9 +55,9 @@ func holding(t *testing.T, code []byte, entries ...[]byte) (*state.Machine, *cou
 	return m, r
 }
 
-// callAt is an entry that calls the app at the second now.
+// callAt is the entry with the number 3, which calls the app at the second now.
 func callAt(m *state.Machine, now uint64) ([]byte, error) {
-	res, err := m.Apply(logchain.Entry{Time: now, Data: state.EncodeCall([]byte("POST /\n"), nil)})
+	res, err := m.Apply(logchain.Entry{Seq: 3, Time: now, Data: state.EncodeCall([]byte("POST /\n"), nil)})
 	return res.Value, err
 }
 
@@ -258,10 +258,10 @@ func TestWhatTheServicesLeave(t *testing.T) {
 		i32c(1), i32c(5), i32c(1024), []byte{0x10, 4}, // blob_put("value")
 	)
 	want := map[string]string{
-		"c\x00k":                 be(260) + value,
-		"m\x00k":                 be(1) + be(2), // the queue is from 1 to before 2
-		"q\x00k\x00" + be(1):     "k",
-		"b\x00" + string(sum[:]): value,
+		"c\x00k":                   be(260) + value,
+		"m\x00k":                   be(3<<32+1) + be(3<<32+2), // the queue began at 3 * 2^32, one was taken
+		"q\x00k\x00" + be(3<<32+1): "k",
+		"b\x00" + string(sum[:]):   value,
 	}
 	imports := []imported{cacheSet, kvSet, queuePush, queuePop, blobPut}
 	for _, tc := range []struct {

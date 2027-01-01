@@ -368,6 +368,100 @@ func TestAListFilledAgainInACall(t *testing.T) {
 	}
 }
 
+// A watched list that went and was filled again has another mark, also when it
+// looks the same: by Redis, over HTTP, after a DEL, and after it ran out, whether
+// an entry took it out before or not. What happens to other names leaves the
+// mark as it is.
+func TestTheMarkOfAListFilledAgain(t *testing.T) {
+	type step struct {
+		now  uint64
+		data []byte
+	}
+	say := func(now uint64, line string) step { return step{now, EncodeRedis([][][]byte{redisWords(line)})} }
+	push := func(message string) step { return step{1, EncodeQueuePush("l", []byte(message))} }
+	pop := step{1, EncodeQueuePop("l")}
+	for name, c := range map[string]struct {
+		before, after []step
+		same          bool
+	}{
+		"emptied by Redis":      {[]step{say(1, "RPUSH l a")}, []step{say(1, "LPOP l"), say(1, "RPUSH l a")}, false},
+		"emptied over HTTP":     {[]step{push("a")}, []step{pop, push("a")}, false},
+		"with another middle":   {[]step{push("a"), push("b"), push("c")}, []step{pop, pop, pop, push("a"), push("x"), push("c")}, false},
+		"deleted":               {[]step{say(1, "RPUSH l a")}, []step{say(1, "DEL l"), say(1, "RPUSH l a")}, false},
+		"deleted, then HTTP":    {[]step{push("a")}, []step{say(1, "DEL l"), push("a")}, false},
+		"in one entry":          {[]step{say(1, "RPUSH l a")}, []step{{1, EncodeRedis([][][]byte{redisWords("DEL l"), redisWords("RPUSH l a")})}}, false},
+		"ran out, still stored": {[]step{say(1, "RPUSH l a")}, []step{say(1, "EXPIRE l 4"), say(9, "RPUSH l a")}, false},
+		"ran out, taken out":    {[]step{say(1, "RPUSH l a")}, []step{say(1, "EXPIRE l 4"), {9, nothing}, say(9, "RPUSH l a")}, false},
+		"ran out, then HTTP":    {[]step{push("a")}, []step{say(1, "EXPIRE l 4"), {9, EncodeQueuePush("l", []byte("a"))}}, false},
+		"another list":          {[]step{say(1, "RPUSH l a")}, []step{say(1, "RPUSH other a"), say(1, "DEL other"), {1, nothing}}, true},
+	} {
+		m, seq, now := &Machine{}, uint64(0), uint64(0)
+		do := func(steps []step) {
+			t.Helper()
+			for _, s := range steps {
+				if _, err := m.Apply(chain.Entry{Seq: seq, Time: s.now, Data: s.data}); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				seq, now = seq+1, s.now
+			}
+		}
+		ask := func(command [][]byte) string {
+			t.Helper()
+			reply, _, err := m.TryRedis(now, [][][]byte{command})
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			return string(reply)
+		}
+		do(c.before)
+		mark, length := ask(RedisMark([]byte("l"))), ask(redisWords("LLEN l"))
+		do(c.after)
+		if got := ask(redisWords("LLEN l")); got != length {
+			t.Errorf("%s: the list is of %q items, want %q", name, got, length)
+		}
+		if same := ask(RedisMark([]byte("l"))) == mark; same != c.same {
+			t.Errorf("%s: the mark is the same: %v, want %v", name, same, c.same)
+		}
+		if err := whole(m); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A list is right wherever it begins: in the first entry, whose positions go
+// below 0, in the last there can be, and where the numbers come again.
+func TestAListBeginsAnywhere(t *testing.T) {
+	for _, seq := range []uint64{0, 1, 1<<32 - 1, 1 << 32, 1<<64 - 1} {
+		m := &Machine{}
+		do := func(line string) string {
+			t.Helper()
+			res, err := m.Apply(chain.Entry{Seq: seq, Time: 1, Data: EncodeRedis([][][]byte{redisWords(line)})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.ReplaceAll(string(res.Value), "\r\n", " ")
+		}
+		for _, c := range [][2]string{
+			{"RPUSH l c d", ":2 "},
+			{"LPUSH l b a", ":4 "},
+			{"LRANGE l 0 -1", "*4 $1 a $1 b $1 c $1 d "},
+			{"LREM l 1 b", ":1 "},
+			{"RPOP l", "$1 d "},
+			{"LRANGE l 0 -1", "*2 $1 a $1 c "},
+		} {
+			if got := do(c[0]); got != c[1] {
+				t.Errorf("from entry %d, %s: %s, want %s", seq, c[0], got, c[1])
+			}
+		}
+		if err := whole(m); err != nil {
+			t.Errorf("from entry %d: %v", seq, err)
+		}
+		if do("LTRIM l 1 0"); m.data.len != 0 {
+			t.Errorf("from entry %d: %d values are left", seq, m.data.len)
+		}
+	}
+}
+
 // What a value takes in the order of what runs out counts towards what a call
 // may write. The bytes are written out.
 func TestThePlaceOfWhatRunsOutCounts(t *testing.T) {
@@ -443,7 +537,7 @@ func TestNobodySeesWhatRanOut(t *testing.T) {
 			}
 			data = EncodeRedis(commands)
 		}
-		e := chain.Entry{Time: now, Data: data}
+		e := chain.Entry{Seq: uint64(i), Time: now, Data: data}
 		log = append(log, e)
 		if r.IntN(500) == 0 {
 			again = &Machine{}

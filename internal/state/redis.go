@@ -115,7 +115,7 @@ func redisMark(c *redisCall, w [][]byte) {
 	if kind != 0 {
 		v, _ = c.get(place + key)
 	}
-	if kind == 'l' { // HTTP makes no sign: what is at the ends tells too
+	if kind == 'l' { // HTTP makes no sign: where it is and what is at the ends tells too
 		head, tail, _ := queueBounds(c.o, key, c.o.now)
 		first, _ := c.get(queueKey(key, head))
 		last, _ := c.get(queueKey(key, tail-1))

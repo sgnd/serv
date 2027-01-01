@@ -17,7 +17,7 @@ import (
 // and then nodes of the version before do not agree with those of this one.
 func TestOneStateOnEveryComputer(t *testing.T) {
 	ctx := context.Background()
-	now := uint64(1_700_000_000)
+	now := uint64(1_699_999_999)
 	n := New(&chain.Mem{Now: func() uint64 { now++; return now }}, chain.AppID{1}, chain.Address{2}, nil)
 	write := func(entry []byte) {
 		t.Helper()
@@ -25,6 +25,10 @@ func TestOneStateOnEveryComputer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A queue begins where the number of its entry says. This one is made by the
+	// first entry, so the positions in the value below are 0 to 49; those of a
+	// later entry are in TestOneStateOfWhatRanOut.
+	write(state.EncodeQueuePush("q", []byte("0")))
 	for _, sql := range []string{
 		"CREATE TABLE m (id INTEGER PRIMARY KEY, a REAL, b REAL, t TEXT, at TEXT, large REAL)",
 		"CREATE INDEX by_t ON m (t)",
@@ -38,7 +42,9 @@ func TestOneStateOnEveryComputer(t *testing.T) {
 	}
 	for i := range 50 {
 		write(state.EncodeKVSet(fmt.Sprint("k", i%20), []byte(fmt.Sprint(i))))
-		write(state.EncodeQueuePush("q", []byte(fmt.Sprint(i))))
+		if i > 0 {
+			write(state.EncodeQueuePush("q", []byte(fmt.Sprint(i))))
+		}
 	}
 	write(state.EncodeQueuePop("q"))
 	if _, err := n.DeploySite(ctx, map[string]File{"index.html": {ContentType: "text/html", Data: make([]byte, 100_000)}}); err != nil {
@@ -52,12 +58,16 @@ func TestOneStateOnEveryComputer(t *testing.T) {
 }
 
 // One log in which more ran out than one entry takes out gives one state on
-// every kind of computer. What goes first, and how many, is in this value: when
-// it changes, nodes of the version before do not agree with those of this one.
+// every kind of computer. What goes first, how many, and where a list begins that
+// the second entry of the log makes, is in this value: when it changes, nodes of
+// the version before do not agree with those of this one.
 func TestOneStateOfWhatRanOut(t *testing.T) {
 	ctx := context.Background()
 	now := uint64(1_700_000_000)
 	n := New(&chain.Mem{Now: func() uint64 { return now }}, chain.AppID{1}, chain.Address{2}, nil)
+	if _, err := n.Write(ctx, state.EncodeKVSet("first", []byte("v"))); err != nil {
+		t.Fatal(err)
+	}
 	var commands [][][]byte
 	say := func(line string) {
 		var words [][]byte
@@ -81,7 +91,7 @@ func TestOneStateOfWhatRanOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Worked out apart from this code, by a script that hashes the stored form.
-	const want = "f399dba0c254c30b893c09a0771cb1ce637572876a99de8f8f6dcb6509cbfed7"
+	const want = "336515a5c3f2dfe559f1b8bc0bff48abd85816ea067d52f0eda25660f073af5e"
 	root := n.Status().Root
 	if got := hex.EncodeToString(root[:]); got != want {
 		t.Errorf("the state is %s, want %s", got, want)

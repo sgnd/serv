@@ -430,6 +430,12 @@ func TestAPrivateAppKeepsTheRulesOfAPublicOne(t *testing.T) {
 	if open.Private() || !sealed.Private() {
 		t.Fatalf("private: %v and %v", open.Private(), sealed.Private())
 	}
+	// The first entry of the private log holds its keys. The public one gets an
+	// entry that changes nothing, so that the others have the same number: a
+	// queue begins where that says.
+	if _, err := open.Write(ctx, state.EncodeKVDel("none")); err != nil {
+		t.Fatal(err)
+	}
 	code := make([]byte, 3*state.MaxValue+5) // four parts, the last one small
 	for i := range code {
 		code[i] = byte(i * 7)

@@ -12,8 +12,9 @@ import (
 	"strings"
 )
 
-// Lists: the queue of that name. Its positions may go below 0: they wrap, and
-// the length is right all the same.
+// Lists: the queue of that name. It begins at a position made from the number of
+// the entry (see values.begin). Positions may go below 0 or above the largest
+// number: they wrap, and the length is right all the same.
 
 func redisPush(c *redisCall, w [][]byte) {
 	key := string(w[0])

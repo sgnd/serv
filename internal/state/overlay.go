@@ -168,6 +168,8 @@ func (o *overlay) drop(name string) {
 	o.gone[name] = true
 }
 
+func (o *overlay) begin() uint64 { return o.m.begin() }
+
 func (o *overlay) put(key string, value []byte) { o.writes[key] = append([]byte{}, value...) } // never nil: nil means deleted
 
 // del removes a value. Only of one that the machine has is it noted that it
