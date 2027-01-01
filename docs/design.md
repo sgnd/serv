@@ -369,6 +369,16 @@ other in the tree of the state, and are cut off in one piece. A list that ran
 out and is filled again before its turn came begins as a new one. A list that is
 emptied leaves the state with its last message.
 
+The messages of a list have positions. A new list begins at the number of its
+entry in the log times 2^32, on every node alike, and not at 0: so one that was
+deleted, was emptied or ran out and is filled again is at another place, and
+`WATCH` sees it, also when it looks the same. Two lists of one name that one entry
+makes begin at the same place. From outside nobody sees the first of them; a
+program that makes, watches and fills a list again within one request does not
+learn of it. The number of an entry comes again after 2^32 entries, and a list
+that is pushed to at the front goes below its place: neither mixes two lists,
+since nothing of the old one is left when a new one begins.
+
 To find what ran out, a machine keeps the values that do in the order of their
 seconds. That order is made from the values, so it is not in the root, and it
 changes with them in one step: what a request or a transaction that fails wrote
@@ -381,7 +391,8 @@ the steps of what looks through all stored values (`KEYS`, a folder that is
 listed). A command on one string that ran out, such as `GET`, takes steps for its
 bytes while it is stored and none for them once it is taken out, so a node built
 before counts other steps there too. And it keeps a short record of a list that
-was emptied. Build all nodes of an app from a version that has it.
+was emptied, and begins every list at 0. Build all nodes of an app from a version
+that has it.
 
 ## A safe update
 
