@@ -76,8 +76,18 @@ func TestALongListThatRanOut(t *testing.T) {
 		t.Error(got)
 	}
 	_, _ = m.Apply(chain.Entry{Time: 10, Data: EncodeQueuePush("big", []byte("d"))})
+	if m.data.len != 5 { // four messages and what is known of them
+		t.Errorf("%d values are left of the two lists, want 5", m.data.len)
+	}
 	if got := do(10, "LPOP big 9", "TYPE big"); got != "*4 $1 c $1 a $1 b $1 d +none " {
 		t.Error(got)
+	}
+	// Nobody fills it again: one entry takes it out, all of it.
+	do(10, "RPUSH big"+strings.Repeat(" x", 50_000))
+	do(10, "EXPIRE big 5")
+	apply(t, m, 15, EncodeKVDel("none"))
+	if m.data.len != 0 || m.Root() != (&Machine{}).Root() {
+		t.Errorf("%d values are left of a list that ran out", m.data.len)
 	}
 }
 

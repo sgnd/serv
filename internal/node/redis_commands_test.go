@@ -182,6 +182,14 @@ MULTI => +OK
 INCR k => +QUEUED
 EXEC => []
 GET k => "7"
+RPUSH again a => :1
+WATCH again => +OK
+LPOP again => "a"
+RPUSH again a => :1
+MULTI => +OK
+RPUSH again b => +QUEUED
+EXEC => []
+DEL again => :1
 EXEC => -ERR EXEC without MULTI`), "\n") {
 		words, want, _ := strings.Cut(line, " => ")
 		if got := do(strings.Fields(words)...); got != want {

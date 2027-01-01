@@ -29,7 +29,8 @@ var app = chain.AppID{1}
 // hold the same state: that is what lets any node replace any other.
 func TestNodesOnOneLogAgree(t *testing.T) {
 	ctx := context.Background()
-	c := &chain.Mem{Now: func() uint64 { return 1000 }}
+	now := uint64(1000)
+	c := &chain.Mem{Now: func() uint64 { now++; return now }} // so that what is cached runs out
 	a, b := New(c, app, chain.Address{0xa}, nil), New(c, app, chain.Address{0xb}, nil)
 	rng := rand.New(rand.NewPCG(1, 2))
 	for i := range 500 {

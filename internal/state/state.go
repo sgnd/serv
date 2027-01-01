@@ -195,7 +195,9 @@ type Machine struct {
 	// SQL is the SQL service. A machine without one refuses OpSQL.
 	SQL SQLEngine
 
-	data table
+	data flat
+	// seq is the number of the entry that is carried out, or was last.
+	seq uint64
 	// before is the code that was the app before the one that is. It follows
 	// from the log as data does, and is not in the root: a log from before
 	// there was a rollback keeps its root.
@@ -357,7 +359,23 @@ func field(b, f []byte) []byte {
 // Apply changes the state by one log entry. An entry that cannot be decoded
 // changes nothing and returns ErrBadEntry: the log may hold anything, and
 // every machine must treat a bad entry the same way.
+//
+// An entry that was carried out then takes values out of the state that ran
+// out by its time: expireEach at most, and as many more as it added that will
+// run out. So what ran out goes faster than it comes, and no entry does much
+// more work than it is paid for. Only the log says what goes and when. An entry
+// that was refused or failed takes out nothing.
 func (m *Machine) Apply(e chain.Entry) (Result, error) {
+	had := m.data.ends.len
+	res, err := m.carryOut(e)
+	if err == nil {
+		m.data.expire(e.Time, expireEach+max(0, m.data.ends.len-had))
+	}
+	return res, err
+}
+
+func (m *Machine) carryOut(e chain.Entry) (Result, error) {
+	m.seq = e.Seq
 	if len(e.Data) == 0 {
 		return Result{}, fmt.Errorf("%w: empty", ErrBadEntry)
 	}
@@ -538,11 +556,23 @@ type values interface {
 	get(key string) ([]byte, bool)
 	put(key string, value []byte)
 	del(key string)
+	// drop takes out the messages of a queue that ran out, however many: see
+	// flat.drop. Its meta is for who calls it.
+	drop(name string)
+	// begin is the position at which a queue that is not there begins. It is
+	// another one in every entry of the log, so a queue that went and was filled
+	// again does not look like the one before: see redisMark. An entry has room
+	// for 2^32 positions, far more than it can fill. Pushes at the front go below
+	// it, and after 2^32 entries the numbers come again: both do no harm, since
+	// nothing of an older queue of the name is there when one begins.
+	begin() uint64
 }
 
 func (m *Machine) get(key string) ([]byte, bool) { return m.data.get(key) }
 func (m *Machine) put(key string, value []byte)  { m.set(key, value) }
 func (m *Machine) del(key string)                { m.data.del(key) }
+func (m *Machine) drop(name string)              { m.data.drop(name) }
+func (m *Machine) begin() uint64                 { return m.seq << 32 }
 
 // serve carries out an entry for the key-value store, the cache, the queue
 // or the blobs at the time now.
@@ -576,6 +606,10 @@ func serve(d values, now uint64, data []byte) (Result, error) {
 		if !r.done() {
 			return Result{}, r.fail()
 		}
+		if ranOut(d, name, now) { // as if it was taken out already
+			d.drop(name)
+			d.del(pMeta + name)
+		}
 		head, tail, expiry := queueBounds(d, name, now)
 		d.put(queueKey(name, tail), msg)
 		meta, _ := d.get(pMeta + name)
@@ -592,8 +626,12 @@ func serve(d values, now uint64, data []byte) (Result, error) {
 		k := queueKey(name, head)
 		msg, _ := d.get(k)
 		d.del(k)
+		if head++; head == tail { // an empty queue is one that is not there
+			d.del(pMeta + name)
+			return Result{Value: msg, Found: true}, nil
+		}
 		meta, _ := d.get(pMeta + name)
-		d.put(pMeta+name, withSign(queueMeta(head+1, tail, expiry), queueSign(meta)))
+		d.put(pMeta+name, withSign(queueMeta(head, tail, expiry), queueSign(meta)))
 		return Result{Value: msg, Found: true}, nil
 	case OpBlobPut:
 		data := r.value()
@@ -895,26 +933,24 @@ func queueKey(name string, i uint64) string {
 }
 
 // queueBounds tells where a queue begins and ends, and the second at which
-// it runs out; a queue that has is empty.
+// it runs out. One that ran out is as one that is not there: it is empty, at
+// the place where a new one begins.
 func queueBounds(d values, name string, now uint64) (head, tail, expiry uint64) {
 	v, ok := d.get(pMeta + name)
 	if !ok {
-		return 0, 0, never
+		return d.begin(), d.begin(), never
 	}
-	head, tail, expiry = binary.BigEndian.Uint64(v), binary.BigEndian.Uint64(v[8:]), never
-	if len(v) >= 24 {
-		expiry = binary.BigEndian.Uint64(v[16:])
+	if expiry = endOf(pMeta+name, v); now >= expiry {
+		return d.begin(), d.begin(), never
 	}
-	if now >= expiry {
-		return tail, tail, never
-	}
-	return head, tail, expiry
+	return binary.BigEndian.Uint64(v), binary.BigEndian.Uint64(v[8:]), expiry
 }
 
-// queueMeta is what is stored of these three. An empty queue has no expiry.
+// queueMeta is what is stored of these three, for a queue that is not empty: of
+// an empty one nothing is stored.
 func queueMeta(head, tail, expiry uint64) []byte {
 	v := binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, head), tail)
-	if expiry != never && head != tail {
+	if expiry != never {
 		v = binary.BigEndian.AppendUint64(v, expiry)
 	}
 	return v

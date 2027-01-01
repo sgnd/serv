@@ -31,6 +31,17 @@ func TestTableIsAMapWithPictures(t *testing.T) {
 			tab.set(k, v)
 			want[k] = v
 		}
+		if i%997 == 996 { // a part of it goes in one piece
+			start, many := fmt.Sprintf("b/%d", r.IntN(10)), 0
+			end := start + "5"
+			for k := range want {
+				if k >= start && k < end {
+					delete(want, k)
+					many++
+				}
+			}
+			tab.cut(start, end, many)
+		}
 		if i%1000 == 0 {
 			pictures = append(pictures, picture{tab, maps.Clone(want)})
 		}

@@ -115,7 +115,7 @@ func redisMark(c *redisCall, w [][]byte) {
 	if kind != 0 {
 		v, _ = c.get(place + key)
 	}
-	if kind == 'l' { // HTTP makes no sign: what is at the ends tells too
+	if kind == 'l' { // HTTP makes no sign: where it is and what is at the ends tells too
 		head, tail, _ := queueBounds(c.o, key, c.o.now)
 		first, _ := c.get(queueKey(key, head))
 		last, _ := c.get(queueKey(key, tail-1))
@@ -149,6 +149,9 @@ func (o *overlay) Redis(_ context.Context, commands [][][]byte) (reply []byte, w
 					} else {
 						o.writes[k] = *v
 					}
+				}
+				for _, name := range c.dropped {
+					delete(o.gone, name)
 				}
 				// The same on every node: which name went over it is not.
 				reply, work, err = nil, min(c.work, redisWork), stop.error
@@ -195,6 +198,8 @@ type redisCall struct {
 	// before is what the call had written at a place before these commands
 	// did, nil where nothing.
 	before map[string]*[]byte
+	// dropped are the lists that ran out and that these commands took away.
+	dropped []string
 }
 
 func (c *redisCall) spend(steps uint64) {
@@ -257,7 +262,11 @@ func (c *redisCall) put(key string, value []byte) {
 		return // a command that changes nothing is no entry of the log
 	}
 	c.spend(600 + uint64(len(value))/2)
-	if err := c.o.grows(len(key) + len(value)); err != nil {
+	held := len(key) + len(value)
+	if endOf(key, value) != never {
+		held += endSize + len(key)
+	}
+	if err := c.o.grows(held); err != nil {
 		panic(redisStop{err})
 	}
 	c.remember(key)
@@ -316,10 +325,12 @@ func (c *redisCall) is(key string, kind byte) bool {
 func (c *redisCall) remove(key string) {
 	c.del(pCache + key)
 	c.del(pRedis + key)
-	if head, tail, _ := queueBounds(c.o, key, 0); head != tail {
-		if now, end, _ := queueBounds(c.o, key, c.o.now); now == end && tail-head > 1000 {
-			head = tail // it ran out: to clean it all up is not the work of whoever comes next
-		}
+	if ranOut(c.o, key, c.o.now) { // at one price, however long it is
+		c.spend(300)
+		c.o.drop(key)
+		c.dropped = append(c.dropped, key)
+		c.del(pMeta + key)
+	} else if head, tail, _ := queueBounds(c.o, key, c.o.now); head != tail {
 		for ; head != tail; head++ {
 			c.del(queueKey(key, head))
 		}
