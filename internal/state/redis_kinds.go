@@ -27,7 +27,6 @@ func redisPush(c *redisCall, w [][]byte) {
 			return
 		}
 		c.remove(key) // what ran out
-		head, tail = 0, 0
 	}
 	for _, v := range w[1:] {
 		if c.name[0] == 'R' {
@@ -43,9 +42,13 @@ func redisPush(c *redisCall, w [][]byte) {
 }
 
 func (c *redisCall) setBounds(key string, head, tail, expiry uint64) {
+	if head == tail { // an empty list is one that is not there
+		c.del(pMeta + key)
+		return
+	}
 	meta, _ := c.o.get(pMeta + key)
 	c.spend(300 + uint64(size(c.words))/8)
-	if h, t, e := queueBounds(c.o, key, c.o.now); len(meta) > 0 && h == head && t == tail && e == expiry && h != t {
+	if h, t, e := queueBounds(c.o, key, c.o.now); h == head && t == tail && e == expiry {
 		return
 	}
 	sum := sha256.New()

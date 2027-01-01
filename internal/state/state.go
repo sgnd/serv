@@ -615,8 +615,12 @@ func serve(d values, now uint64, data []byte) (Result, error) {
 		k := queueKey(name, head)
 		msg, _ := d.get(k)
 		d.del(k)
+		if head++; head == tail { // an empty queue is one that is not there
+			d.del(pMeta + name)
+			return Result{Value: msg, Found: true}, nil
+		}
 		meta, _ := d.get(pMeta + name)
-		d.put(pMeta+name, withSign(queueMeta(head+1, tail, expiry), queueSign(meta)))
+		d.put(pMeta+name, withSign(queueMeta(head, tail, expiry), queueSign(meta)))
 		return Result{Value: msg, Found: true}, nil
 	case OpBlobPut:
 		data := r.value()
@@ -930,10 +934,11 @@ func queueBounds(d values, name string, now uint64) (head, tail, expiry uint64) 
 	return binary.BigEndian.Uint64(v), binary.BigEndian.Uint64(v[8:]), expiry
 }
 
-// queueMeta is what is stored of these three. An empty queue has no expiry.
+// queueMeta is what is stored of these three, for a queue that is not empty: of
+// an empty one nothing is stored.
 func queueMeta(head, tail, expiry uint64) []byte {
 	v := binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, head), tail)
-	if expiry != never && head != tail {
+	if expiry != never {
 		v = binary.BigEndian.AppendUint64(v, expiry)
 	}
 	return v
