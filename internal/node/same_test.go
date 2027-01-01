@@ -80,9 +80,8 @@ func TestOneStateOfWhatRanOut(t *testing.T) {
 	if _, err := n.Write(ctx, state.EncodeKVSet("k", []byte("v"))); err != nil { // takes out 256 of 302
 		t.Fatal(err)
 	}
-	// PLACEHOLDER: the value of the first run of CI goes here, once both kinds
-	// of processors gave the same. Until then this test fails and says it.
-	const want = "PLACEHOLDER"
+	// Worked out apart from this code, by a script that hashes the stored form.
+	const want = "f399dba0c254c30b893c09a0771cb1ce637572876a99de8f8f6dcb6509cbfed7"
 	root := n.Status().Root
 	if got := hex.EncodeToString(root[:]); got != want {
 		t.Errorf("the state is %s, want %s", got, want)
