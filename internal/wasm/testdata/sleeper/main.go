@@ -23,7 +23,7 @@ func call() {
 		slept := time.Since(start)
 		var b [8]byte
 		_, _ = rand.Read(b[:])
-		fmt.Println("dropped")
+		fmt.Println("told to who runs the node")
 		return fmt.Appendf(nil, "%d %v %x %d", start.Unix(), slept >= 60*time.Millisecond, b, mathrand.Uint64())
 	})
 }

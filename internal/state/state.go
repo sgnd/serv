@@ -194,8 +194,15 @@ type Machine struct {
 	Runner Runner
 	// SQL is the SQL service. A machine without one refuses OpSQL.
 	SQL SQLEngine
+	// Output is told what the app printed, after each run of its code that
+	// printed something; nil: nobody wants it. A Picture has it too, so it is
+	// called at the same time from many goroutines. It changes nothing of the
+	// machine.
+	Output func(Printed)
 
 	data flat
+	// trial is set on the picture that Try works on.
+	trial bool
 	// seq is the number of the entry that is carried out, or was last.
 	seq uint64
 	// before is the code that was the app before the one that is. It follows
@@ -841,8 +848,13 @@ func (m *Machine) call(req Request, commit, database bool) ([]byte, error) {
 		ask = c.Connect
 	}
 	req.Query = !commit
-	tx := &overlay{m: m, writes: make(map[string][]byte), now: req.Time}
+	tx := &overlay{m: m, writes: make(map[string][]byte), now: req.Time, printing: m.listen()}
 	out, err := run(ask, hash, m.data.at(pApp+"code"), req, tx)
+	what := RunRequest
+	if req.Query {
+		what = RunQuestion
+	}
+	m.heard(tx.printing, what, req.Time)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrAppFailed, err)
 	}

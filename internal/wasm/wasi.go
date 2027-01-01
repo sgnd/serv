@@ -12,14 +12,15 @@ import (
 	"github.com/tetratelabs/wazero/api"
 
 	"github.com/sgnd/serv/internal/rv"
+	"github.com/sgnd/serv/internal/state"
 )
 
 // serv's own WASI (preview 1), in place of wazero's: what an app reads as the
 // time and as random bytes follows from the request and its steps alone, and
 // every function has a price. An app has no arguments, no environment and no
-// files. What it writes to standard output and standard error is counted and
-// dropped. Every other function answers that the file is not open (EBADF) or
-// that the function is not there (ENOSYS).
+// files. What it writes to standard output and standard error is counted, and
+// told to who runs the node when they want it. Every other function answers
+// that the file is not open (EBADF) or that the function is not there (ENOSYS).
 //
 // The clock of a call counts a nanosecond a step, and a sleep moves it to its
 // alarm, as the clock of the RISC-V machine does. The wall clock is the time
@@ -219,8 +220,9 @@ func (c *call) seed() [32]byte {
 	return [32]byte(h.Sum(nil))
 }
 
-// fdWrite takes what is written to standard output and standard error, and
-// drops it. Each piece costs pieceSteps, paid before.
+// fdWrite takes what is written to standard output and standard error. An app
+// sees no sign of whether somebody reads it. Each piece costs pieceSteps, paid
+// before.
 func fdWrite(c *call, m api.Module, args []uint64) uint32 {
 	fd, iovs, count, written := uint32(args[0]), uint32(args[1]), uint32(args[2]), uint32(args[3])
 	c.charge(pieceSteps * uint64(count))
@@ -239,6 +241,13 @@ func fdWrite(c *call, m api.Module, args []uint64) uint32 {
 			return errnoFault
 		}
 		total += size
+	}
+	if say := state.PrintsTo(c.store); say != nil {
+		for i := range count {
+			// It is there: it was read above.
+			text, _ := m.Memory().Read(binary.LittleEndian.Uint32(list[8*i:]), binary.LittleEndian.Uint32(list[8*i+4:]))
+			say(fd == 2, text)
+		}
 	}
 	if !m.Memory().WriteUint32Le(written, total) {
 		return errnoFault

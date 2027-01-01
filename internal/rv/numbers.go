@@ -291,12 +291,21 @@ func (m *Machine) deviceCall(s *socket, reads bool, addr, n uint64) uint64 {
 		return failed(eBADF)
 	case s.kind == sockErrors: // kept apart, and cut off when it is full
 		m.errors = append(m.errors, m.bytes(addr, min(n, MaxIO-uint64(len(m.errors))))...)
+		m.tell(true, addr, n)
 	case s.kind == sockOutput:
 		if n > MaxIO-uint64(len(m.output)) {
 			return failed(eNOMEM)
 		}
 		m.output = append(m.output, m.bytes(addr, n)...)
+		m.tell(false, addr, n)
 	}
 	m.charge(n)
 	return n
+}
+
+// tell hands what the program prints to Printed.
+func (m *Machine) tell(toErrors bool, addr, n uint64) {
+	if m.Printed != nil && n > 0 {
+		m.Printed(toErrors, m.bytes(addr, min(n, MaxIO)))
+	}
 }

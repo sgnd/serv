@@ -128,6 +128,11 @@ type Machine struct {
 	// the machine.
 	OnUnknownCall func(number uint64)
 
+	// Printed, when set, is given what the program writes to standard output
+	// and standard error, as it writes it. Of one call it gets MaxIO bytes at
+	// most. It must not change the machine, and is no part of its hash.
+	Printed func(toErrors bool, text []byte)
+
 	common *common // memory processes share for good; nil: there was never any
 	pages  map[uint64]*page
 	mine   map[uint64]bool // the pages no copy of this machine shares: they can be written to as they are
