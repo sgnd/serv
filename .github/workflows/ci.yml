@@ -162,7 +162,7 @@ jobs:
   # The official RISC-V instruction tests on serv's own machine: rv64ui and
   # rv64um on the bare machine, and those and rv64ua, rv64uc, rv64uf and rv64ud
   # in Linux mode. The tests are pinned by commit, the compiler and its
-  # assembler by version. official_test.go says what the machine does not have.
+  # assembler by version. Every one of them has to pass.
   riscv:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

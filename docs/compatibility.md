@@ -12,7 +12,8 @@ State: v0.22.0, checked on a local chain only. What a client of an app's own Pos
 says from outside is an entry that nodes of v0.22.0 refuse, and there a program finds
 no files in `/dev/shm`: the nodes of an app that uses either are built from a later version. The
 exception flags of floating point, the roundings beside the usual one and `fence.i` are in later
-versions too, and the flags are part of the state of a program: nodes of v0.22.0 and of a later
+versions too. A court that is on a chain already keeps the judge it was made with, which does not
+know `fence.i`: make a new one with the later version. The flags are part of the state of a program: nodes of v0.22.0 and of a later
 version do not agree on the log of a Linux program that counts with floating point. A log is read by nodes of one
 version: steps and hashes changed with v0.20.0 and again with v0.20.1, so nodes
 of v0.19, v0.20.0 and v0.20.1 on one log do not agree, and an app that failed
