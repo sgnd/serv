@@ -174,6 +174,28 @@ func TestThePortOfADatabase(t *testing.T) {
 	}
 }
 
+// A service that has a port for Postgres and one for requests is asked for
+// which it is meant, and what the message says works.
+func TestAServiceWithBothPorts(t *testing.T) {
+	const both = `services: {a: {image: x, ports: ["80:8000", "5432:5432"]}}`
+	for text, says := range map[string]string{
+		both: "x-serv: {front: a}",
+		`services: {a: {image: x, ports: ["5432:5432"]}}`: "the only port of the service a is 5432",
+		`services: {a: {image: x}}`:                       `no service has "ports"`,
+	} {
+		if _, err := read(t, text); err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %v; want %q", text, err, says)
+		}
+	}
+	p, err := read(t, "x-serv: {front: a}\n"+both)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Services[0].Ports[0]; got != (Port{80, 8000}) || len(p.Databases) != 0 {
+		t.Errorf("requests go to %+v, clients of Postgres to %v", got, p.Databases)
+	}
+}
+
 func TestEnvFile(t *testing.T) {
 	got, unset, err := EnvFile([]byte("N=${NONE}\nU=me\nURL=pg://${U}@$HOST/x # note\nQ=\"a\\\"b ${U}\\n\"\nS='${U}'\nP=pa$$\nW=a$ b\n"), func(name string) (string, bool) { return "db", name == "HOST" })
 	if want := []string{"N=", "U=me", "URL=pg://me@db/x", "Q=a\"b me\n", "S=${U}", "P=pa$", "W=a$ b"}; err != nil || !slices.Equal(got, want) || !slices.Equal(unset, []string{"NONE"}) {

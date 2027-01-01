@@ -16,7 +16,8 @@
 # Walked: the commands at the door, the reading key, serv run, serv dev with
 # the services by hand and serv deploy, serv up in memory, serv up on a chain
 # and a second run of it, serv deploy without a node, serv manifest, serv
-# verify, a second node that the owner named, serv host, and rent. Not walked, with the reason:
+# verify, serv rollback, a migration step, a second node that the owner named,
+# serv host, and rent. Not walked, with the reason:
 #   - a compose file: Docker builds its images for linux/riscv64, about a
 #     minute and a half under emulation; internal/compose and cmd/serv test it.
 #   - serv court: it judges bare RV64IM machine code, and the repository has no
@@ -194,6 +195,12 @@ expect_exit 0 "$serv" deploy -node http://127.0.0.1:7377 "$work/guestbook.wasm"
 has "serv deploy" "$(cat "$work/out")" "deployed, code hash"
 expect_exit 1 "$serv" deploy -node http://127.0.0.1:7377 "$work/input.txt"
 a=http://127.0.0.1:7378
+# New code is tried first: a path it does not answer well leaves all as it is.
+expect_exit 0 "$serv" deploy -node http://127.0.0.1:7377 -check /count "$work/guestbook.wasm"
+applied=$(curl -sS "$s/status" | jq .applied)
+expect_exit 1 "$serv" deploy -node http://127.0.0.1:7377 -check /nothing-here "$work/guestbook.wasm"
+has "serv deploy of code that fails its check" "$(cat "$work/err")" "GET /nothing-here with status 404"
+same "entries after code that was refused" "$(curl -sS "$s/status" | jq .applied)" "$applied"
 same "sign" "$(req POST "$a/sign" hello)" 200; same "sign number" "$(body)" 1
 same "an empty message" "$(req POST "$a/sign" '')" 400
 same "a call that fails" "$(req POST "$a/crash" x)" 422
@@ -306,6 +313,53 @@ has "serv verify of other code" "$(cat "$work/err")" "runs other code"
 expect_exit 1 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app guestbook "$work/guestbook.wasm"
 has "serv verify of a private app by a stranger" "$(cat "$work/err")" "the app is private"
 ok "serv deploy without a node, serv manifest, serv verify"
+
+# --- serv rollback: what it would do first, then the code before is back, and
+# the data the newer code wrote stays. The newer code is the same guestbook
+# with a section of notes at its end, so its hash is another.
+cp "$work/guestbook.wasm" "$work/newer.wasm"
+printf '\000\006\004walk1' >>"$work/newer.wasm"
+older=$(sha256sum "$work/guestbook.wasm" | cut -d' ' -f1)
+expect_exit 0 as owner env SERV_KEY=$key0 "$serv" deploy -f "$chain/deploy.yaml" -chain local -app open "$work/newer.wasm"
+has "serv deploy of newer code" "$(cat "$work/out")" "open: code deployed"
+back() { as owner env SERV_KEY=$key0 "$serv" rollback -rpc "$rpc" -contract "$contract" -app open "$@"; }
+expect_exit 0 back
+has "serv rollback names the code" "$(cat "$work/out")" "-to $older"
+has "serv rollback says the cost" "$(cat "$work/out")" "costs 2 entries"
+expect_exit 0 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app open "$work/newer.wasm"
+expect_exit 0 back -to "$older" -check /count
+expect_exit 0 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app open "$work/guestbook.wasm"
+expect_exit 0 back -to "$older"
+has "a second serv rollback" "$(cat "$work/out")" "nothing was written"
+ok "serv rollback"
+
+# --- A migration step: a program of the app, run at the deploy. The manifest
+# names it, and serv verify runs the log to know that it worked.
+(cd "$root" && GOOS=linux GOARCH=riscv64 CGO_ENABLED=0 go build -trimpath -o "$chain/shaped" ./internal/cgi/testdata/step)
+cat >"$chain/step.yaml" <<EOF
+chain:
+  rpc: $rpc
+  contract: "$contract"
+apps:
+  shaped:
+    public: true
+    code: shaped
+    migrate: [/app, migrate]
+    check: /
+EOF
+expect_exit 0 "$serv" manifest -f "$chain/step.yaml"
+cp "$work/out" "$work/shaped.manifest"
+has "the manifest of code with a step" "$(cat "$work/shaped.manifest")" "migrate /app"
+expect_exit 0 as owner env SERV_KEY=$key0 "$serv" deploy -f "$chain/step.yaml" -chain default
+expect_exit 0 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app shaped "$work/shaped.manifest"
+free 127.0.0.1:7381
+start node-step env SERV_KEY=$key0 XDG_CONFIG_HOME="$work/owner" HOME="$work/owner" \
+  "$serv" node -rpc "$rpc" -contract "$contract" -app shaped -public -addr 127.0.0.1:7381
+node=$started
+wait_http http://127.0.0.1:7381/ 300
+same "an app after its step" "$(req GET http://127.0.0.1:7381/)" 200; has "the shape of its data" "$(body)" 'has "2"'
+stop "$node"
+ok "a migration step"
 
 # --- A node of somebody else: refused unless the owner is named, refused
 # when the owner did not name its reading key, and the same answers when both hold.

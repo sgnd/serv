@@ -50,12 +50,67 @@ apps:
 | `build`, `build_env` | Command that builds the code, and extra environment for it |
 | `code` | The WebAssembly file of the app |
 | `site` | Folder of the static site |
+| `migrate` | A program and its arguments that change the data for new code, once at each deploy (see "An update"). For a container image, or code that is a Linux program |
+| `check` | A path of the app, such as `/health`, that new code has to answer before it becomes the app (see "An update"). Absent: it only has to start |
 | `chain` | `rpc` and `contract` of an EVM chain; `confirmations` and `from_block` when it is not a local one (see "On an EVM chain"). Absent: a chain held in memory, lost on exit |
 | `chains` | More chains, each under a name of yours, with the same keys as `chain`; for `serv deploy -chain <name>` (see "Deploy without a node") |
 
 `serv up` checks the code of every app before it writes anything, as every node does before the first call: it rewrites a module so that it counts its steps, compiles it and makes an instance of it, without running any of its code. A module that fails there (one with SIMD, say, one whose types are wrong, one that imports what no node has, or one above a limit, such as code that would take too long to compile) is refused with the reason, and nothing goes to the chain. A Linux program or a package is loaded as Serv's machine loads it when the app starts, and none of it runs: a program for another processor, or one whose loader is not among its files, is refused with the reason too. `serv deploy` checks the same way.
 
+What only the chain or your computer can tell is asked before the first transaction too, for every app of the file: whether the addresses it listens on are free, whether each address under `rpc` answers, whom each app belongs to, whether its rent can be read, and whether there is a reading key. So a mistake in the second app is found before the first is paid for, and before a new log contract is.
+
 Run `serv up` again after a change: only files and code that changed are written.
+
+### An update
+
+New code is tried before it is written. The node that deploys starts it on a copy of the data the app has at that moment, and throws the copy away. When the code does not start, or does not answer a `GET` for the path under `check` with a status from 200 to 399, the deploy ends with the reason: nothing of the code was written or paid for, and the code before goes on. A changed list of `readers` is written before that, and stays.
+
+```yaml
+apps:
+  shop:
+    code: shop.wasm
+    check: /health    # in a compose file under x-serv; serv deploy -check /health to a running node, which has to know it
+```
+
+- A server has to come to listen. A program that is started for every request, and ends with an error when there is none, has to answer `GET /` with any status. A module of WebAssembly is not started before its first request: name a `check` for it.
+- The path is asked of the code, not of the site.
+- The trial is about the data at that moment. What others write between the trial and the last entry of the deploy it cannot know.
+- An app that does not exist yet is tried without data, before it is created. With several apps in one file, one that comes first may be written before a later one that exists already is tried.
+
+When new code wants the data in another shape, give the app a migration step: a program of the app that runs to its end before the new code starts, with the files, the variables and the services the app has.
+
+```yaml
+apps:
+  notes:
+    code: image.tar
+    migrate: [python, manage.py, migrate]    # a program of the image; for a Linux program [/app, migrate]
+```
+
+- Code and data change together or not at all. When the step ends with an error, or takes more than 5,000 million steps (ten times what a request may, about a hundred seconds), nothing it did is kept, and the code before goes on.
+- It is tried on the copy of the data first, so a step that fails there costs nothing. One that passes the trial and still fails on the chain, because the data changed in between, costs the whole code: its parts are dropped, and the next deploy writes and pays for all of them again.
+- It runs once at each deploy, also when the same code is deployed again, so it has to find out what is done already, as migration tools do. Every node runs it, also one that reads the log later.
+- What it writes may be 64 MiB, the SQL database aside.
+- An app of WebAssembly has no such step. A compose file has none either: there, let the services wait for one that ends (`depends_on` with `service_completed_successfully`), which runs at every deploy within the steps of a start.
+
+To go back to the code that ran before, without writing it again:
+
+```sh
+SERV_KEY=<private key> serv rollback -rpc <url> -contract 0x... -app shop               # which code, and what it costs; writes nothing
+SERV_KEY=<private key> serv rollback -rpc <url> -contract 0x... -app shop -to <hash>    # does it
+```
+
+It costs two small entries in the log, whatever the size of the code: the log is never cut, and the newer code stays in it. Each node keeps one version, the one before; run it again with the hash of the newer code and that one is back. What to know before:
+
+- **Only the code goes back.** What the newer code wrote stays as it is: stored values, files, the database. So does the site. When the newer code changed the shape of the data, the older one has to cope with it: it is tried on a copy of the data first, with `-check` for a path it has to answer, and refused when it does not start.
+- What the program held in memory is lost, as at every deploy.
+- `serv up` with the newer code in its file deploys that again: put the older code there too.
+- What a migration step changed stays changed, and the step of the older code does not run again.
+
+**Replace every older node first.** All nodes of an app have to run a Serv that knows `serv rollback` and `migrate` before either is used for the first time. An older one takes the rollback, or code with a step, for code it cannot run:
+
+- Until the next deploy, every request to the app fails there, with the reason in its log.
+- From the next ordinary deploy on it answers again, and says nothing: but from data that is not that of the other nodes. The requests that failed there are missing, and what the step changed.
+- Started anew with a newer Serv, it reads the log from its first entry and agrees with the others.
 
 Two deploys of one app at the same time do not mix their code: the deploy that began last becomes the app, and the other stops at its next write and says that another deploy began after it. A deploy that broke off half way changes nothing for the next one.
 
@@ -79,6 +134,7 @@ x-serv:
   front: web                # the service requests from outside go to, when several have ports
   readers: [node.pub]       # who else can read the app; see "Who can read an app"
   owner: "0x..."            # the account the app belongs to, when it is not yours
+  check: /health            # a path the app has to answer before an update; see "An update"
   # public: true            # instead of readers: everybody can read it, the images and all variables too
 ```
 
@@ -179,6 +235,7 @@ What the answer holds for:
 - It is as good as the nodes of the chain that are asked. With one address, that node alone says who owns the app and what its log is, and one that makes up both is believed. With several, all must agree, so one that answers right is enough.
 - It names the account the app belongs to. Compare it with the one you expect.
 - It is about the code. It does not check the site, the data or the readers.
+- It runs nothing of the app, unless code in the log has a migration step: then it runs all of it, to know whether the step worked, and takes as long as a node that starts.
 - It says what is in the log of the app, not which node keeps to it.
 - It goes by the newest block, which a chain can take back. `-confirmations` has it go by an older one.
 

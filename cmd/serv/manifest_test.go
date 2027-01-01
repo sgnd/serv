@@ -10,6 +10,10 @@ import (
 	"testing"
 
 	"github.com/sgnd/serv/internal/cgi"
+	"github.com/sgnd/serv/internal/chain"
+	"github.com/sgnd/serv/internal/node"
+	"github.com/sgnd/serv/internal/rv/rvtest"
+	"github.com/sgnd/serv/internal/state"
 )
 
 // manifestOf is the manifest of code, which must have one.
@@ -65,6 +69,14 @@ func TestTheManifest(t *testing.T) {
 	if got, want := manifestOf(t, two), head(two)+"kind linux\nmemory 268435456\ncontainer web\nready db\nfront 8080\narg /main\nfolder \ncontainer db\narg /main\nfolder \n"; got != want {
 		t.Errorf("a package of two containers: %q, want %q", got, want)
 	}
+	// A migration step is a line more, so it is another form; only code with a
+	// step has it.
+	step := pack(cgi.Start{Args: []string{"/app"}, Migrate: []string{"/app", "migrate"}})
+	if got, want := manifestOf(t, step), strings.Replace(head(step), "serv-manifest 1", "serv-manifest 2", 1)+"kind linux\nmemory 134217728\narg /app\nmigrate /app\nmigrate migrate\nfolder \n"; got != want {
+		t.Errorf("a package with a step: %q, want %q", got, want)
+	} else if sum, err := manifestHash([]byte(got)); err != nil || sum != sha256.Sum256(step) {
+		t.Errorf("it is read as that of %x, %v", sum, err)
+	}
 	if text, err := manifest([]byte("an app, honestly")); err == nil {
 		t.Errorf("what is no code has the manifest %q", text)
 	}
@@ -79,7 +91,7 @@ func TestAManifestIsReadStrictly(t *testing.T) {
 	}
 	digits := fmt.Sprintf("%x", sha256.Sum256(linuxCode))
 	for name, text := range map[string]string{
-		"a later form":        strings.Replace(right, "serv-manifest 1", "serv-manifest 2", 1),
+		"a later form":        strings.Replace(right, "serv-manifest 1", "serv-manifest 3", 1),
 		"only its first line": "serv-manifest 1\n",
 		"no hash":             strings.Replace(right, "hash ", "size ", 1),
 		"half a hash":         strings.Replace(right, digits, digits[:32], 1),
@@ -106,14 +118,57 @@ func TestAManifestIsReadStrictly(t *testing.T) {
 	}
 }
 
+// Which code is the app follows from the log alone, but for code with a step:
+// when the step failed the code before is the app still, and who checks has to
+// find that out.
+func TestVerifyKnowsAStepThatFailed(t *testing.T) {
+	ctx, c, id := t.Context(), &chain.Mem{}, appID("shop")
+	failing, err := cgi.Pack(linuxCode, map[string][]byte{
+		cgi.StartName: cgi.StartFile(cgi.Start{Args: []string{"/app"}, Migrate: []string{"/other"}}),
+		"other":       rvtest.Program(62, ""), // for another processor
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(code []byte) {
+		t.Helper()
+		for _, e := range state.EncodeApp(code) {
+			if _, err := c.Append(ctx, id, chain.Address{1}, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	runs := func() (hash [32]byte, reads int) {
+		t.Helper()
+		n, err := codeByTheLog(ctx, func(r state.Runner) (*node.Node, error) {
+			reads++
+			n := node.New(c, id, chain.Address{}, r)
+			return n, n.Sync(ctx)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash, _ = n.AppHash()
+		return hash, reads
+	}
+	write(linuxCode)
+	if hash, reads := runs(); hash != sha256.Sum256(linuxCode) || reads != 1 {
+		t.Errorf("without a step: %x after %d reads, want the code after one", hash, reads)
+	}
+	write(failing)
+	if hash, reads := runs(); hash != sha256.Sum256(linuxCode) || reads != 2 {
+		t.Errorf("after a step that failed: %x after %d reads, want the code before after two", hash, reads)
+	}
+}
+
 // serv manifest prints the manifest of a file, and of the code that serv
 // deploy would write for an app of serv.yaml, its files packed with it.
 func TestServManifest(t *testing.T) {
 	alone(t)
 	dir := t.TempDir()
 	for name, data := range map[string][]byte{
-		"program": linuxCode, "bad.wasm": []byte("an app, honestly"), "files/page.html": []byte("<h1>"),
-		"serv.yaml": []byte("apps:\n  shop:\n    code: program\n    files: files\n  bare:\n    site: files\n"),
+		"program": linuxCode, "good.wasm": app(), "bad.wasm": []byte("an app, honestly"), "files/page.html": []byte("<h1>"),
+		"serv.yaml": []byte("apps:\n  shop:\n    code: program\n    files: files\n  bare:\n    site: files\n  step:\n    code: program\n    migrate: [/app, migrate]\n"),
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
 			t.Fatal(err)
@@ -127,11 +182,17 @@ func TestServManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stepped, err := cgi.Pack(linuxCode, map[string][]byte{cgi.StartName: cgi.StartFile(cgi.Start{Args: []string{"/app"}, Migrate: []string{"/app", "migrate"}})})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		args []string
 		code []byte
 		says string
 	}{
+		{[]string{"-app", "step"}, stepped, ""},
+		{[]string{"-app", "step", "good.wasm"}, nil, "an app of WebAssembly has no such step"},
 		{[]string{"program"}, linuxCode, ""},
 		{[]string{"-app", "shop"}, packed, ""},
 		{[]string{"-f", filepath.Join(dir, "serv.yaml"), "-app", "shop", "program"}, packed, ""},

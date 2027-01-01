@@ -196,6 +196,10 @@ type Machine struct {
 	SQL SQLEngine
 
 	data table
+	// before is the code that was the app before the one that is. It follows
+	// from the log as data does, and is not in the root: a log from before
+	// there was a rollback keeps its root.
+	before version
 }
 
 // Pictured is a Runner that keeps something between calls. Picture is a
@@ -436,15 +440,10 @@ func (m *Machine) Apply(e chain.Entry) (Result, error) {
 		if sum != want {
 			return Result{}, ErrBadApp
 		}
-		m.set(pApp+"code", code)
-		m.set(pApp+"hash", sum[:])
-		m.data.del(pApp + "process") // of the code that was the app before
-		if s, ok := m.Runner.(Starter); ok {
-			tx := &overlay{m: m, writes: make(map[string][]byte), now: e.Time}
-			if start(s, sum, code, e.Time, tx) {
-				tx.commit()
-			}
+		if err := m.take(sum, code, e.Time); err != nil {
+			return Result{}, err
 		}
+		sum, _ = m.AppHash()
 		return Result{Value: sum[:], Found: true}, nil
 	case OpCall:
 		payload, headers := r.value(), r.value()
@@ -873,7 +872,8 @@ func (m *Machine) Blob(sum [32]byte) ([]byte, bool) {
 	return bytes.Clone(v), ok
 }
 
-// Root is a hash of the whole state. Equal roots mean equal state.
+// Root is a hash of the whole state, but for the code that ran before (see
+// Before). Equal roots mean equal state.
 func (m *Machine) Root() chain.Hash {
 	h := sha256.New()
 	var n [binary.MaxVarintLen64]byte

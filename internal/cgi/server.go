@@ -46,10 +46,12 @@ func (r *Runner) start(hash [32]byte, code []byte, now uint64, store state.Store
 	if k.pack, k.broken = unpack(code); k.broken != nil {
 		return k
 	}
+	k.unready = errors.New("starting the program broke the runner")
 	r.keep(k) // and so does this when starting it does
 	files := &tree{store: store, pack: k.pack, starts: true}
 	m, err := k.pack.load(files, r.pages())
 	if err != nil {
+		k.unready = err
 		return k
 	}
 	if s := services(store); s != nil {
@@ -61,12 +63,41 @@ func (r *Runner) start(hash [32]byte, code []byte, now uint64, store state.Store
 	m.SetTime(now)
 	m.RunUntil(k.pack.startLimit())
 	m.KeepFiles()
-	if m.Halt == rv.Waiting && m.FilesLost == 0 && used(m) <= m.Room {
+	if k.unready = unready(m, k.pack.startLimit()); k.unready == nil && m.Halt == rv.Waiting {
 		m.Files, m.Service = nil, nil
 		sum := m.Hash()
 		k.server = &server{m: m, sum: sum[:]}
 	}
 	return k
+}
+
+// unready says why a machine that was started without a request is no server,
+// nil when it is one or its one program ended well. limit is the most steps it had.
+func unready(m *rv.Machine, limit uint64) error {
+	switch {
+	case m.FilesLost > 0:
+		return fmt.Errorf("%d files of the program could not be kept", m.FilesLost)
+	case m.Halt == rv.Waiting && used(m) > m.Room:
+		return fmt.Errorf("the program holds more than %d MiB of memory", m.Room*rv.PageSize>>20)
+	case m.Halt == rv.Waiting:
+		return nil
+	case m.Halt == rv.Running:
+		return fmt.Errorf("the program did not come to listen in %d steps", limit)
+	case m.Halt != rv.Exited:
+		return stopped(m)
+	case m.Exit != 0:
+		return fmt.Errorf("the program ended with code %d: %s", m.Exit, tail(m.LinuxErrors()))
+	}
+	return nil
+}
+
+// Unready implements state.Reporter.
+func (r *Runner) Unready(hash [32]byte, _ []byte) error {
+	k, err := r.of(hash)
+	if err != nil {
+		return err
+	}
+	return k.unready
 }
 
 // used is the memory of a server in pages, with what the machine holds for it.
