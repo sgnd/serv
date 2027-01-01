@@ -32,13 +32,14 @@ const (
 )
 
 // The ways a call stops that serv tells apart from a failure of the app's own.
-var (
-	errOutOfSteps = fmt.Errorf("the app did not finish in %d steps", state.MaxRequestSteps)
-	errTooDeep    = errors.New("the app calls deeper than it may")
-)
+var errTooDeep = errors.New("the app calls deeper than it may")
 
-// limit is the units of a request.
-const limit = state.MaxRequestSteps * unitsPerStep
+func outOfSteps(limit uint64) error {
+	return fmt.Errorf("the app did not finish in %d steps", limit)
+}
+
+// callName is the export that answers a request.
+const callName = "serv_call"
 
 // Runtime is a state.Runner. It is safe for concurrent use. It compiles code
 // and runs it, an entry and a question alike.
@@ -98,6 +99,7 @@ type module struct {
 type call struct {
 	req      state.Request
 	store    state.Store
+	limit    uint64 // the most steps it may take, at most state.MigrateSteps
 	response []byte
 	result   []byte            // the answer of the last SQL statement, or its error
 	units    api.MutableGlobal // the units left, the counter of the instance
@@ -217,38 +219,49 @@ func (r *Runtime) Run(codeHash [32]byte, code []byte, req state.Request, store s
 	return out, err
 }
 
-// run is Run, and tells the units the call used when it did not fail. A call
-// starts with the units of a request. The instance is made without its start
-// functions and charged for what it starts with; then _initialize, the start
-// of a WASI reactor, runs when there is one, and serv_call.
+// run is Run, and tells the units the call used when it did not fail.
 func (r *Runtime) run(codeHash [32]byte, code []byte, req state.Request, store state.Store) (out []byte, used int64, err error) {
-	compiled, err := r.compile(codeHash, code)
-	if err != nil {
+	c := &call{req: req, store: store, limit: state.MaxRequestSteps}
+	if used, err = r.invoke(codeHash, code, callName, c); err != nil {
 		return nil, 0, err
 	}
+	return c.response, used, nil
+}
+
+// invoke calls the export of that name, which the code has, and tells the
+// units it used when it did not fail. It starts with the units of c.limit. The
+// instance is made without its start functions and charged for what it starts
+// with; then _initialize, the start of a WASI reactor, runs when there is one,
+// and the export.
+func (r *Runtime) invoke(codeHash [32]byte, code []byte, export string, c *call) (used int64, err error) {
+	compiled, err := r.compile(codeHash, code)
+	if err != nil {
+		return 0, err
+	}
 	defer r.leave(compiled)
-	c := &call{req: req, store: store}
 	ctx := context.WithValue(context.Background(), callKey{}, c)
 	app, err := r.instance(ctx, compiled)
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	defer func() { err = errors.Join(err, app.Close(ctx)) }()
-	left := int64(limit) - int64(compiled.start)*unitsPerStep
+	all := int64(c.limit) * unitsPerStep
+	left := all - int64(compiled.start)*unitsPerStep
 	if left < 0 {
-		return nil, 0, errOutOfSteps
+		return 0, outOfSteps(c.limit)
 	}
 	app.units.Set(uint64(left))
 	c.units = app.units
-	for _, fn := range []api.Function{app.ExportedFunction("_initialize"), app.serve} {
+	for _, name := range []string{"_initialize", export} {
+		fn := app.ExportedFunction(name)
 		if fn == nil {
 			continue
 		}
 		if _, err := fn.Call(ctx); err != nil {
-			return nil, 0, stopped(app.units, app.depth, err)
+			return 0, stopped(c.limit, app.units, app.depth, err)
 		}
 	}
-	return c.response, limit - int64(app.units.Get()), nil
+	return all - int64(app.units.Get()), nil
 }
 
 // instance is an instance of the code of an app, ready to be called.
@@ -256,7 +269,6 @@ type instance struct {
 	api.Module
 	units api.MutableGlobal // the counter
 	depth api.Global
-	serve api.Function // serv_call
 }
 
 // instance makes an instance of m, without its start functions. Its code has
@@ -267,13 +279,13 @@ func (r *Runtime) instance(ctx context.Context, m *module) (instance, error) {
 	if err != nil {
 		return instance{}, fmt.Errorf("starting the app: %w", err)
 	}
-	app := instance{Module: mod, depth: mod.ExportedGlobal(depthName), serve: mod.ExportedFunction("serv_call")}
+	app := instance{Module: mod, depth: mod.ExportedGlobal(depthName)}
 	var ok bool
 	app.units, ok = mod.ExportedGlobal(counterName).(api.MutableGlobal)
 	switch {
 	case !ok || app.depth == nil:
 		err = errors.New("the app code does not count its steps")
-	case app.serve == nil:
+	case mod.ExportedFunction(callName) == nil:
 		err = errors.New("app does not export serv_call")
 	}
 	if err != nil {
@@ -288,7 +300,7 @@ func (r *Runtime) instance(ctx context.Context, m *module) (instance, error) {
 // instance of it. So it refuses what the rewrite refuses, among it code whose
 // compile would take too long (compileLimit), what wazero's compiler refuses,
 // and a module that cannot start as an app: an import no node has, no
-// serv_call, data past its memory. It runs where a node runs apps: on amd64
+// serv_call, a migration step of another type, data past its memory. It runs where a node runs apps: on amd64
 // and arm64. A failure of this computer is told as an error too.
 func Check(code []byte) (err error) {
 	defer func() {
@@ -322,10 +334,10 @@ func Check(code []byte) (err error) {
 // tells that the steps ran out: a trap of the app's own leaves the counter as
 // it was stored last, however many units it used since. The depth is in the
 // global itself, and above maxStack only when it stopped the call.
-func stopped(units, depth api.Global, err error) error {
+func stopped(limit uint64, units, depth api.Global, err error) error {
 	switch {
 	case int64(units.Get()) < 0:
-		return errOutOfSteps
+		return outOfSteps(limit)
 	case int64(depth.Get()) > maxStack:
 		return errTooDeep
 	}
@@ -469,11 +481,11 @@ func current(ctx context.Context) *call { return ctx.Value(callKey{}).(*call) }
 // charge takes steps off the units the call has left, before the work they
 // pay for wherever its size is known before. Below zero the call stops.
 func (c *call) charge(steps uint64) {
-	steps = min(steps, state.MaxRequestSteps+1)
+	steps = min(steps, state.MigrateSteps+1) // more than any call has
 	left := int64(c.units.Get()) - int64(steps)*unitsPerStep
 	c.units.Set(uint64(left))
 	if left < 0 {
-		panic(errOutOfSteps)
+		panic(outOfSteps(c.limit))
 	}
 }
 

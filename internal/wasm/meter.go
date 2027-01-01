@@ -657,6 +657,9 @@ func (w *rewriter) exportSection(p *reader) error {
 		if x >= limit {
 			return malformed("export %q names index %d of %d", name, x, limit)
 		}
+		if string(name) == stepName && (kind != 0x00 || w.params[w.typeOf[x]] > 0 || w.results[w.typeOf[x]] > 0) {
+			return fmt.Errorf("app code exports %q, the name of the migration step, and it is not a function without parameters and results", stepName)
+		}
 	}
 	if p.err != nil {
 		return p.err
