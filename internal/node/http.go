@@ -41,7 +41,7 @@ func (n *Node) Handler() http.Handler {
 //	GET  /_serv/kv/{key}       PUT /_serv/kv/{key}       DELETE /_serv/kv/{key}
 //	GET  /_serv/cache/{key}    PUT /_serv/cache/{key}?ttl=<seconds>
 //	GET  /_serv/queue/{name}   POST /_serv/queue/{name}  POST /_serv/queue/{name}/pop
-//	POST /_serv/blob           GET /_serv/blob/{sha256 hex}
+//	POST /_serv/blob           GET /_serv/blob/{sha256 hex}; a large one goes over several entries
 //	/_serv/s3/{bucket}/{key}   the S3 API (see s3.go)
 //	POST /_serv/deploy         the app's code; answers with its hash. With ?check=<path>
 //	                           the code has to answer a GET for that path first
@@ -97,11 +97,7 @@ func (n *Node) Services() http.Handler {
 	mux.HandleFunc("POST /_serv/queue/{name}/pop", func(w http.ResponseWriter, r *http.Request) {
 		n.write(w, r, func([]byte) []byte { return state.EncodeQueuePop(r.PathValue("name")) }, plain)
 	})
-	mux.HandleFunc("POST /_serv/blob", func(w http.ResponseWriter, r *http.Request) {
-		n.write(w, r, state.EncodeBlobPut, func(w http.ResponseWriter, v []byte) {
-			_, _ = io.WriteString(w, hex.EncodeToString(v))
-		})
-	})
+	mux.HandleFunc("POST /_serv/blob", n.takeBlob)
 	mux.HandleFunc("GET /_serv/blob/{sum}", func(w http.ResponseWriter, r *http.Request) {
 		raw, err := hex.DecodeString(r.PathValue("sum"))
 		if err != nil || len(raw) != 32 {
@@ -179,6 +175,32 @@ func (n *Node) Services() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		inner.ServeHTTP(w, r)
 	}))
+}
+
+// takeBlob keeps the body of a request as a blob and answers with its hash.
+func (n *Node) takeBlob(w http.ResponseWriter, r *http.Request) {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, state.MaxBlob))
+	if err != nil {
+		http.Error(w, "body is larger than "+strconv.Itoa(state.MaxBlob)+" bytes", http.StatusRequestEntityTooLarge)
+		return
+	}
+	address := func(w http.ResponseWriter, sum []byte) { _, _ = io.WriteString(w, hex.EncodeToString(sum)) }
+	if len(data) <= state.MaxValue {
+		n.commit(w, r, state.EncodeBlobPut(data), address)
+		return
+	}
+	answer := unhurried(w)
+	sum, err := n.PutBlob(r.Context(), data)
+	answer()
+	switch {
+	case errors.Is(err, state.ErrOtherUpload):
+		http.Error(w, state.ErrOtherUpload.Error(), http.StatusConflict)
+	case err != nil:
+		slog.Error("a blob in parts stopped", "err", err)
+		http.Error(w, "the upload stopped; the node's log has the reason. Give the same blob again: it goes on from there", http.StatusBadGateway) // the error may hold the RPC address
+	default:
+		address(w, sum[:])
+	}
 }
 
 // answerTime is how long a client may take to read the answer to a write.
