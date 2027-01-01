@@ -108,7 +108,7 @@ func TestContractTakesTheSameSteps(t *testing.T) {
 		instructions = append(instructions, bType(16, t1, t0, f3), bType(-16, t1, t0, f3), iType(8, t0, f3, a0, 0x67))
 	}
 	instructions = append(instructions, lui(a0, 0x80000), lui(a0, 0x7ffff), 0xfffff517 /* auipc a0, -1 */, jal(a0, -4096), jal(zero, 6),
-		0x0000000f /* fence */, 0x00100073 /* ebreak */, 0x00000053, 0xffffffff, 0, ecall)
+		0x0000000f /* fence */, 0x0000100f /* fence.i */, 0xffff970f /* fence.i, all fields set */, 0x00100073 /* ebreak */, 0x00000053, 0xffffffff, 0, ecall)
 	checked := 0
 	for _, in := range instructions {
 		for i, a := range edges {

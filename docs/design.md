@@ -68,8 +68,9 @@ machine, ended in the same hash of the whole machine, with the clock and
 the random source fixed by the machine. That probe used an existing
 emulator; it is not part of Serv.
 
-Serv's own machine has started in `internal/rv`: a RISC-V computer (RV64IM)
-written from scratch. It has no clock, no random source and no devices. Its
+Serv's own machine has started in `internal/rv`: a RISC-V computer (RV64IM,
+and `fence.i`) written from scratch. Each step reads its instruction from
+memory, so a program that changes its own code runs the new code at once. It has no clock, no random source and no devices. Its
 input is placed in memory before it starts and its output is the memory it
 names when it exits. Its whole state (registers and a Merkle tree over 4 GiB
 of memory) has one hash, and a program that breaks the rules halts with the
@@ -85,7 +86,7 @@ step on the EVM chain and returns the hash before and after. So:
    tests; about 40 for a trillion).
 2. The contract runs that one step. Whoever's hash it does not give is wrong.
 
-Checked on a local chain: two whole programs and 3,786 single instructions
+Checked on a local chain: two whole programs and 3,814 single instructions
 (every operation with operands at the edges; loads and stores of every size,
 across leaves and pages, at and past the end of memory) give the same hash
 in Go and in the contract, and a changed proof is refused. Breaking one

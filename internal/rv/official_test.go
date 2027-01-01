@@ -17,7 +17,6 @@ var (
 )
 
 const (
-	fenceI = 0x0000100f // fence.i
 	// The tests of floating point have these two after most operations: take
 	// the exception flags and clear them, and what they should be.
 	takeFlags = 0x001015f3 // fsflags a1, x0
@@ -30,10 +29,9 @@ var otherRounding = map[string]int{"rv64uf-fdiv": 9, "rv64ud-fdiv": 9}
 
 // TestOfficialInstructionTests runs the official instruction tests, built by
 // scripts/riscv-tests.sh into the folder SERV_TEST_RISCV names, on the bare
-// machine and in Linux mode. Three things the machine does not have are held
-// to exactly that (all three are github.com/sgnd/serv/issues/108):
+// machine and in Linux mode. Two things the machine does not have are held to
+// exactly that (both are github.com/sgnd/serv/issues/108):
 //
-//   - fence.i is no instruction of it: the one test of it ends in that fault;
 //   - the exception flags of floating point are not kept: where a test wants
 //     one set, the machine must give none, and the test goes on as if it had
 //     been there. The result of the operation is compared all the same;
@@ -81,12 +79,6 @@ func TestOfficialInstructionTests(t *testing.T) {
 					noFlags += flags
 					if want := otherRounding[filepath.Base(file)]; roundings != want {
 						t.Errorf("%d divisions with another rounding ended in a fault, want %d; if the machine has the roundings now, take this exception out", roundings, want)
-					}
-					if filepath.Base(file) == "rv64ui-fence_i" {
-						if in, _ := m.read(m.PC, 4); m.Halt != FaultInstr || in != fenceI {
-							t.Errorf("halt %d at instruction %#08x, want a fault at fence.i; if the machine has it now, take this exception out", m.Halt, in)
-						}
-						return
 					}
 					if m.Halt != Exited || m.Exit != 0 || m.X[3] != 1 {
 						t.Errorf("case %d failed: halt %d, exit %d, pc %#x, a0 %#x, a1 %#x, a2 %#x, a3 %#x", m.X[3], m.Halt, m.Exit, m.PC, m.X[10], m.X[11], m.X[12], m.X[13])
