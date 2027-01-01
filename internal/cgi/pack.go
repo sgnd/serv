@@ -41,6 +41,7 @@ type Start struct {
 	After     []string // the containers that have to end well before it starts
 	Ready     []string // those that have to listen before it starts
 	Front     int      // of the first: the port requests from outside go to; 0: where it listens
+	Migrate   []string // of the only one: a program and its arguments that run to their end at each deploy, before it starts
 	Args      []string // the program, found in PATH when it has no "/", and its arguments
 	Env       []string // "NAME=value"
 	Folder    string   // where it is started
@@ -79,6 +80,9 @@ func (s Start) write(out *bytes.Buffer) {
 	for _, a := range s.Args {
 		out.WriteString("arg " + escape.Replace(a) + "\n")
 	}
+	for _, a := range s.Migrate {
+		out.WriteString("migrate " + escape.Replace(a) + "\n")
+	}
 	for _, e := range s.Env {
 		out.WriteString("env " + escape.Replace(e) + "\n")
 	}
@@ -102,7 +106,7 @@ func readStart(text []byte) ([]Start, error) {
 			}
 			if s.Container != "" {
 				all = append(all, s)
-			} else if len(s.Args)+len(s.Env)+len(s.Folder)+len(s.After)+len(s.Ready)+s.Front > 0 {
+			} else if len(s.Args)+len(s.Env)+len(s.Folder)+len(s.After)+len(s.Ready)+len(s.Migrate)+s.Front > 0 {
 				return nil, fmt.Errorf("the file %q has lines before its first container", StartName)
 			}
 			s = Start{Container: value}
@@ -118,6 +122,8 @@ func readStart(text []byte) ([]Start, error) {
 			s.Front = int(port)
 		case "arg":
 			s.Args = append(s.Args, value)
+		case "migrate":
+			s.Migrate = append(s.Migrate, value)
 		case "env":
 			s.Env = append(s.Env, value)
 		case "folder":
@@ -134,6 +140,9 @@ func readStart(text []byte) ([]Start, error) {
 	for _, s := range all {
 		if len(s.Args) == 0 || s.Args[0] == "" {
 			return nil, fmt.Errorf("the file %q names no program", StartName)
+		}
+		if len(s.Migrate) > 0 && (s.Migrate[0] == "" || len(all) > 1) {
+			return nil, fmt.Errorf("the file %q has a migration step that names no program, or that is of one of several containers: only a package of one has a step", StartName)
 		}
 		if names[s.Container] {
 			return nil, fmt.Errorf("the file %q has two containers %q", StartName, s.Container)
@@ -172,6 +181,7 @@ type run struct {
 	folder  string   // where it is started: a clean name, below that of its container
 	after   []int    // Start.After, as places in the list from 1
 	ready   []int    // and Start.Ready
+	step    *run     // Start.Migrate; nil: none
 }
 
 var gzipMagic = []byte("\x1f\x8b\x08")
@@ -192,8 +202,16 @@ func Check(code []byte) error {
 	if err != nil {
 		return err
 	}
-	_, err = p.load(&tree{store: shelves{}, pack: p, starts: true}, DefaultPages)
-	return err
+	files := &tree{store: shelves{}, pack: p, starts: true}
+	if _, err = p.load(files, DefaultPages); err != nil {
+		return err
+	}
+	if s := p.runs[0].step; s != nil {
+		if _, err := p.machine([]run{*s}, files, DefaultPages); err != nil {
+			return fmt.Errorf("the migration step: %w", err)
+		}
+	}
+	return nil
 }
 
 // About tells how the programs of code, for which IsProgram is true, are
@@ -534,12 +552,15 @@ func (p *pack) start(looked int) error {
 			return fmt.Errorf("the package is started in the folder %q, which it does not have", s.Folder)
 		}
 		r.folder = strings.TrimPrefix(strings.TrimPrefix(r.folder, strings.TrimSuffix(root, "/")), "/")
-		name := s.Args[0]
-		if !strings.Contains(name, "/") {
-			name = s.search(read, name)
-		} else if !strings.HasPrefix(name, "/") {
-			name = "/" + r.folder + "/" + name
+		at := func(name string) string {
+			if !strings.Contains(name, "/") {
+				return s.search(read, name)
+			} else if !strings.HasPrefix(name, "/") {
+				return "/" + r.folder + "/" + name
+			}
+			return name
 		}
+		name := at(s.Args[0])
 		if !told {
 			s.Args = []string{ProgramName}
 		}
@@ -554,6 +575,14 @@ func (p *pack) start(looked int) error {
 				return fmt.Errorf("the container %q has no program to start%s: it must be an ELF file, or a text that begins with \"#!\" and the name of one", s.Container, why)
 			}
 			return fmt.Errorf("the package has no program to start%s: it is the file %q at its top, or what the file %q names; an ELF file, or a text that begins with \"#!\" and the name of one in the package", why, ProgramName, StartName)
+		}
+		if len(s.Migrate) > 0 {
+			step := r
+			step.program, step.args, step.name, err = rv.FindProgram(read, at(s.Migrate[0]), s.Migrate)
+			if err != nil || !bytes.HasPrefix(step.program, []byte("\x7fELF")) {
+				return fmt.Errorf("the migration step %q is no program of the package: it must be an ELF file, or a text that begins with \"#!\" and the name of one", s.Migrate[0])
+			}
+			r.step = &step
 		}
 		p.runs = append(p.runs, r)
 	}

@@ -626,6 +626,176 @@ func TestDeployChecksTheCode(t *testing.T) {
 	})
 }
 
+// wanting is a runner whose code starts only with the data it wants: the
+// stored value "shape" is its first byte. It answers its code, and "/broken"
+// with an error.
+type wanting struct{ up bool }
+
+func (w *wanting) Start(_ [32]byte, code []byte, _ uint64, store state.Store) bool {
+	shape, _ := store.Get("shape")
+	w.up = len(shape) == 1 && shape[0] == code[0]
+	return w.up
+}
+
+func (w *wanting) Unready([32]byte, []byte) error {
+	if !w.up {
+		return errors.New("the data has another shape")
+	}
+	return nil
+}
+
+func (w *wanting) Picture() state.Runner { c := *w; return &c }
+
+func (w *wanting) Run(_ [32]byte, code []byte, req state.Request, _ state.Store) ([]byte, error) {
+	switch {
+	case !w.up:
+		return nil, errors.New("it does not run")
+	case bytes.HasPrefix(req.Payload, []byte("GET /broken")):
+		return []byte("500 text/plain\nno"), nil
+	}
+	return append([]byte("200 text/plain\n"), code...), nil
+}
+
+// New code is tried on the data the app has. Code that does not start with it,
+// or does not answer what it is asked, is refused before anything is written,
+// and the code before it goes on.
+func TestCodeIsTriedOnTheDataFirst(t *testing.T) {
+	logged(t)
+	ch := &chain.Mem{}
+	n := New(ch, app, chain.Address{0xa}, &wanting{})
+	n.SetCheck(anyCode)
+	if _, err := n.Write(t.Context(), state.EncodeKVSet("shape", []byte("a"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.Deploy(t.Context(), []byte("a, the first")); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(n.Services())
+	t.Cleanup(srv.Close)
+	post := func(query, code string) (int, string) {
+		t.Helper()
+		resp, err := srv.Client().Post(srv.URL+"/_serv/deploy"+query, "application/wasm", strings.NewReader(code))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		said, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(said)
+	}
+	before, entries := n.Status(), written(t, ch)
+	for _, c := range []struct{ name, query, code, says string }{
+		{"it does not start with this data", "", "b, for other data", "nothing of the code was written, and the app goes on as it is: it does not start: the data has another shape"},
+		{"it answers with an error", "?check=/broken", "a, the second", "nothing of the code was written, and the app goes on as it is: it answers GET /broken with status 500"},
+		{"no path", "?check=broken", "a, the second", "a path such as /health"},
+		{"a path with a line end", "?check=/a%0Ab", "a, the second", "a path such as /health"},
+	} {
+		if status, said := post(c.query, c.code); status != http.StatusUnprocessableEntity || !strings.Contains(said, c.says) {
+			t.Errorf("%s: %d %q; want 422 and %q", c.name, status, said, c.says)
+		}
+		if n.Status() != before || written(t, ch) != entries {
+			t.Errorf("%s: something was written", c.name)
+		}
+		if status, body := ask(n.Handler(), http.MethodGet, "/", ""); status != http.StatusOK || body != "a, the first" {
+			t.Errorf("%s: the app answers %d %q, want the code before to go on", c.name, status, body)
+		}
+	}
+	if status, said := post("?check=/health", "a, the second"); status != http.StatusOK {
+		t.Fatalf("code that starts and answers: %d %q", status, said)
+	}
+	if _, body := ask(n.Handler(), http.MethodGet, "/", ""); body != "a, the second" {
+		t.Errorf("the app answers %q after the deploy", body)
+	}
+}
+
+// A rollback writes two entries however large the code is, goes on where it
+// broke off, and writes nothing when the code is back already.
+func TestARollbackIsSmall(t *testing.T) {
+	c := &chain.Mem{}
+	n := New(c, app, chain.Address{0xa}, nil)
+	n.SetCheck(anyCode)
+	for _, b := range []byte("ab") {
+		if _, err := n.Deploy(t.Context(), codeOf(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := sha256.Sum256(codeOf('a'))
+	if hash, size, ok := n.Before(); !ok || hash != a || size != len(codeOf('a')) {
+		t.Fatalf("the code before is %x of %d bytes (%v)", hash, size, ok)
+	}
+	if err := n.Rollback(t.Context(), sha256.Sum256(codeOf('c')), ""); !errors.Is(err, state.ErrNotBefore) || written(t, c) != 8 {
+		t.Errorf("to code that never ran: %v, %d entries, want ErrNotBefore and 8", err, written(t, c))
+	}
+	broken := New(&cutIn{Mem: c, at: 2, then: func() error { return errors.New("the connection broke") }}, app, chain.Address{0xa}, nil)
+	if err := broken.Rollback(t.Context(), a, ""); err == nil {
+		t.Fatal("a rollback whose commit was not written did not fail")
+	}
+	for range 2 {
+		if err := n.Rollback(t.Context(), a, ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := written(t, c); got != 8+RollbackEntries {
+			t.Errorf("%d entries, want 8 of the deploys and %d", got, RollbackEntries)
+		}
+	}
+	for _, e := range state.EncodeApp(state.BackTo(a)) {
+		if len(e) > 256 {
+			t.Errorf("an entry of %d bytes: it does not fit the smallest one of a private app", len(e))
+		}
+	}
+	deploysAgree(t, c, codeOf('a'), n, broken)
+}
+
+// The code before is tried on the data as the newer code left it, and does not
+// come back when it cannot run with it.
+func TestARollbackIsTriedFirst(t *testing.T) {
+	c := &chain.Mem{}
+	n := New(c, app, chain.Address{0xa}, &wanting{})
+	n.SetCheck(anyCode)
+	write := func(shape string) {
+		t.Helper()
+		if _, err := n.Write(t.Context(), state.EncodeKVSet("shape", []byte(shape))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, code := range []string{"a", "b"} {
+		write(code)
+		if _, err := n.Deploy(t.Context(), []byte(code)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, a := n.Status(), sha256.Sum256([]byte("a"))
+	if err := n.Rollback(t.Context(), a, ""); err == nil || !strings.Contains(err.Error(), "the data has another shape") || n.Status() != before {
+		t.Errorf("with data of the newer code: %v; want it refused and nothing written", err)
+	}
+	write("a")
+	if err := n.Rollback(t.Context(), a, "/broken"); err == nil || !strings.Contains(err.Error(), "status 500") {
+		t.Errorf("a path it does not answer: %v", err)
+	}
+	if err := n.Rollback(t.Context(), a, "/"); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := ask(n.Handler(), http.MethodGet, "/", ""); body != "a" {
+		t.Errorf("the app answers %q, want the code before", body)
+	}
+}
+
+// A trial judges the status that a client would get for the same answer.
+func TestATrialSeesTheStatusOfAClient(t *testing.T) {
+	for out, want := range map[string]int{
+		"404 text/plain\nno": 404, "500\n\nno": 500, "302\nlocation: /a\n\n": 302,
+		"404": 200, "500\nno header lines": 200, "": 200, "a page": 200,
+	} {
+		w := httptest.NewRecorder()
+		appAnswer(w, []byte(out))
+		if got := answeredWith([]byte(out)); got != want || w.Code != want {
+			t.Errorf("%q: a trial sees %d and a client %d, want %d", out, got, w.Code, want)
+		}
+	}
+}
+
 // Code that breaks the check is refused, and the node goes on; when it was
 // this computer that failed, the node stops.
 func TestACheckThatBreaks(t *testing.T) {

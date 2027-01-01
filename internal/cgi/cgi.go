@@ -41,6 +41,9 @@ type Runner struct {
 	// Pages is the most memory a server may hold, in pages of 4 KiB; 0 is
 	// DefaultPages.
 	Pages int
+	// StepLimit is the most steps a migration step may take; 0 is
+	// state.MigrateSteps.
+	StepLimit uint64
 
 	mu  sync.Mutex // for now only: not held while a program runs
 	now kept
@@ -54,6 +57,7 @@ type kept struct {
 	pack    *pack    // the code that was started, read
 	broken  error    // why it could not be read
 	server  *server  // the program while it waits for a request; nil: it is started for every request
+	unready error    // why there is no server, unless the program ended well
 }
 
 // server is a program that waits for a request.
@@ -67,7 +71,7 @@ type server struct {
 func (r *Runner) Picture() state.Runner {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return &Runner{Limit: r.Limit, Pages: r.Pages, now: r.now}
+	return &Runner{Limit: r.Limit, Pages: r.Pages, StepLimit: r.StepLimit, now: r.now}
 }
 
 func (r *Runner) keep(k kept) {
@@ -278,6 +282,15 @@ func (e Either) Process() []byte {
 func (e Either) Start(hash [32]byte, code []byte, now uint64, store state.Store) bool {
 	s, ok := e.Program.(state.Starter)
 	return ok && IsProgram(code) && s.Start(hash, code, now, store)
+}
+
+// Unready implements state.Reporter for a Linux program: other code is not
+// started before its first request.
+func (e Either) Unready(hash [32]byte, code []byte) error {
+	if r, ok := e.Program.(state.Reporter); ok && IsProgram(code) {
+		return r.Unready(hash, code)
+	}
+	return nil
 }
 
 // Picture implements state.Pictured.

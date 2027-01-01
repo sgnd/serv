@@ -176,6 +176,39 @@ func TestAServerWritesWhileItStarts(t *testing.T) {
 	}
 }
 
+// A server that starts without data and not with the data the app has is
+// refused by a deploy, and the one before it goes on. A program that is
+// started for every request ends with an error when there is none, and is
+// deployed all the same.
+func TestADeployTriesTheProgramOnTheData(t *testing.T) {
+	ctx, ledger := t.Context(), &chain.Mem{Now: func() uint64 { return 1_700_000_000 }}
+	n := node.New(ledger, chain.AppID{5}, chain.Address{1}, &Runner{})
+	n.SetCheck(Check)
+	setup := built(t, "./testdata/setup")
+	if _, err := n.Deploy(ctx, setup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.Write(ctx, state.EncodeKVSet(filePrefix+"broken", []byte("x"))); err != nil {
+		t.Fatal(err)
+	}
+	before := n.Status()
+	if _, err := n.Deploy(ctx, setup); err == nil || !strings.Contains(err.Error(), "ended with code 3") {
+		t.Errorf("a program that ends with this data: %v", err)
+	}
+	if n.Status() != before {
+		t.Error("the deploy that was refused wrote something")
+	}
+	var out []byte
+	var err error
+	n.View(func(m *state.Machine) { out, err = m.Query([]byte("GET /\n"), nil, 1_700_000_000) })
+	if err != nil || !strings.HasSuffix(string(out), "2023\n") {
+		t.Errorf("the program before answers %q, %v", out, err)
+	}
+	if _, err := n.Deploy(ctx, guestbook(t)); err != nil {
+		t.Errorf("a program that is started for every request: %v", err)
+	}
+}
+
 // A server may hold only so much memory.
 func TestAServerHasAMemoryLimit(t *testing.T) {
 	code := program(t, "counter-server")

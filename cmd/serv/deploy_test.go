@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/sgnd/serv/internal/chain"
 	"github.com/sgnd/serv/internal/evm"
+	"github.com/sgnd/serv/internal/node"
 	"github.com/sgnd/serv/internal/seal"
 	"github.com/sgnd/serv/internal/state"
 )
@@ -210,6 +213,75 @@ func TestDeployOnAChain(t *testing.T) {
 	}
 }
 
+// serv rollback says what it would do and what it costs, and does it when it
+// is given the hash; a second time it writes nothing.
+func TestRollbackOnAChain(t *testing.T) {
+	url := os.Getenv("SERV_TEST_RPC")
+	if url == "" {
+		t.Skip("SERV_TEST_RPC is not set")
+	}
+	alone(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("SERV_KEY", accountKey)
+	mine, err := dialEVM(ctx, url, "", evm.Reading{}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := mine.Contract().String()
+	one, two := largeApp('a'), largeApp('b')
+	t.Chdir(folderWith(t, map[string]string{
+		"serv.yaml": fmt.Sprintf("chain: {rpc: %q, contract: %q}\napps: {shop: {code: one.wasm}}\n", url, contract),
+		"one.wasm":  string(one), "two.wasm": string(two),
+	}))
+	serv := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := run(ctx, args, &out, &out)
+		return out.String(), err
+	}
+	back := func(args ...string) (string, error) {
+		return serv(append([]string{"rollback", "-rpc", url, "-contract", contract, "-app", "shop"}, args...)...)
+	}
+	count := func() uint64 {
+		t.Helper()
+		n, _, err := mine.Head(ctx, appID("shop"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if out, err := back(); err == nil || !strings.Contains(err.Error(), "there is no app") {
+		t.Errorf("an app that is not there: %v, %s", err, out)
+	}
+	if out, err := serv("deploy", "-chain", "default"); err != nil {
+		t.Fatal(err, out)
+	}
+	if out, err := back(); err == nil || !strings.Contains(err.Error(), "nothing to go back to") {
+		t.Errorf("an app with one version: %v, %s", err, out)
+	}
+	if out, err := serv("deploy", "-chain", "default", "two.wasm"); err != nil {
+		t.Fatal(err, out)
+	}
+	hash, entries := fmt.Sprintf("%x", sha256.Sum256(one)), count()
+	out, err := back()
+	if err != nil || !regexp.MustCompile(`costs 2 entries in the log, at most [1-9][0-9]* wei`).MatchString(out) ||
+		!strings.Contains(out, "-to "+hash) || !strings.Contains(out, "What the newer code wrote stays") || count() != entries {
+		t.Errorf("without -to: %v, %d entries more, %s", err, count()-entries, out)
+	}
+	for i, says := range []string{"runs the code of hash " + hash + " again", "already; nothing was written"} {
+		if out, err := back("-to", hash); err != nil || !strings.Contains(out, says) || count() != entries+node.RollbackEntries {
+			t.Errorf("run %d with -to: %v, %d entries more, %s", i+1, err, count()-entries, out)
+		}
+	}
+	if out, err := serv("verify", "-rpc", url, "-contract", contract, "-app", "shop", "one.wasm"); err != nil {
+		t.Errorf("the app runs other code after the rollback: %v, %s", err, out)
+	}
+	t.Setenv("SERV_KEY", otherKey)
+	if out, err := back("-to", hash); err == nil || !strings.Contains(err.Error(), "belongs to") {
+		t.Errorf("an app of somebody else: %v, %s", err, out)
+	}
+}
+
 // Code no node can run is refused before the chain is asked for anything.
 func TestDeployOnAChainChecksTheCodeFirst(t *testing.T) {
 	alone(t)
@@ -287,6 +359,7 @@ func TestTheFileIsCheckedBeforeTheChain(t *testing.T) {
 		{"no site", "", "site: sote", "sote"},
 		{"a site with a name that is too long", "", "site: long", "too long"},
 		{"a reader that is no key", "", "readers: [nobody.pub]", "nobody.pub"},
+		{"a check that is no path", "", "check: health", "a path such as /health"},
 		{"public, and readers", "", "public: true, readers: [nobody.pub]", `"readers" says nothing`},
 		{"an owner that is no address", "", "owner: me", "owner"},
 		{"a rent contract that is no address", ", rent: \"0x12\"", "site: site", "the address of the rent contract"},
@@ -410,7 +483,7 @@ func TestADeployThatFindsNoNode(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Chdir(folderWith(t, map[string]string{"serv.yaml": c.chains + "apps: {a: {code: app.wasm}}\n", "app.wasm": string(app())}))
-			failed := giveNode(t.Context(), nobody, "app.wasm", io.Discard)
+			failed := giveNode(t.Context(), nobody, "app.wasm", "", io.Discard)
 			if failed == nil {
 				t.Fatal("a node that is not there took the code")
 			}
@@ -426,6 +499,42 @@ func TestADeployThatFindsNoNode(t *testing.T) {
 	}
 	if tellOfChain(nil) != nil {
 		t.Error("a deploy that went well has an error")
+	}
+}
+
+// A node that does not say that it knows -check would take the code and pass
+// over the path, so it is not given the code. One that says so gets both.
+func TestACheckNeedsANodeThatKnowsIt(t *testing.T) {
+	t.Chdir(folderWith(t, map[string]string{"app.wasm": string(app())}))
+	for _, c := range []struct {
+		status string
+		given  bool
+	}{{`{"applied":1}`, false}, {"not found", false}, {`{"applied":1,"checks_deploys":true}`, true}} {
+		var got lockedBuffer
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/_serv/status" {
+				_, _ = io.WriteString(w, c.status)
+				return
+			}
+			fmt.Fprintf(&got, "%s %s %s", r.Method, r.URL.Path, r.URL.Query().Get("check"))
+		}))
+		err := run(t.Context(), []string{"deploy", "-node", srv.URL, "-check", "/health?deep=1", "app.wasm"}, io.Discard, io.Discard)
+		srv.Close()
+		if c.given && (err != nil || got.String() != "POST /_serv/deploy /health?deep=1") {
+			t.Errorf("a node that knows it: %v, it was asked %q", err, got.String())
+		}
+		if !c.given && (err == nil || !strings.Contains(err.Error(), "older serv") || got.String() != "") {
+			t.Errorf("status %s: %v, and the node was asked %q", c.status, err, got.String())
+		}
+	}
+}
+
+// A running node says that it knows -check.
+func TestANodeSaysThatItChecksDeploys(t *testing.T) {
+	srv := httptest.NewServer(newNode(&chain.Mem{}, appID("a"), chain.Address{}, nil).Services())
+	t.Cleanup(srv.Close)
+	if err := checksDeploys(t.Context(), srv.URL); err != nil {
+		t.Error(err)
 	}
 }
 

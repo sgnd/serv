@@ -198,7 +198,8 @@ a session has no memory; the node only says prepared statements again.
 
 A container image is read where the app is deployed, not by the nodes: its
 layers become one package, and what it says about its start becomes the
-file `.serv/start` in it (lines `arg`, `env` and `folder`). So the nodes
+file `.serv/start` in it (lines `arg`, `env` and `folder`, and `migrate` for
+the migration step the owner names). So the nodes
 have one form of an app to agree on. When a program starts another in its
 place, the process gets new memory and keeps its number, its folder and
 the files and connections that are not marked to be closed.
@@ -306,7 +307,7 @@ in this order:
 
 | Line | How often | What |
 |---|---|---|
-| `serv-manifest 1` | once, first | The form. A line that is added or changes its meaning makes form 2; a Serv that does not know a form refuses it |
+| `serv-manifest 1` | once, first | The form. A line that is added or changes its meaning makes the next one; a Serv that does not know a form refuses it. Code with a migration step has `serv-manifest 2`, and all other code form 1 |
 | `hash` | once | SHA-256 of the code, as it is in the log: 64 lower-case hex digits |
 | `size` | once | Bytes of the code |
 | `kind` | once | `webassembly`, or `linux` for a program or a package of them |
@@ -316,6 +317,7 @@ in this order:
 | `after`, `ready` | any number | A container that has to end well, or to listen, before this one starts |
 | `front` | at most once | The port requests from outside go to; without it, the port the program listens on |
 | `arg` | at least once | The program, and then each of its arguments, whole: a password in one is printed |
+| `migrate` | any number, in form 2 only | The program of the migration step, and then each of its arguments, whole |
 | `env` | any number | The name of a variable that is set. Its value is not printed. The hash covers it all the same: who can make the rest of the package can test a guess of it. So the manifest of a private app is for those who may read the app |
 | `folder` | once for each container | Where the program is started; empty is the top |
 
@@ -329,7 +331,8 @@ that nodes of today do not know.
 **The check.** `serv verify` reads the log from the chain, checks it against
 the head in the contract as a node does, and compares the hash of the code
 with that of the file. It runs none of the app, since which code is the app
-follows from the parts and commits alone. An archive of an image is made a
+follows from the parts and commits alone, unless code in the log has a
+migration step (see "A safe update"). An archive of an image is made a
 package first; that gives the same bytes with the same version of Serv, built
 with the same Go. A manifest is compared whole, with the one made of the code
 on the chain: a line that is unknown, missing or different is refused. What the
@@ -341,6 +344,73 @@ up all of them. Several addresses must agree on the owner and the head at one
 block, so one that answers right is enough. Without `confirmations` that is the
 newest block, which a chain can take back. A private app is checked by those who can read it, since a hash in
 the open would let everybody test a guess.
+
+## A safe update
+
+**The trial.** A commit of code in the log makes it the app, whether it starts
+or not, and every node has to do the same with a log that exists. So the log
+is not where code is refused: the node that deploys tries it before it writes
+anything (`Node.Try`, `Machine.Try`). A picture of the state costs nothing to
+make. The code becomes the app of that picture by the same steps as on a
+commit, on the block time the node reads now, and is asked for a path when the
+owner names one. Then the picture is dropped. A trial takes one of the turns
+of the node for questions, so requests to read go on beside it. It writes no
+entry and changes no hash, and nodes of versions before and after agree on
+every log. What it cannot tell is what others write between it and the commit.
+
+**The rollback.** A machine keeps the code that was the app before the one
+that is, one version, so each app takes up to 128 MiB more of a node's memory.
+It is made from the log like the rest of the state, but is not in the root:
+the root of a log that exists stays what it was. To bring that code back, a
+text of 77 bytes is deployed as code is, in one part and a commit:
+
+```
+serv-back 1
+<SHA-256 of the code before, 64 lower-case hex digits>
+```
+
+A commit of exactly this text makes the code before the app and starts it, and
+the code that was the app is the one before from then on. A hash that is not
+that of the code before changes nothing, on every node. So there is no new
+kind of entry; what is new is the meaning of a commit of this text, which no
+check of code ever let through. The data is not touched: a state from before
+cannot come back without taking away what visitors wrote since.
+
+**The migration step.** It is a part of the code: lines `migrate` in the file
+`.serv/start` of a package, the program and its arguments. At the commit every
+node runs it first, as it starts a server: with the files of the package, the
+data and the services of the app, at the time of the block. What it writes
+waits apart from the state. When it ends with the code 0 within 5,000 million
+steps, that is taken in and the code becomes the app; else the commit changes
+nothing but that the parts of the code are dropped: who deploys it again
+writes and pays for all of them again. A rollback runs no step.
+So the meaning of a commit is new for packages with this line, which every
+version before refuses to run: on such a node the code becomes the app without
+its step, and each request fails with the reason that the file has a line it
+does not know. No other log changes its meaning.
+
+**Older nodes.** All nodes of an app have to be of a version that knows both
+before the first rollback or the first step. An older one takes the text of a
+rollback, or a package with a step, for the code of the app, which it cannot
+run. Each request to the app fails there with that reason, and changes
+nothing, while the newer nodes apply it. An entry of an unknown kind would be
+worse: it does nothing, and the older node would go on with other code at
+once, without a word. But the failing ends with the next commit of ordinary
+code. From then on the older node runs the same code as the others and answers
+again, from a state that lacks every request in between and what the step
+changed, and says nothing of it: the head of its log is right, and the root
+of the state is compared with nobody's. Replaced by a newer version, it reads
+the log from the first entry and agrees again.
+
+Which code is the app no longer follows from the parts and commits alone when
+a step may have failed. So `serv verify` looks for a step while it reads the
+log, and when it finds one reads the log once more and runs the app, which
+takes as long as the start of a node.
+
+An app of WebAssembly has no step yet: a module that exported one would run
+without it on an older node, in silence. It needs a sign that an older node
+refuses, such as an import that only code with a step has, a limit of its own
+in the counter of the module, and a call in both SDKs.
 
 ## Private apps
 

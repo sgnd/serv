@@ -89,9 +89,16 @@ Usage:
         The services of a compose file become one app; docker builds them.
         The code of every app is checked first, as every node checks it
         before the first call: what fails is refused with the reason, and
-        nothing is written. Run it again after a change: only what changed
-        is written. An app of another account is written into only when the
-        file names it under "owner".
+        nothing is written. New code is then tried on a copy of the data of
+        the app: when it does not start, or does not answer the path under
+        "check", what ran before goes on, and the code is not paid for.
+        A program under "migrate" changes the data for the new code, once at
+        each deploy: both change together, or nothing does. Every node of
+        the app has to know "migrate" first, for the same reason as for serv
+        rollback.
+        Run it again after a change: only what changed is written. An app of
+        another account is written into only when the file names it under
+        "owner".
 
   serv run [-input file] [-limit steps] program [arguments]
         Run a program in serv's own machine (RISC-V). The program is an
@@ -133,12 +140,15 @@ Usage:
         that runs it. Give this key to the owner of an app to be named. The
         secret part is in a file only you can read, or in SERV_READ_KEY.
 
-  serv deploy [-node url] file
+  serv deploy [-node url] [-check path] file
   serv deploy -chain name [-f serv.yaml] [-app name] [file]
         Put the code of an app on a chain; every node of the app then runs it.
         file is WebAssembly, a Linux program for RISC-V, a package, or the
         archive of a container image. Code the check of a node refuses is
-        refused first, with the reason, and nothing is written.
+        refused first, with the reason, and nothing is written. New code is
+        tried on a copy of the data of the app, as serv up does. -check names
+        a path it has to answer, and needs a node that knows it; with -chain
+        the file says it, under "check".
         Without -chain: give it to a running node, at its -services address
         (http://127.0.0.1:7377 without -node), and the node writes it.
         With -chain: write it without a node of your own, with the account of
@@ -148,6 +158,20 @@ Usage:
         holds as for serv up: its owner, readers and site. -app names the app
         when the file has several. Without file, the app is built as serv up
         builds it. A deploy that broke off goes on when it is run again.
+
+  serv rollback -rpc url -contract 0x... -app name [-to hash] [-check path]
+                [-owner 0x...] [-confirmations n] [-from-block n]
+        Bring back the code an app on a chain ran before. Without -to it
+        writes nothing: it prints the hash of that code and what it costs to
+        bring it back. With -to and that hash it does it: two small entries
+        in the log, whatever the size of the code. The code is tried first on
+        a copy of the data, as new code is; -check names a path it has to
+        answer. The data stays as the newer code left it, and so does the
+        site: only the code goes back. One version is kept, the one before.
+        Before it is used, every node of the app has to run a serv that knows
+        this command. An older one fails every request to the app until the
+        next deploy, and after that answers from other data than the other
+        nodes, without a word, until a newer serv is started in its place.
 
   serv manifest [-f serv.yaml] [-app name] [file]
         Print the manifest of the code of an app: its hash, its kind, how it
@@ -212,6 +236,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return keyCommand(args[1:], stdout, stderr)
 	case "deploy":
 		return deploy(ctx, args[1:], stdout, stderr)
+	case "rollback":
+		return rollback(ctx, args[1:], stdout, stderr)
 	case "manifest":
 		return manifestCommand(ctx, args[1:], stdout, stderr)
 	case "verify":
@@ -272,20 +298,28 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return fmt.Errorf("-owner: %w", err)
 	}
+	l, err := listen(addresses{*addr, *services, *redis, *postgres, []string{*database}})
+	if err != nil {
+		return err
+	}
+	defer l.close() // again when it was served: that does nothing
 	rt, err := wasm.New(ctx)
 	if err != nil {
 		return err
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
-	client, err := dialEVM(ctx, *rpc, *contractHex, *reading, stdout)
+	want := privacy{public: *public, keep: true}
+	client, err := dialReady(ctx, *rpc, *contractHex, *reading, func(client *evm.Client) error {
+		return ready(ctx, client, *rent, runner(rt), stdout, parcel{name: *app, owner: owner, want: want})
+	}, stdout)
 	if err != nil {
 		return err
 	}
-	n, banner, err := nodeFor(ctx, client, *app, *rent, runner(rt), privacy{public: *public, keep: true}, owner, stdout)
+	n, banner, err := nodeFor(ctx, client, *app, *rent, runner(rt), want, owner, stdout)
 	if err != nil {
 		return err
 	}
-	return listenAndServe(ctx, n, addresses{*addr, *services, *redis, *postgres, []string{*database}}, followEvery, stdout, banner)
+	return serve(ctx, n, l, followEvery, stdout, banner)
 }
 
 // host serves every app of a list, and follows the list: an app that is
@@ -480,16 +514,37 @@ func readingFlags(fs *flag.FlagSet) *evm.Reading {
 // and written to, and all must agree on who owns an app and on its log
 // (see evm.Client.Agree). reading says how it reads the chain.
 func dialEVM(ctx context.Context, rpc, contractHex string, reading evm.Reading, stdout io.Writer) (*evm.Client, error) {
+	return dialReady(ctx, rpc, contractHex, reading, func(*evm.Client) error { return nil }, stdout)
+}
+
+// dialReady is dialEVM for who has more to check before anything is paid: an
+// error of check ends it before a new log contract is put on the chain. The
+// client check is given has no contract then.
+func dialReady(ctx context.Context, rpc, contractHex string, reading evm.Reading, check func(*evm.Client) error, stdout io.Writer) (*evm.Client, error) {
 	key := os.Getenv("SERV_KEY")
 	if key == "" {
 		return nil, errors.New("set SERV_KEY to the private key of the account that pays for writes")
 	}
-	return dial(ctx, rpc, key, contractHex, reading, stdout)
+	client, err := dial(ctx, rpc, key, contractHex, reading)
+	if err != nil {
+		return nil, err
+	}
+	if err := check(client); err != nil {
+		return nil, err
+	}
+	if contractHex == "" {
+		contract, err := client.Deploy(ctx)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(stdout, "serv: new log contract at %s, in block %d; use this address from now on\n", contract, client.FromBlock())
+	}
+	return client, nil
 }
 
-// dial is dialEVM with the key of the account given. Without one the client
-// only reads, and contractHex has to name the log contract.
-func dial(ctx context.Context, rpc, key, contractHex string, reading evm.Reading, stdout io.Writer) (*evm.Client, error) {
+// dial connects with the key of the account given, and sends nothing. Without
+// a key the client only reads. Without contractHex it has no log contract yet.
+func dial(ctx context.Context, rpc, key, contractHex string, reading evm.Reading) (*evm.Client, error) {
 	urls := strings.Split(rpc, ",")
 	for i, url := range urls {
 		if urls[i] = strings.TrimSpace(url); urls[i] == "" {
@@ -508,18 +563,63 @@ func dial(ctx context.Context, rpc, key, contractHex string, reading evm.Reading
 		return nil, err
 	}
 	client.SetReading(reading)
-	if contractHex == "" {
-		if contract, err = client.Deploy(ctx); err != nil {
+	if contractHex != "" {
+		if err := client.CheckFromBlock(ctx); err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(stdout, "serv: new log contract at %s, in block %d; use this address from now on\n", contract, client.FromBlock())
-	} else if err := client.CheckFromBlock(ctx); err != nil {
-		return nil, err
 	}
 	if err := client.Agree(ctx, urls[1:]...); err != nil {
 		return nil, err
 	}
+	if contractHex == "" && len(urls) > 1 { // with one, the first question about an app finds it
+		if err := client.Near(ctx); err != nil {
+			return nil, err
+		}
+	}
 	return client, nil
+}
+
+// ready checks of all the apps, before the first of them is paid for, what
+// only the chain and this computer can tell: that each belongs to the account
+// it has to, that its rent can be read, and that there is a reading key. Then
+// it tries the code of those that do not exist yet, with no data; that of the
+// others is tried on their data before it is written, see node.Deploy. A
+// client that has no log contract yet will get a new one, with no app in it.
+func ready(ctx context.Context, client *evm.Client, rent string, rt state.Runner, stdout io.Writer, apps ...parcel) error {
+	var fresh []parcel
+	for _, p := range apps {
+		var owner chain.Address
+		var err error
+		if client.Contract() != (chain.Address{}) {
+			if owner, err = client.Owner(ctx, appID(p.name)); err != nil {
+				return err
+			}
+		}
+		must := p.owner
+		if must == (chain.Address{}) {
+			must = client.Address()
+		}
+		if err := belongs(p.name, owner, client.Address(), must); err != nil {
+			return err
+		}
+		if rent != "" {
+			if err := checkRent(ctx, client, rent, p.name); err != nil {
+				return err
+			}
+		}
+		if _, err := readingKey(!p.want.public, stdout); err != nil {
+			return err
+		}
+		if owner == (chain.Address{}) && p.code != nil {
+			fresh = append(fresh, p)
+		}
+	}
+	for _, p := range fresh {
+		if err := newNode(&chain.Mem{}, appID(p.name), chain.Address{}, rt).Try(ctx, p.code, p.check); err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
+		}
+	}
+	return nil
 }
 
 // runner runs the code of an app: a Linux program in serv's own machine,
@@ -615,6 +715,8 @@ type appConfig struct {
 	Public   bool     `yaml:"public"`    // everybody can read it on the chain; absent: it is private
 	Readers  []string `yaml:"readers"`   // who else can read it: public reading keys (serv key), or files with one
 	Owner    string   `yaml:"owner"`     // the account the app belongs to, when it is not this one
+	Migrate  []string `yaml:"migrate"`   // program and arguments that change the data for new code, once at each deploy
+	Check    string   `yaml:"check"`     // a path new code has to answer, on a copy of the data, before it becomes the app
 }
 
 func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -661,6 +763,9 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				return fmt.Errorf("%s: apps %q and %q listen on the same address", *file, other, name)
 			}
 			listens[addr] = name
+		}
+		if _, _, err := databaseAt(app.Database); err != nil {
+			return fmt.Errorf("%s: app %q: %w", *file, name, err)
 		}
 	}
 	root, err := os.OpenRoot(filepath.Dir(*file)) // code and site cannot point outside the file's folder
@@ -710,7 +815,13 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	rent, follow := "", time.Duration(0)
 	if cfg.Chain != nil {
 		rent = cfg.Chain.Rent
-		if client, err = dialEVM(ctx, cfg.Chain.RPC, cfg.Chain.Contract, cfg.Chain.reading(), stdout); err != nil {
+		if client, err = dialReady(ctx, cfg.Chain.RPC, cfg.Chain.Contract, cfg.Chain.reading(), func(client *evm.Client) error {
+			all := make([]parcel, 0, len(parcels))
+			for _, name := range slices.Sorted(maps.Keys(parcels)) {
+				all = append(all, parcels[name])
+			}
+			return ready(ctx, client, rent, runner(rt), stdout, all...)
+		}, stdout); err != nil {
 			return err
 		}
 		follow = followEvery
@@ -788,13 +899,20 @@ type parcel struct {
 	want  privacy
 	code  []byte               // nil: the app has none
 	site  map[string]node.File // nil: the app has none
+	check string               // the path the code has to answer first; empty: none
 }
 
 // prepare reads and checks what is written of an app beside its code: all of
 // it before anything is sent, since what is on the chain stays there.
 func prepare(root *os.Root, name string, app appConfig, code []byte) (parcel, error) {
-	p := parcel{name: name, code: code}
+	p := parcel{name: name, code: code, check: app.Check}
 	var err error
+	if err := node.CheckPath(app.Check); err != nil {
+		return p, fmt.Errorf("app %q: check: %w", name, err)
+	}
+	if app.Check != "" && code == nil {
+		return p, fmt.Errorf("app %q: check: the app has no \"code\" that could answer; the site is not looked at", name)
+	}
 	if p.owner, err = ownerFrom(app.Owner); err != nil {
 		return p, fmt.Errorf("app %q: owner: %w", name, err)
 	}
@@ -820,7 +938,7 @@ func putApp(ctx context.Context, client *evm.Client, rt state.Runner, p parcel, 
 		return nil, "", err
 	}
 	if p.code != nil {
-		if err := deployCode(ctx, n, p.name, p.code, stdout); err != nil {
+		if err := deployCode(ctx, n, p.name, p.code, p.check, stdout); err != nil {
 			return nil, "", err
 		}
 	}
@@ -861,24 +979,34 @@ func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state
 // with files, and checks it. code is what the file app.Code holds.
 func packCode(ctx context.Context, root *os.Root, name string, app appConfig, code []byte, stdout io.Writer) ([]byte, error) {
 	var err error
-	if image.Is(code) {
+	fromImage := image.Is(code)
+	if fromImage {
 		size := len(code)
-		if code, err = image.Pack(ctx, code, sqldb.Engine{}, stdout); err != nil {
+		if code, err = image.Pack(ctx, code, sqldb.Engine{}, stdout, app.Migrate...); err != nil {
 			return nil, fmt.Errorf("%s: %s: %w", name, app.Code, err)
 		}
 		fmt.Fprintf(stdout, "serv: %s: container image of %d bytes made a package of %d\n", name, size, len(code))
 	}
-	if app.Files != "" {
-		if !bytes.HasPrefix(code, []byte("\x7fELF")) {
-			return nil, fmt.Errorf("%s: files: goes with code that is one Linux program; %q is something else (a package brings its own files)", name, app.Code)
-		}
-		files, err := readSite(root, app.Files)
-		if err != nil {
-			return nil, err
+	program := bytes.HasPrefix(code, []byte("\x7fELF"))
+	if len(app.Migrate) > 0 && !fromImage && !program {
+		return nil, fmt.Errorf("%s: migrate: goes with a container image, or with code that is one Linux program; %q is something else (a package says it in its own file %s, and an app of WebAssembly has no such step)", name, app.Code, cgi.StartName)
+	}
+	if app.Files != "" && !program {
+		return nil, fmt.Errorf("%s: files: goes with code that is one Linux program; %q is something else (a package brings its own files)", name, app.Code)
+	}
+	if program && (app.Files != "" || len(app.Migrate) > 0) {
+		var files map[string]node.File
+		if app.Files != "" {
+			if files, err = readSite(root, app.Files); err != nil {
+				return nil, err
+			}
 		}
 		packed := make(map[string][]byte, len(files))
 		for file, f := range files {
 			packed[file] = f.Data
+		}
+		if len(app.Migrate) > 0 {
+			packed[cgi.StartName] = cgi.StartFile(cgi.Start{Args: []string{"/" + cgi.ProgramName}, Migrate: app.Migrate})
 		}
 		if code, err = cgi.Pack(code, packed); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
@@ -915,13 +1043,14 @@ func checkCode(code []byte) error {
 	return wasm.Check(code)
 }
 
-// deployCode puts code on the chain unless it is there.
-func deployCode(ctx context.Context, n *node.Node, app string, code []byte, stdout io.Writer) error {
+// deployCode puts code on the chain unless it is there. Before that the code
+// has to start, and to answer a request for the path check when there is one.
+func deployCode(ctx context.Context, n *node.Node, app string, code []byte, check string, stdout io.Writer) error {
 	if cur, ok := n.AppHash(); ok && cur == sha256.Sum256(code) {
 		fmt.Fprintf(stdout, "serv: %s: code unchanged\n", app)
 		return nil
 	}
-	sum, err := n.Deploy(ctx, code)
+	sum, err := n.DeployIf(ctx, code, check)
 	if err != nil {
 		return fmt.Errorf("%s: %w", app, err)
 	}
@@ -998,6 +1127,11 @@ func (l *listeners) close() {
 // listen takes the addresses. serv up does so before it writes anything: a
 // port that is taken is no reason to pay for a deploy nobody can reach.
 func listen(at addresses) (*listeners, error) {
+	for _, d := range at.databases {
+		if _, _, err := databaseAt(d); err != nil {
+			return nil, err
+		}
+	}
 	web, err := net.Listen("tcp", at.web)
 	if err != nil {
 		return nil, fmt.Errorf("listening on %s: %w", at.web, err)
@@ -1010,10 +1144,7 @@ func listen(at addresses) (*listeners, error) {
 		{name: "postgres", addr: at.postgres, serve: (*node.Node).ServePostgres},
 	}
 	for _, d := range at.databases {
-		container, addr, named := strings.Cut(d, "@")
-		if !named {
-			container, addr = "", d
-		}
+		container, addr, _ := databaseAt(d) // it was read before
 		locals = append(locals, &local{name: "database", addr: addr, serve: func(n *node.Node, ctx context.Context, ln net.Listener) error {
 			return n.ServeDatabase(ctx, ln, container)
 		}})
@@ -1035,6 +1166,21 @@ func listen(at addresses) (*listeners, error) {
 		l.locals = append(l.locals, o)
 	}
 	return l, nil
+}
+
+// databaseAt reads -database, or "database" of a file: the container of the
+// database, when one is named before "@", and the address for its clients.
+// Both are empty for one that is empty. A container without an address is
+// refused: nobody would listen, and nothing would say so.
+func databaseAt(text string) (container, addr string, err error) {
+	container, addr, named := strings.Cut(text, "@")
+	if !named {
+		return "", text, nil
+	}
+	if addr == "" {
+		return "", "", fmt.Errorf("the database %q names a container and no address for its clients: write %s127.0.0.1:5433, or another port", text, text)
+	}
+	return container, addr, nil
 }
 
 // listenAndServe is serve for a node that has nothing to write first.
