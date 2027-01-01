@@ -6,11 +6,24 @@
 //! GET  /read    says what is there in a later request
 //! GET  /echo    says how the request was read
 //! GET  /split   tries to send a header that holds a line end
+//! GET  /step    says what the migration step left
 //! ```
+//!
+//! The migration step gives an error when a value is stored under "fail".
 
 use serv::{Arg, Request, Response};
 
 serv::app!(handle);
+serv::migrate!(step);
+
+fn step() -> Result<(), String> {
+    let runs = serv::get("step").unwrap_or_default().len() / 41 + 1;
+    serv::set("step", format!("{}\n", hex(&serv::sender())).repeat(runs));
+    match serv::get("fail") {
+        Some(reason) => Err(show(Some(reason))),
+        None => Ok(()),
+    }
+}
 
 fn handle(r: Request) -> Response {
     match (r.method.as_str(), r.path.as_str()) {
@@ -22,6 +35,7 @@ fn handle(r: Request) -> Response {
                 .header("x-two", "2")
         }
         ("GET", "/split") => Response::text(200, "").header("x-one", "1\nset-cookie: a=b"),
+        ("GET", "/step") => Response::text(200, show(serv::get("step"))),
         _ => Response::text(404, "not found\n"),
     }
 }
