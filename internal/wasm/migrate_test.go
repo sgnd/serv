@@ -87,7 +87,7 @@ func TestAnAppWithAStep(t *testing.T) {
 	deploy(older)
 	for _, tc := range []struct{ fail, reason string }{
 		{"the data is too old", `the step says "the data is too old"`},
-		{"panic", "the app exited with code 2"},
+		{"panic", "wasm error: unreachable"},
 	} {
 		write(state.EncodeKVSet("fail", []byte(tc.fail)))
 		before := n.Status()
