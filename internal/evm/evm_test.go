@@ -2,9 +2,11 @@ package evm
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"math/big"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -365,6 +367,79 @@ func TestOnAChain(t *testing.T) {
 	// The reader is not a writer of the app: the chain must refuse it.
 	if _, err := b.Write(ctx, state.EncodeKVSet("name", []byte("intruder"))); err == nil {
 		t.Fatal("an account that is not a writer appended to the log")
+	}
+}
+
+// TestTheGasOfABlob keeps 1 MiB as a node does, prints the gas that took, and
+// gives the blob again, which takes none. The data has no pattern: a byte of
+// zero costs a quarter of another one. docs/design.md says how the cost is
+// worked out; the bounds here are the rules from before and after EIP-7623,
+// with room for the work of the contract.
+func TestTheGasOfABlob(t *testing.T) {
+	url := os.Getenv("SERV_TEST_RPC")
+	if url == "" {
+		t.Skip("SERV_TEST_RPC is not set")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	c, err := Dial(ctx, url, anvilKey0, chain.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Deploy(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app := chain.AppID(keccak([]byte("blob")))
+	if err := c.CreateApp(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	blob := make([]byte, 1<<20)
+	_, _ = rand.NewChaCha8([32]byte{1}).Read(blob) // it never fails
+	n := node.New(c, app, c.Address(), nil)
+	// put keeps the blob, and adds up the blocks that came meanwhile: this
+	// chain makes one for each transaction, and nobody else writes to it.
+	put := func() (gas uint64, transactions int) {
+		t.Helper()
+		before, err := c.newestHeld(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.PutBlob(ctx, blob); err != nil {
+			t.Fatal(err)
+		}
+		after, err := c.newestHeld(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for number := before + 1; number <= after; number++ {
+			var b struct {
+				GasUsed      string   `json:"gasUsed"`
+				Transactions []string `json:"transactions"`
+			}
+			if err := c.rpc(ctx, &b, "eth_getBlockByNumber", quantity(number), false); err != nil {
+				t.Fatal(err)
+			}
+			used, err := parseQuantity(b.GasUsed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gas += used.Uint64()
+			transactions += len(b.Transactions)
+		}
+		return gas, transactions
+	}
+	gas, transactions := put()
+	t.Logf("a blob of 1 MiB took %d gas in %d transactions", gas, transactions)
+	if transactions != 22 || gas < 25_000_000 || gas > 45_000_000 {
+		t.Errorf("want 22 transactions, and 25 to 45 million gas")
+	}
+	if gas, transactions := put(); gas != 0 || transactions != 0 {
+		t.Errorf("the same blob again took %d gas in %d transactions", gas, transactions)
+	}
+	var there bool
+	n.View(func(m *state.Machine) { there = m.HasBlob(sha256.Sum256(blob)) })
+	if !there {
+		t.Error("the blob is not there")
 	}
 }
 
