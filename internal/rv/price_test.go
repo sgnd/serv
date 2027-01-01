@@ -2,6 +2,7 @@ package rv
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +36,19 @@ func BenchmarkPrice(b *testing.B) {
 		"instructions": func(m *Machine) func(uint64) {
 			m.Load(0x3000, []byte{0x13, 0x05, 0x15, 0x00, 0x6f, 0xf0, 0xdf, 0xff}) // addi a0, a0, 1; j back
 			m.PC = 0x3000
+			return func(uint64) { m.RunUntil(m.Cycles + 1000) }
+		},
+		"floating point": func(m *Machine) func(uint64) {
+			m.Load(0x3000, program(
+				rType(0x2d, 0, 1, 7, 4, 0x53), // fsqrt.d f4, f1
+				rType(0x0d, 2, 1, 7, 5, 0x53), // fdiv.d f5, f1, f2
+				rType(0x0d, 2, 1, 7, 6, 0x43), // fmadd.d f6, f1, f2, f3
+				rType(0x01, 2, 1, 7, 7, 0x53), // fadd.d f7, f1, f2
+				jal(zero, -16)))
+			m.PC = 0x3000
+			for i, v := range []float64{2, 3, 0.1} {
+				m.F[i+1] = math.Float64bits(v)
+			}
 			return func(uint64) { m.RunUntil(m.Cycles + 1000) }
 		},
 		"map a page and touch it": func(m *Machine) func(uint64) {

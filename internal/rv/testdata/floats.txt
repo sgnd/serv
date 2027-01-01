@@ -1,0 +1,535 @@
+# What floating point instructions give, and the exception flags they set.
+#
+#   name  operands : result/flags  # what it is about
+#
+# All numbers are the bits in hexadecimal. An instruction that rounds has a
+# result for each rounding mode: rne, rtz, rdn, rup, rmm.
+# Only the first is here where the machine has no other yet.
+#
+# The values are not from the machine. A script in Python worked them out with
+# exact fractions (its module fractions): the two numbers of the format on both
+# sides of the exact result are found, and the mode picks one of them by its
+# definition. Of a root, the whole part of the root of the number times 4^1200
+# stands for it, with a half added when that is not exact. Inexact is when the
+# result is not the exact one; tiny is when the exact one, rounded as if there
+# were no smallest exponent, is below the smallest normal number.
+
+fadd.s 3f800000 33800000 - : 3f800000/01  # half way, the even one is below
+fadd.s 3f800001 33800000 - : 3f800002/01  # half way, the even one is above
+fadd.s bf800000 b3800000 - : bf800000/01  # the same below 0
+fadd.s bf800001 b3800000 - : bf800002/01  # the same below 0
+fadd.s 3f800000 33000000 - : 3f800000/01  # less than half
+fadd.s 3f800000 33c00000 - : 3f800001/01  # more than half
+fadd.s 3f800000 b3000000 - : 3f800000/01  # half way in the digits below 1
+fadd.s 3f800000 80000001 - : 3f800000/01  # a little below 1
+fadd.s 3f800000 00000001 - : 3f800000/01  # a little above 1
+fadd.s 3fffffff 33800000 - : 40000000/01  # half way, a carry through all digits
+fadd.s 7f7fffff 73000000 - : 7f800000/05  # half way beyond the largest
+fadd.s 7f7fffff 72800000 - : 7f7fffff/01  # less than half beyond the largest
+fadd.s ff7fffff ff7fffff - : ff800000/05  # far beyond the largest
+fadd.s 00800000 80000001 - : 007fffff/00  # exact, below the normal numbers
+fadd.s 00000001 00000001 - : 00000002/00  # exact, below the normal numbers
+fadd.s 00000000 80000000 - : 00000000/00  # two zeros
+fadd.s 80000000 80000000 - : 80000000/00  # two zeros
+fsub.s 3f800000 3f800000 - : 00000000/00  # nothing is left
+fsub.s 3f800001 3f800000 - : 34000000/00  # the last digit is left
+fsub.s 7f800000 7f800000 - : 7fc00000/10  # invalid
+fsub.s 7f800000 7f7fffff - : 7f800000/00  # no end
+fadd.s 7f800001 3f800000 - : 7fc00000/10  # a signaling NaN
+fadd.s 3f800000 7fc00000 - : 7fc00000/00  # a quiet NaN
+fmul.s 3f800001 3f800001 - : 3f800002/01  # just above
+fmul.s bf800001 3f7fffff - : bf800000/01  # just above half
+fmul.s 3f800001 007fffff - : 00800000/01  # rounded first, it is the smallest normal number
+fmul.s 3f7fffff 00800000 - : 00800000/03  # half way, below the normal numbers
+fmul.s 3f000000 00000001 - : 00000000/03  # half of the least
+fmul.s bf000000 00000001 - : 80000000/03  # half of the least, below 0
+fmul.s 3f400000 00000001 - : 00000001/03  # more than half of the least
+fmul.s 3f000000 00000003 - : 00000002/03  # half way, the even one is above
+fmul.s 00000001 00000001 - : 00000000/03  # far below the least
+fmul.s 3f000000 00000002 - : 00000001/00  # exact, below the normal numbers
+fmul.s 40000000 7f7fffff - : 7f800000/05  # beyond the largest
+fmul.s c0000000 7f7fffff - : ff800000/05  # beyond the largest, below 0
+fmul.s 7f800000 80000000 - : 7fc00000/10  # invalid
+fmul.s 7f800000 c0000000 - : ff800000/00  # no end
+fmul.s 80000000 40400000 - : 80000000/00  # zero
+fmul.s 7fc00000 7f800001 - : 7fc00000/10  # a signaling NaN
+fdiv.s 3f800000 40400000 - : 3eaaaaab/01  # a third
+fdiv.s bf800000 40400000 - : beaaaaab/01  # a third, below 0
+fdiv.s 40000000 40400000 - : 3f2aaaab/01  # two thirds
+fdiv.s 3f800000 3f7fffff - : 3f800001/01  # just above
+fdiv.s 00800000 40400000 - : 002aaaab/03  # below the normal numbers
+fdiv.s 007fffff 3f7fffff - : 007fffff/03  # rounded first, it is the smallest normal number, or below
+fdiv.s 00000003 40000000 - : 00000002/03  # half way, the even one is above
+fdiv.s 00000001 7f7fffff - : 00000000/03  # far below the least
+fdiv.s 7f7fffff 3f000000 - : 7f800000/05  # beyond the largest
+fdiv.s 40c00000 40400000 - : 40000000/00  # exact
+fdiv.s bf800000 00000000 - : ff800000/08  # by zero
+fdiv.s 7f800000 00000000 - : 7f800000/00  # no end
+fdiv.s 80000000 00000000 - : 7fc00000/10  # invalid
+fdiv.s 7f800000 ff800000 - : 7fc00000/10  # invalid
+fdiv.s bf800000 7f800000 - : 80000000/00  # zero
+fdiv.s 00000000 7f800001 - : 7fc00000/10  # a signaling NaN
+fsqrt.s 40000000 - - : 3fb504f3/01  # the root of 2
+fsqrt.s 40400000 - - : 3fddb3d7/01  # the root of 3
+fsqrt.s 40100000 - - : 3fc00000/00  # exact
+fsqrt.s 3f7fffff - - : 3f7fffff/01  # just below 1
+fsqrt.s 3f800001 - - : 3f800000/01  # just above 1
+fsqrt.s 407fffff - - : 3fffffff/01  # just below 2
+fsqrt.s 00000001 - - : 1a3504f3/01  # the least
+fsqrt.s 00000003 - - : 1a9cc471/01  # below the normal numbers
+fsqrt.s 7f7fffff - - : 5f7fffff/01  # the largest
+fsqrt.s 80000000 - - : 80000000/00  # zero
+fsqrt.s 7f800000 - - : 7f800000/00  # no end
+fsqrt.s bf800000 - - : 7fc00000/10  # invalid
+fsqrt.s ff800000 - - : 7fc00000/10  # invalid
+fsqrt.s 7f800001 - - : 7fc00000/10  # a signaling NaN
+fsqrt.s 7fc00000 - - : 7fc00000/00  # a quiet NaN
+fmadd.s 3f800001 33800000 3f800000 : 3f800001/01  # just above half
+fmadd.s 3f7fffff 33800000 3f800000 : 3f800000/01  # just below half
+fmadd.s 3f800000 3f800000 3f800000 : 40000000/00  # nothing, or 2
+fmsub.s 3f800001 33800000 3f800000 : bf7fffff/01  # just above half
+fmsub.s 3f7fffff 33800000 3f800000 : bf7fffff/01  # just below half
+fmsub.s 3f800000 3f800000 3f800000 : 00000000/00  # nothing, or 2
+fnmsub.s 3f800001 33800000 3f800000 : 3f7fffff/01  # just above half
+fnmsub.s 3f7fffff 33800000 3f800000 : 3f7fffff/01  # just below half
+fnmsub.s 3f800000 3f800000 3f800000 : 00000000/00  # nothing, or 2
+fnmadd.s 3f800001 33800000 3f800000 : bf800001/01  # just above half
+fnmadd.s 3f7fffff 33800000 3f800000 : bf800000/01  # just below half
+fnmadd.s 3f800000 3f800000 3f800000 : c0000000/00  # nothing, or 2
+fmadd.s 3f800000 33800000 3f800000 : 3f800000/01  # half way, the even one is below
+fmadd.s 3f800000 33800000 3f800001 : 3f800002/01  # half way, the even one is above
+fmadd.s 3f800001 3f800001 bf800002 : 28800000/00  # exact: what the product has below its last digit
+fmadd.s 3f800001 3f800001 00000001 : 3f800002/01  # just above
+fmadd.s 3f800000 3f800000 80000001 : 3f800000/01  # just below 1
+fmadd.s 00000001 3f000000 3f800000 : 3f800000/01  # the product is far below
+fmadd.s 00000001 3f000000 00000001 : 00000002/03  # half way, the even one is above
+fmadd.s 3f800001 007fffff 00000000 : 00800000/01  # rounded first, it is the smallest normal number
+fmadd.s 3f800001 007fffff 80000001 : 007fffff/03  # below the normal numbers
+fmadd.s 40000000 7f7fffff ff7fffff : 7f7fffff/00  # only the product is beyond the largest
+fmadd.s 40000000 7f7fffff ff800000 : ff800000/00  # no end
+fmadd.s 7f7fffff 7f7fffff 7f7fffff : 7f800000/05  # beyond the largest
+fmadd.s 7f800000 00000000 7fc00000 : 7fc00000/10  # invalid, also with a quiet NaN
+fmadd.s 7f800000 3f800000 ff800000 : 7fc00000/10  # invalid
+fmadd.s 7fc00000 3f800000 3f800000 : 7fc00000/00  # a quiet NaN
+fmadd.s 3f800000 3f800000 7f800001 : 7fc00000/10  # a signaling NaN
+fmadd.s 80000000 3f800000 80000000 : 80000000/00  # two zeros
+fmadd.s 80000000 3f800000 00000000 : 00000000/00  # two zeros
+fmin.s 80000000 00000000 - : 80000000/00  # two zeros
+fmin.s 00000000 80000000 - : 80000000/00  # two zeros
+fmin.s bf800000 00000001 - : bf800000/00  # two numbers
+fmin.s 7fc00000 3f800000 - : 3f800000/00  # a quiet NaN
+fmin.s 3f800000 7f800001 - : 3f800000/10  # a signaling NaN
+fmin.s 7fc00000 7f800001 - : 7fc00000/10  # both
+fmin.s 7fc00000 7fc00000 - : 7fc00000/00  # both
+fmin.s ff800000 7f800000 - : ff800000/00  # two numbers
+fmax.s 80000000 00000000 - : 00000000/00  # two zeros
+fmax.s 00000000 80000000 - : 00000000/00  # two zeros
+fmax.s bf800000 00000001 - : 00000001/00  # two numbers
+fmax.s 7fc00000 3f800000 - : 3f800000/00  # a quiet NaN
+fmax.s 3f800000 7f800001 - : 3f800000/10  # a signaling NaN
+fmax.s 7fc00000 7f800001 - : 7fc00000/10  # both
+fmax.s 7fc00000 7fc00000 - : 7fc00000/00  # both
+fmax.s ff800000 7f800000 - : 7f800000/00  # two numbers
+fle.s 80000000 00000000 - : 1/00  # two zeros
+fle.s bf800000 bf800001 - : 0/00  # below 0
+fle.s 3f800000 3f800001 - : 1/00  # above 0
+fle.s bf800000 3f800000 - : 1/00  # around 0
+fle.s 7fc00000 3f800000 - : 0/10  # a quiet NaN
+fle.s 3f800000 7f800001 - : 0/10  # a signaling NaN
+flt.s 80000000 00000000 - : 0/00  # two zeros
+flt.s bf800000 bf800001 - : 0/00  # below 0
+flt.s 3f800000 3f800001 - : 1/00  # above 0
+flt.s bf800000 3f800000 - : 1/00  # around 0
+flt.s 7fc00000 3f800000 - : 0/10  # a quiet NaN
+flt.s 3f800000 7f800001 - : 0/10  # a signaling NaN
+feq.s 80000000 00000000 - : 1/00  # two zeros
+feq.s bf800000 bf800001 - : 0/00  # below 0
+feq.s 3f800000 3f800001 - : 0/00  # above 0
+feq.s bf800000 3f800000 - : 0/00  # around 0
+feq.s 7fc00000 3f800000 - : 0/00  # a quiet NaN
+feq.s 3f800000 7f800001 - : 0/10  # a signaling NaN
+fcvt.w.s 3f000000 - - : 0/01  # half
+fcvt.w.s 3fc00000 - - : 2/01  # half
+fcvt.w.s 40200000 - - : 2/01  # half
+fcvt.w.s bf000000 - - : 0/01  # half
+fcvt.w.s bfc00000 - - : fffffffffffffffe/01  # half
+fcvt.w.s c0200000 - - : fffffffffffffffe/01  # half
+fcvt.w.s 3f7fffff - - : 1/01  # just below 1
+fcvt.w.s bf7fffff - - : ffffffffffffffff/01  # just above -1
+fcvt.w.s 00000001 - - : 0/01  # the least
+fcvt.w.s 80000001 - - : 0/01  # the least, below 0
+fcvt.w.s bf800000 - - : ffffffffffffffff/00  # exact
+fcvt.w.s 4f000000 - - : 7fffffff/10  # beyond the end
+fcvt.w.s cf000000 - - : ffffffff80000000/00  # the end
+fcvt.w.s 4effffff - - : 7fffff80/00  # the last number before the end
+fcvt.w.s cf000001 - - : ffffffff80000000/10  # the first number beyond the end
+fcvt.w.s 80000000 - - : 0/00  # zero
+fcvt.w.s 7fc00000 - - : 7fffffff/10  # a quiet NaN
+fcvt.w.s 7f800001 - - : 7fffffff/10  # a signaling NaN
+fcvt.w.s 7f800000 - - : 7fffffff/10  # no end
+fcvt.w.s ff800000 - - : ffffffff80000000/10  # no end
+fcvt.s.w 0 - - : 00000000/00  # zero
+fcvt.s.w 7fffffff - - : 4f000000/01  # the end
+fcvt.s.w ffffffff80000000 - - : cf000000/00  # the end
+fcvt.s.w ffffffffffffffff - - : bf800000/00  # all bits
+fcvt.s.w 5555555580000001 - - : cf000000/01  # bits above the 32nd
+fcvt.s.w 1000001 - - : 4b800000/01  # half way, the even one is below
+fcvt.s.w 1000003 - - : 4b800002/01  # half way, the even one is above
+fcvt.s.w 2000001 - - : 4c000000/01  # less than half
+fcvt.s.w 2000003 - - : 4c000001/01  # more than half
+fcvt.s.w fffffffffeffffff - - : cb800000/01  # half way, below 0
+fcvt.s.w fffffffffefffffd - - : cb800002/01  # half way, below 0
+fcvt.wu.s 3f000000 - - : 0/01  # half
+fcvt.wu.s 3fc00000 - - : 2/01  # half
+fcvt.wu.s 40200000 - - : 2/01  # half
+fcvt.wu.s bf000000 - - : 0/01  # half
+fcvt.wu.s bfc00000 - - : 0/10  # half
+fcvt.wu.s c0200000 - - : 0/10  # half
+fcvt.wu.s 3f7fffff - - : 1/01  # just below 1
+fcvt.wu.s bf7fffff - - : 0/10  # just above -1
+fcvt.wu.s 00000001 - - : 0/01  # the least
+fcvt.wu.s 80000001 - - : 0/01  # the least, below 0
+fcvt.wu.s bf800000 - - : 0/10  # exact
+fcvt.wu.s 4f800000 - - : ffffffffffffffff/10  # beyond the end
+fcvt.wu.s 00000000 - - : 0/00  # the end
+fcvt.wu.s 4f7fffff - - : ffffffffffffff00/00  # the last number before the end
+fcvt.wu.s 80000000 - - : 0/00  # zero
+fcvt.wu.s 7fc00000 - - : ffffffffffffffff/10  # a quiet NaN
+fcvt.wu.s 7f800001 - - : ffffffffffffffff/10  # a signaling NaN
+fcvt.wu.s 7f800000 - - : ffffffffffffffff/10  # no end
+fcvt.wu.s ff800000 - - : 0/10  # no end
+fcvt.s.wu 0 - - : 00000000/00  # zero
+fcvt.s.wu ffffffff - - : 4f800000/01  # the end
+fcvt.s.wu ffffffffffffffff - - : 4f800000/01  # all bits
+fcvt.s.wu 5555555580000001 - - : 4f000000/01  # bits above the 32nd
+fcvt.s.wu 1000001 - - : 4b800000/01  # half way, the even one is below
+fcvt.s.wu 1000003 - - : 4b800002/01  # half way, the even one is above
+fcvt.s.wu 2000001 - - : 4c000000/01  # less than half
+fcvt.s.wu 2000003 - - : 4c000001/01  # more than half
+fcvt.l.s 3f000000 - - : 0/01  # half
+fcvt.l.s 3fc00000 - - : 2/01  # half
+fcvt.l.s 40200000 - - : 2/01  # half
+fcvt.l.s bf000000 - - : 0/01  # half
+fcvt.l.s bfc00000 - - : fffffffffffffffe/01  # half
+fcvt.l.s c0200000 - - : fffffffffffffffe/01  # half
+fcvt.l.s 3f7fffff - - : 1/01  # just below 1
+fcvt.l.s bf7fffff - - : ffffffffffffffff/01  # just above -1
+fcvt.l.s 00000001 - - : 0/01  # the least
+fcvt.l.s 80000001 - - : 0/01  # the least, below 0
+fcvt.l.s bf800000 - - : ffffffffffffffff/00  # exact
+fcvt.l.s 5f000000 - - : 7fffffffffffffff/10  # beyond the end
+fcvt.l.s df000000 - - : 8000000000000000/00  # the end
+fcvt.l.s 5effffff - - : 7fffff8000000000/00  # the last number before the end
+fcvt.l.s df000001 - - : 8000000000000000/10  # the first number beyond the end
+fcvt.l.s 80000000 - - : 0/00  # zero
+fcvt.l.s 7fc00000 - - : 7fffffffffffffff/10  # a quiet NaN
+fcvt.l.s 7f800001 - - : 7fffffffffffffff/10  # a signaling NaN
+fcvt.l.s 7f800000 - - : 7fffffffffffffff/10  # no end
+fcvt.l.s ff800000 - - : 8000000000000000/10  # no end
+fcvt.s.l 0 - - : 00000000/00  # zero
+fcvt.s.l 7fffffffffffffff - - : 5f000000/01  # the end
+fcvt.s.l 8000000000000000 - - : df000000/00  # the end
+fcvt.s.l ffffffffffffffff - - : bf800000/00  # all bits
+fcvt.s.l 5555555580000001 - - : 5eaaaaab/01  # bits above the 32nd
+fcvt.s.l 1000001 - - : 4b800000/01  # half way, the even one is below
+fcvt.s.l 1000003 - - : 4b800002/01  # half way, the even one is above
+fcvt.s.l 2000001 - - : 4c000000/01  # less than half
+fcvt.s.l 2000003 - - : 4c000001/01  # more than half
+fcvt.s.l fffffffffeffffff - - : cb800000/01  # half way, below 0
+fcvt.s.l fffffffffefffffd - - : cb800002/01  # half way, below 0
+fcvt.lu.s 3f000000 - - : 0/01  # half
+fcvt.lu.s 3fc00000 - - : 2/01  # half
+fcvt.lu.s 40200000 - - : 2/01  # half
+fcvt.lu.s bf000000 - - : 0/01  # half
+fcvt.lu.s bfc00000 - - : 0/10  # half
+fcvt.lu.s c0200000 - - : 0/10  # half
+fcvt.lu.s 3f7fffff - - : 1/01  # just below 1
+fcvt.lu.s bf7fffff - - : 0/10  # just above -1
+fcvt.lu.s 00000001 - - : 0/01  # the least
+fcvt.lu.s 80000001 - - : 0/01  # the least, below 0
+fcvt.lu.s bf800000 - - : 0/10  # exact
+fcvt.lu.s 5f800000 - - : ffffffffffffffff/10  # beyond the end
+fcvt.lu.s 00000000 - - : 0/00  # the end
+fcvt.lu.s 5f7fffff - - : ffffff0000000000/00  # the last number before the end
+fcvt.lu.s 80000000 - - : 0/00  # zero
+fcvt.lu.s 7fc00000 - - : ffffffffffffffff/10  # a quiet NaN
+fcvt.lu.s 7f800001 - - : ffffffffffffffff/10  # a signaling NaN
+fcvt.lu.s 7f800000 - - : ffffffffffffffff/10  # no end
+fcvt.lu.s ff800000 - - : 0/10  # no end
+fcvt.s.lu 0 - - : 00000000/00  # zero
+fcvt.s.lu ffffffffffffffff - - : 5f800000/01  # the end
+fcvt.s.lu 5555555580000001 - - : 5eaaaaab/01  # bits above the 32nd
+fcvt.s.lu 1000001 - - : 4b800000/01  # half way, the even one is below
+fcvt.s.lu 1000003 - - : 4b800002/01  # half way, the even one is above
+fcvt.s.lu 2000001 - - : 4c000000/01  # less than half
+fcvt.s.lu 2000003 - - : 4c000001/01  # more than half
+fadd.d 3ff0000000000000 3ca0000000000000 - : 3ff0000000000000/01  # half way, the even one is below
+fadd.d 3ff0000000000001 3ca0000000000000 - : 3ff0000000000002/01  # half way, the even one is above
+fadd.d bff0000000000000 bca0000000000000 - : bff0000000000000/01  # the same below 0
+fadd.d bff0000000000001 bca0000000000000 - : bff0000000000002/01  # the same below 0
+fadd.d 3ff0000000000000 3c90000000000000 - : 3ff0000000000000/01  # less than half
+fadd.d 3ff0000000000000 3ca8000000000000 - : 3ff0000000000001/01  # more than half
+fadd.d 3ff0000000000000 bc90000000000000 - : 3ff0000000000000/01  # half way in the digits below 1
+fadd.d 3ff0000000000000 8000000000000001 - : 3ff0000000000000/01  # a little below 1
+fadd.d 3ff0000000000000 0000000000000001 - : 3ff0000000000000/01  # a little above 1
+fadd.d 3fffffffffffffff 3ca0000000000000 - : 4000000000000000/01  # half way, a carry through all digits
+fadd.d 7fefffffffffffff 7c90000000000000 - : 7ff0000000000000/05  # half way beyond the largest
+fadd.d 7fefffffffffffff 7c80000000000000 - : 7fefffffffffffff/01  # less than half beyond the largest
+fadd.d ffefffffffffffff ffefffffffffffff - : fff0000000000000/05  # far beyond the largest
+fadd.d 0010000000000000 8000000000000001 - : 000fffffffffffff/00  # exact, below the normal numbers
+fadd.d 0000000000000001 0000000000000001 - : 0000000000000002/00  # exact, below the normal numbers
+fadd.d 0000000000000000 8000000000000000 - : 0000000000000000/00  # two zeros
+fadd.d 8000000000000000 8000000000000000 - : 8000000000000000/00  # two zeros
+fsub.d 3ff0000000000000 3ff0000000000000 - : 0000000000000000/00  # nothing is left
+fsub.d 3ff0000000000001 3ff0000000000000 - : 3cb0000000000000/00  # the last digit is left
+fsub.d 7ff0000000000000 7ff0000000000000 - : 7ff8000000000000/10  # invalid
+fsub.d 7ff0000000000000 7fefffffffffffff - : 7ff0000000000000/00  # no end
+fadd.d 7ff0000000000001 3ff0000000000000 - : 7ff8000000000000/10  # a signaling NaN
+fadd.d 3ff0000000000000 7ff8000000000000 - : 7ff8000000000000/00  # a quiet NaN
+fmul.d 3ff0000000000001 3ff0000000000001 - : 3ff0000000000002/01  # just above
+fmul.d bff0000000000001 3fefffffffffffff - : bff0000000000000/01  # just above half
+fmul.d 3ff0000000000001 000fffffffffffff - : 0010000000000000/01  # rounded first, it is the smallest normal number
+fmul.d 3fefffffffffffff 0010000000000000 - : 0010000000000000/03  # half way, below the normal numbers
+fmul.d 3fe0000000000000 0000000000000001 - : 0000000000000000/03  # half of the least
+fmul.d bfe0000000000000 0000000000000001 - : 8000000000000000/03  # half of the least, below 0
+fmul.d 3fe8000000000000 0000000000000001 - : 0000000000000001/03  # more than half of the least
+fmul.d 3fe0000000000000 0000000000000003 - : 0000000000000002/03  # half way, the even one is above
+fmul.d 0000000000000001 0000000000000001 - : 0000000000000000/03  # far below the least
+fmul.d 3fe0000000000000 0000000000000002 - : 0000000000000001/00  # exact, below the normal numbers
+fmul.d 4000000000000000 7fefffffffffffff - : 7ff0000000000000/05  # beyond the largest
+fmul.d c000000000000000 7fefffffffffffff - : fff0000000000000/05  # beyond the largest, below 0
+fmul.d 7ff0000000000000 8000000000000000 - : 7ff8000000000000/10  # invalid
+fmul.d 7ff0000000000000 c000000000000000 - : fff0000000000000/00  # no end
+fmul.d 8000000000000000 4008000000000000 - : 8000000000000000/00  # zero
+fmul.d 7ff8000000000000 7ff0000000000001 - : 7ff8000000000000/10  # a signaling NaN
+fdiv.d 3ff0000000000000 4008000000000000 - : 3fd5555555555555/01  # a third
+fdiv.d bff0000000000000 4008000000000000 - : bfd5555555555555/01  # a third, below 0
+fdiv.d 4000000000000000 4008000000000000 - : 3fe5555555555555/01  # two thirds
+fdiv.d 3ff0000000000000 3fefffffffffffff - : 3ff0000000000001/01  # just above
+fdiv.d 0010000000000000 4008000000000000 - : 0005555555555555/03  # below the normal numbers
+fdiv.d 000fffffffffffff 3fefffffffffffff - : 000fffffffffffff/03  # rounded first, it is the smallest normal number, or below
+fdiv.d 0000000000000003 4000000000000000 - : 0000000000000002/03  # half way, the even one is above
+fdiv.d 0000000000000001 7fefffffffffffff - : 0000000000000000/03  # far below the least
+fdiv.d 7fefffffffffffff 3fe0000000000000 - : 7ff0000000000000/05  # beyond the largest
+fdiv.d 4018000000000000 4008000000000000 - : 4000000000000000/00  # exact
+fdiv.d bff0000000000000 0000000000000000 - : fff0000000000000/08  # by zero
+fdiv.d 7ff0000000000000 0000000000000000 - : 7ff0000000000000/00  # no end
+fdiv.d 8000000000000000 0000000000000000 - : 7ff8000000000000/10  # invalid
+fdiv.d 7ff0000000000000 fff0000000000000 - : 7ff8000000000000/10  # invalid
+fdiv.d bff0000000000000 7ff0000000000000 - : 8000000000000000/00  # zero
+fdiv.d 0000000000000000 7ff0000000000001 - : 7ff8000000000000/10  # a signaling NaN
+fsqrt.d 4000000000000000 - - : 3ff6a09e667f3bcd/01  # the root of 2
+fsqrt.d 4008000000000000 - - : 3ffbb67ae8584caa/01  # the root of 3
+fsqrt.d 4002000000000000 - - : 3ff8000000000000/00  # exact
+fsqrt.d 3fefffffffffffff - - : 3fefffffffffffff/01  # just below 1
+fsqrt.d 3ff0000000000001 - - : 3ff0000000000000/01  # just above 1
+fsqrt.d 400fffffffffffff - - : 3fffffffffffffff/01  # just below 2
+fsqrt.d 0000000000000001 - - : 1e60000000000000/00  # the least
+fsqrt.d 0000000000000003 - - : 1e6bb67ae8584caa/01  # below the normal numbers
+fsqrt.d 7fefffffffffffff - - : 5fefffffffffffff/01  # the largest
+fsqrt.d 8000000000000000 - - : 8000000000000000/00  # zero
+fsqrt.d 7ff0000000000000 - - : 7ff0000000000000/00  # no end
+fsqrt.d bff0000000000000 - - : 7ff8000000000000/10  # invalid
+fsqrt.d fff0000000000000 - - : 7ff8000000000000/10  # invalid
+fsqrt.d 7ff0000000000001 - - : 7ff8000000000000/10  # a signaling NaN
+fsqrt.d 7ff8000000000000 - - : 7ff8000000000000/00  # a quiet NaN
+fmadd.d 3ff0000000000001 3ca0000000000000 3ff0000000000000 : 3ff0000000000001/01  # just above half
+fmadd.d 3fefffffffffffff 3ca0000000000000 3ff0000000000000 : 3ff0000000000000/01  # just below half
+fmadd.d 3ff0000000000000 3ff0000000000000 3ff0000000000000 : 4000000000000000/00  # nothing, or 2
+fmsub.d 3ff0000000000001 3ca0000000000000 3ff0000000000000 : bfefffffffffffff/01  # just above half
+fmsub.d 3fefffffffffffff 3ca0000000000000 3ff0000000000000 : bfefffffffffffff/01  # just below half
+fmsub.d 3ff0000000000000 3ff0000000000000 3ff0000000000000 : 0000000000000000/00  # nothing, or 2
+fnmsub.d 3ff0000000000001 3ca0000000000000 3ff0000000000000 : 3fefffffffffffff/01  # just above half
+fnmsub.d 3fefffffffffffff 3ca0000000000000 3ff0000000000000 : 3fefffffffffffff/01  # just below half
+fnmsub.d 3ff0000000000000 3ff0000000000000 3ff0000000000000 : 0000000000000000/00  # nothing, or 2
+fnmadd.d 3ff0000000000001 3ca0000000000000 3ff0000000000000 : bff0000000000001/01  # just above half
+fnmadd.d 3fefffffffffffff 3ca0000000000000 3ff0000000000000 : bff0000000000000/01  # just below half
+fnmadd.d 3ff0000000000000 3ff0000000000000 3ff0000000000000 : c000000000000000/00  # nothing, or 2
+fmadd.d 3ff0000000000000 3ca0000000000000 3ff0000000000000 : 3ff0000000000000/01  # half way, the even one is below
+fmadd.d 3ff0000000000000 3ca0000000000000 3ff0000000000001 : 3ff0000000000002/01  # half way, the even one is above
+fmadd.d 3ff0000000000001 3ff0000000000001 bff0000000000002 : 3970000000000000/00  # exact: what the product has below its last digit
+fmadd.d 3ff0000000000001 3ff0000000000001 0000000000000001 : 3ff0000000000002/01  # just above
+fmadd.d 3ff0000000000000 3ff0000000000000 8000000000000001 : 3ff0000000000000/01  # just below 1
+fmadd.d 0000000000000001 3fe0000000000000 3ff0000000000000 : 3ff0000000000000/01  # the product is far below
+fmadd.d 0000000000000001 3fe0000000000000 0000000000000001 : 0000000000000002/03  # half way, the even one is above
+fmadd.d 3ff0000000000001 000fffffffffffff 0000000000000000 : 0010000000000000/01  # rounded first, it is the smallest normal number
+fmadd.d 3ff0000000000001 000fffffffffffff 8000000000000001 : 000fffffffffffff/03  # below the normal numbers
+fmadd.d 4000000000000000 7fefffffffffffff ffefffffffffffff : 7fefffffffffffff/00  # only the product is beyond the largest
+fmadd.d 4000000000000000 7fefffffffffffff fff0000000000000 : fff0000000000000/00  # no end
+fmadd.d 7fefffffffffffff 7fefffffffffffff 7fefffffffffffff : 7ff0000000000000/05  # beyond the largest
+fmadd.d 7ff0000000000000 0000000000000000 7ff8000000000000 : 7ff8000000000000/10  # invalid, also with a quiet NaN
+fmadd.d 7ff0000000000000 3ff0000000000000 fff0000000000000 : 7ff8000000000000/10  # invalid
+fmadd.d 7ff8000000000000 3ff0000000000000 3ff0000000000000 : 7ff8000000000000/00  # a quiet NaN
+fmadd.d 3ff0000000000000 3ff0000000000000 7ff0000000000001 : 7ff8000000000000/10  # a signaling NaN
+fmadd.d 8000000000000000 3ff0000000000000 8000000000000000 : 8000000000000000/00  # two zeros
+fmadd.d 8000000000000000 3ff0000000000000 0000000000000000 : 0000000000000000/00  # two zeros
+fmin.d 8000000000000000 0000000000000000 - : 8000000000000000/00  # two zeros
+fmin.d 0000000000000000 8000000000000000 - : 8000000000000000/00  # two zeros
+fmin.d bff0000000000000 0000000000000001 - : bff0000000000000/00  # two numbers
+fmin.d 7ff8000000000000 3ff0000000000000 - : 3ff0000000000000/00  # a quiet NaN
+fmin.d 3ff0000000000000 7ff0000000000001 - : 3ff0000000000000/10  # a signaling NaN
+fmin.d 7ff8000000000000 7ff0000000000001 - : 7ff8000000000000/10  # both
+fmin.d 7ff8000000000000 7ff8000000000000 - : 7ff8000000000000/00  # both
+fmin.d fff0000000000000 7ff0000000000000 - : fff0000000000000/00  # two numbers
+fmax.d 8000000000000000 0000000000000000 - : 0000000000000000/00  # two zeros
+fmax.d 0000000000000000 8000000000000000 - : 0000000000000000/00  # two zeros
+fmax.d bff0000000000000 0000000000000001 - : 0000000000000001/00  # two numbers
+fmax.d 7ff8000000000000 3ff0000000000000 - : 3ff0000000000000/00  # a quiet NaN
+fmax.d 3ff0000000000000 7ff0000000000001 - : 3ff0000000000000/10  # a signaling NaN
+fmax.d 7ff8000000000000 7ff0000000000001 - : 7ff8000000000000/10  # both
+fmax.d 7ff8000000000000 7ff8000000000000 - : 7ff8000000000000/00  # both
+fmax.d fff0000000000000 7ff0000000000000 - : 7ff0000000000000/00  # two numbers
+fle.d 8000000000000000 0000000000000000 - : 1/00  # two zeros
+fle.d bff0000000000000 bff0000000000001 - : 0/00  # below 0
+fle.d 3ff0000000000000 3ff0000000000001 - : 1/00  # above 0
+fle.d bff0000000000000 3ff0000000000000 - : 1/00  # around 0
+fle.d 7ff8000000000000 3ff0000000000000 - : 0/10  # a quiet NaN
+fle.d 3ff0000000000000 7ff0000000000001 - : 0/10  # a signaling NaN
+flt.d 8000000000000000 0000000000000000 - : 0/00  # two zeros
+flt.d bff0000000000000 bff0000000000001 - : 0/00  # below 0
+flt.d 3ff0000000000000 3ff0000000000001 - : 1/00  # above 0
+flt.d bff0000000000000 3ff0000000000000 - : 1/00  # around 0
+flt.d 7ff8000000000000 3ff0000000000000 - : 0/10  # a quiet NaN
+flt.d 3ff0000000000000 7ff0000000000001 - : 0/10  # a signaling NaN
+feq.d 8000000000000000 0000000000000000 - : 1/00  # two zeros
+feq.d bff0000000000000 bff0000000000001 - : 0/00  # below 0
+feq.d 3ff0000000000000 3ff0000000000001 - : 0/00  # above 0
+feq.d bff0000000000000 3ff0000000000000 - : 0/00  # around 0
+feq.d 7ff8000000000000 3ff0000000000000 - : 0/00  # a quiet NaN
+feq.d 3ff0000000000000 7ff0000000000001 - : 0/10  # a signaling NaN
+fcvt.w.d 3fe0000000000000 - - : 0/01  # half
+fcvt.w.d 3ff8000000000000 - - : 2/01  # half
+fcvt.w.d 4004000000000000 - - : 2/01  # half
+fcvt.w.d bfe0000000000000 - - : 0/01  # half
+fcvt.w.d bff8000000000000 - - : fffffffffffffffe/01  # half
+fcvt.w.d c004000000000000 - - : fffffffffffffffe/01  # half
+fcvt.w.d 3fefffffffffffff - - : 1/01  # just below 1
+fcvt.w.d bfefffffffffffff - - : ffffffffffffffff/01  # just above -1
+fcvt.w.d 0000000000000001 - - : 0/01  # the least
+fcvt.w.d 8000000000000001 - - : 0/01  # the least, below 0
+fcvt.w.d bff0000000000000 - - : ffffffffffffffff/00  # exact
+fcvt.w.d 41dfffffffc00000 - - : 7fffffff/00  # the end
+fcvt.w.d 41dfffffffe00000 - - : 7fffffff/10  # half beyond the end
+fcvt.w.d 41e0000000000000 - - : 7fffffff/10  # beyond the end
+fcvt.w.d c1e0000000100000 - - : ffffffff80000000/01  # half beyond the end
+fcvt.w.d c1e0000000200000 - - : ffffffff80000000/10  # beyond the end
+fcvt.w.d c1e0000000000000 - - : ffffffff80000000/00  # the end
+fcvt.w.d 8000000000000000 - - : 0/00  # zero
+fcvt.w.d 7ff8000000000000 - - : 7fffffff/10  # a quiet NaN
+fcvt.w.d 7ff0000000000001 - - : 7fffffff/10  # a signaling NaN
+fcvt.w.d 7ff0000000000000 - - : 7fffffff/10  # no end
+fcvt.w.d fff0000000000000 - - : ffffffff80000000/10  # no end
+fcvt.d.w 0 - - : 0000000000000000/00  # zero
+fcvt.d.w 7fffffff - - : 41dfffffffc00000/00  # the end
+fcvt.d.w ffffffff80000000 - - : c1e0000000000000/00  # the end
+fcvt.d.w ffffffffffffffff - - : bff0000000000000/00  # all bits
+fcvt.d.w 5555555580000001 - - : c1dfffffffc00000/00  # bits above the 32nd
+fcvt.wu.d 3fe0000000000000 - - : 0/01  # half
+fcvt.wu.d 3ff8000000000000 - - : 2/01  # half
+fcvt.wu.d 4004000000000000 - - : 2/01  # half
+fcvt.wu.d bfe0000000000000 - - : 0/01  # half
+fcvt.wu.d bff8000000000000 - - : 0/10  # half
+fcvt.wu.d c004000000000000 - - : 0/10  # half
+fcvt.wu.d 3fefffffffffffff - - : 1/01  # just below 1
+fcvt.wu.d bfefffffffffffff - - : 0/10  # just above -1
+fcvt.wu.d 0000000000000001 - - : 0/01  # the least
+fcvt.wu.d 8000000000000001 - - : 0/01  # the least, below 0
+fcvt.wu.d bff0000000000000 - - : 0/10  # exact
+fcvt.wu.d 41efffffffe00000 - - : ffffffffffffffff/00  # the end
+fcvt.wu.d 41effffffff00000 - - : ffffffffffffffff/10  # half beyond the end
+fcvt.wu.d 41f0000000000000 - - : ffffffffffffffff/10  # beyond the end
+fcvt.wu.d 0000000000000000 - - : 0/00  # the end
+fcvt.wu.d 8000000000000000 - - : 0/00  # zero
+fcvt.wu.d 7ff8000000000000 - - : ffffffffffffffff/10  # a quiet NaN
+fcvt.wu.d 7ff0000000000001 - - : ffffffffffffffff/10  # a signaling NaN
+fcvt.wu.d 7ff0000000000000 - - : ffffffffffffffff/10  # no end
+fcvt.wu.d fff0000000000000 - - : 0/10  # no end
+fcvt.d.wu 0 - - : 0000000000000000/00  # zero
+fcvt.d.wu ffffffff - - : 41efffffffe00000/00  # the end
+fcvt.d.wu ffffffffffffffff - - : 41efffffffe00000/00  # all bits
+fcvt.d.wu 5555555580000001 - - : 41e0000000200000/00  # bits above the 32nd
+fcvt.l.d 3fe0000000000000 - - : 0/01  # half
+fcvt.l.d 3ff8000000000000 - - : 2/01  # half
+fcvt.l.d 4004000000000000 - - : 2/01  # half
+fcvt.l.d bfe0000000000000 - - : 0/01  # half
+fcvt.l.d bff8000000000000 - - : fffffffffffffffe/01  # half
+fcvt.l.d c004000000000000 - - : fffffffffffffffe/01  # half
+fcvt.l.d 3fefffffffffffff - - : 1/01  # just below 1
+fcvt.l.d bfefffffffffffff - - : ffffffffffffffff/01  # just above -1
+fcvt.l.d 0000000000000001 - - : 0/01  # the least
+fcvt.l.d 8000000000000001 - - : 0/01  # the least, below 0
+fcvt.l.d bff0000000000000 - - : ffffffffffffffff/00  # exact
+fcvt.l.d 43e0000000000000 - - : 7fffffffffffffff/10  # beyond the end
+fcvt.l.d c3e0000000000000 - - : 8000000000000000/00  # the end
+fcvt.l.d 43dfffffffffffff - - : 7ffffffffffffc00/00  # the last number before the end
+fcvt.l.d c3e0000000000001 - - : 8000000000000000/10  # the first number beyond the end
+fcvt.l.d 8000000000000000 - - : 0/00  # zero
+fcvt.l.d 7ff8000000000000 - - : 7fffffffffffffff/10  # a quiet NaN
+fcvt.l.d 7ff0000000000001 - - : 7fffffffffffffff/10  # a signaling NaN
+fcvt.l.d 7ff0000000000000 - - : 7fffffffffffffff/10  # no end
+fcvt.l.d fff0000000000000 - - : 8000000000000000/10  # no end
+fcvt.d.l 0 - - : 0000000000000000/00  # zero
+fcvt.d.l 7fffffffffffffff - - : 43e0000000000000/01  # the end
+fcvt.d.l 8000000000000000 - - : c3e0000000000000/00  # the end
+fcvt.d.l ffffffffffffffff - - : bff0000000000000/00  # all bits
+fcvt.d.l 5555555580000001 - - : 43d5555555600000/01  # bits above the 32nd
+fcvt.d.l 20000000000001 - - : 4340000000000000/01  # half way, the even one is below
+fcvt.d.l 20000000000003 - - : 4340000000000002/01  # half way, the even one is above
+fcvt.d.l 40000000000001 - - : 4350000000000000/01  # less than half
+fcvt.d.l 40000000000003 - - : 4350000000000001/01  # more than half
+fcvt.d.l ffdfffffffffffff - - : c340000000000000/01  # half way, below 0
+fcvt.d.l ffdffffffffffffd - - : c340000000000002/01  # half way, below 0
+fcvt.lu.d 3fe0000000000000 - - : 0/01  # half
+fcvt.lu.d 3ff8000000000000 - - : 2/01  # half
+fcvt.lu.d 4004000000000000 - - : 2/01  # half
+fcvt.lu.d bfe0000000000000 - - : 0/01  # half
+fcvt.lu.d bff8000000000000 - - : 0/10  # half
+fcvt.lu.d c004000000000000 - - : 0/10  # half
+fcvt.lu.d 3fefffffffffffff - - : 1/01  # just below 1
+fcvt.lu.d bfefffffffffffff - - : 0/10  # just above -1
+fcvt.lu.d 0000000000000001 - - : 0/01  # the least
+fcvt.lu.d 8000000000000001 - - : 0/01  # the least, below 0
+fcvt.lu.d bff0000000000000 - - : 0/10  # exact
+fcvt.lu.d 43f0000000000000 - - : ffffffffffffffff/10  # beyond the end
+fcvt.lu.d 0000000000000000 - - : 0/00  # the end
+fcvt.lu.d 43efffffffffffff - - : fffffffffffff800/00  # the last number before the end
+fcvt.lu.d 8000000000000000 - - : 0/00  # zero
+fcvt.lu.d 7ff8000000000000 - - : ffffffffffffffff/10  # a quiet NaN
+fcvt.lu.d 7ff0000000000001 - - : ffffffffffffffff/10  # a signaling NaN
+fcvt.lu.d 7ff0000000000000 - - : ffffffffffffffff/10  # no end
+fcvt.lu.d fff0000000000000 - - : 0/10  # no end
+fcvt.d.lu 0 - - : 0000000000000000/00  # zero
+fcvt.d.lu ffffffffffffffff - - : 43f0000000000000/01  # the end
+fcvt.d.lu 5555555580000001 - - : 43d5555555600000/01  # bits above the 32nd
+fcvt.d.lu 20000000000001 - - : 4340000000000000/01  # half way, the even one is below
+fcvt.d.lu 20000000000003 - - : 4340000000000002/01  # half way, the even one is above
+fcvt.d.lu 40000000000001 - - : 4350000000000000/01  # less than half
+fcvt.d.lu 40000000000003 - - : 4350000000000001/01  # more than half
+fcvt.s.d 3ff0000010000000 - - : 3f800000/01  # half way, the even one is below
+fcvt.s.d 3ff0000030000000 - - : 3f800002/01  # half way, the even one is above
+fcvt.s.d bff0000010000000 - - : bf800000/01  # half way, below 0
+fcvt.s.d 3ff0000010000001 - - : 3f800001/01  # just above half
+fcvt.s.d 3ff000000fffffff - - : 3f800000/01  # just below half
+fcvt.s.d 3ff0000000000001 - - : 3f800000/01  # just above 1
+fcvt.s.d 47effffff0000000 - - : 7f800000/05  # half way beyond the largest
+fcvt.s.d 47efffffe8000000 - - : 7f7fffff/01  # less than half beyond the largest
+fcvt.s.d 7e70000000000000 - - : 7f800000/05  # far beyond the largest
+fcvt.s.d 380ffffff0000000 - - : 00800000/01  # half way, rounded first it is the smallest normal number
+fcvt.s.d 380fffffe0000000 - - : 00800000/03  # half way, below the normal numbers
+fcvt.s.d 380ffffff8000000 - - : 00800000/01  # rounded first, it is the smallest normal number
+fcvt.s.d 3690000000000000 - - : 00000000/03  # half of the least
+fcvt.s.d b690000000000000 - - : 80000000/03  # half of the least, below 0
+fcvt.s.d 3690000000000001 - - : 00000001/03  # more than half of the least
+fcvt.s.d 0000000000000001 - - : 00000000/03  # the least double
+fcvt.s.d 36b8000000000000 - - : 00000003/00  # exact, below the normal numbers
+fcvt.s.d 8000000000000000 - - : 80000000/00  # zero
+fcvt.s.d fff0000000000000 - - : ff800000/00  # no end
+fcvt.s.d 7ff8000000000001 - - : 7fc00000/00  # a quiet NaN
+fcvt.s.d 7ff0000000000001 - - : 7fc00000/10  # a signaling NaN
+fcvt.d.s 00000001 - - : 36a0000000000000/00  # the least
+fcvt.d.s 807fffff - - : b80fffffc0000000/00  # below the normal numbers
+fcvt.d.s 3f800001 - - : 3ff0000020000000/00  # exact
+fcvt.d.s 80000000 - - : 8000000000000000/00  # zero
+fcvt.d.s ff800000 - - : fff0000000000000/00  # no end
+fcvt.d.s 7fc00001 - - : 7ff8000000000000/00  # a quiet NaN
+fcvt.d.s 7f800001 - - : 7ff8000000000000/10  # a signaling NaN

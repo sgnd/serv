@@ -135,8 +135,12 @@ and leaves nothing a node could answer differently:
 
 Linux mode adds to the instruction set what compiled programs use: the
 short (compressed) instructions, atomics, and floating point with one
-canonical NaN and, in arithmetic, the default rounding only. The hash of a machine in Linux
-mode covers the float registers, every thread, every process with what it has open, and the clock.
+canonical NaN and, in arithmetic, the default rounding only. Floating point is
+worked out in whole numbers, and the exception flags come from what a rounding
+cut off: the flags and the rounding of the node's own processor are never
+used, so they cannot differ. The hash of a machine in Linux
+mode covers the float registers, the flags and the rounding mode of each
+thread, every thread, every process with what it has open, and the clock.
 
 `internal/cgi` makes such a program an app of a node: one run for every
 request, in the form of CGI (RFC 3875), with the app's stored values as the
