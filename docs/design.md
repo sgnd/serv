@@ -479,6 +479,29 @@ rewrite, so the check before a deploy finds it, and on the log it is a step
 that failed. An older node does not know the name: it runs such a module
 without its step and says nothing, so it has to be replaced first.
 
+## What changed in the SQL database
+
+A node can tell other systems which rows each entry of the log changed
+(`-sql-changes`, `GET /_serv/sql/changes`; `internal/node/changes.go`). It is
+no part of the state: no entry, step, price, hash or root knows of it, and
+nodes agree whether they keep it or not.
+
+| Question | Decision |
+|---|---|
+| Where the rows come from | SQLite tells them, by its pre-update hook. With that hook SQLite works in another way (it empties a table row by row, for one), which costs other work and leaves another file. So the write that counts runs without it, and then the same statements run once more on a copy of the database as it was before, which is thrown away (`internal/sqldb/rows.go`) |
+| What it costs | Each write to the database is carried out twice, also when the node reads the log at its start. So it is off unless it is asked for. The second run has twice the work of a request, and stops at the first row above the limit |
+| What is told | The table, what happened, and the rowid, or the primary key of a table `WITHOUT ROWID`. Not the values: who follows reads the row as it is now, so it does no harm to be told twice, and the node holds no second copy of the data. Not temporary tables, and not SQLite's own |
+| When the rows cannot be told | The entry says so, with the reason, and has no rows: the tables themselves were changed, more than 1 MiB changed in one call, or the second run failed. Nothing is told in part |
+| Transactions | A call may go back to a savepoint, so each image of the database knows the write that made it, and only the writes that led to the image that is kept are told. A failed entry tells nothing |
+| A migration step, and the start of an app | Told with the entry of the deploy |
+| A trial, and a question | Nothing: what they write is thrown away |
+| How much is kept | The newest 4 MiB, in memory. Who asks for what was dropped gets status 410 and not a shorter list. A replay makes the same changes with the same numbers |
+| A node behind the reader | It answers 503, and not an empty list with a smaller number, after which the reader would be told things again |
+| An app nobody pays for | When the node lets go of its copy, the changes go too |
+
+The Postgres an app brought itself is a Linux program with its own files, and
+is not in this.
+
 ## Private apps
 
 Each app has a data key of 256 bits. An entry is sealed with it before it

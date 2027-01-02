@@ -355,6 +355,41 @@ needs more fails, the same on every node. An app's own code uses the
 database too: `serv.Exec` and `serv.Query` of the SDK (`examples/notes`),
 or over HTTP from a Linux program (below).
 
+### What changed, for another system
+
+A search index, a warehouse or a cache beside the app can follow its SQL database. Start the node with `-sql-changes` (`serv dev`, `serv node`), or write it in `serv.yaml`, and ask at the address of the services:
+
+```yaml
+apps:
+  shop:
+    services: 127.0.0.1:7377
+    sql_changes: true
+```
+
+```sh
+curl 'localhost:7377/_serv/sql/changes?after=1'
+```
+
+```json
+{"entries":[{"number":2,"time":1798884000,"rows":[{"table":"note","change":"insert","row":1}]}],"last":3}
+```
+
+Each entry of the log that changed the database is there once, with its number, the time of its block, and the rows in the order in which they changed: `insert`, `update` or `delete`. `row` is the rowid, which is the `INTEGER PRIMARY KEY` when the table has one; in a table `WITHOUT ROWID` it is the list of the values of its primary key, a blob as base64. `was` is there when an update changed `row`, with the one before. What is in the row is not told: read it with `/_serv/sql/query`, and take a row that is not there any more as deleted.
+
+To follow:
+
+1. Ask, and keep `last`. It is the newest entry the node read, whatever that changed.
+2. Read the tables whole with `/_serv/sql/query`, in parts when a table is large (`WHERE rowid > ? ORDER BY rowid LIMIT 1000`).
+3. Ask with `?after=` and the number you kept, read the rows that are named, and keep the new `last`. Do it again every second or so.
+
+A row that changed between 1 and 2 is named again in 3; reading it twice does no harm. Begin again at 1 when the answer has the status 410, or when it or one of its entries has `copy`, which says why the rows are not told: the node dropped them, the tables themselves were changed (`CREATE`, `ALTER`, `DROP`), or one request changed more than 1 MiB of them, about 10,000 rows. Status 503 says that the node has not read the log that far yet, as after a start: ask again later with the same number.
+
+- The node keeps the newest 4 MiB in memory, and nothing of it is on the chain. After a start it reads the log again and has the same changes with the same numbers.
+- A request that failed tells nothing, and neither does what a transaction took back, a question, or the trial of new code. What a migration step writes is told with the entry of its deploy.
+- The node carries out each write to the database a second time to see its rows, so writes, and the start of a node, take longer. That is why it is off without the option. Nodes agree whether they have it or not.
+- Only who reaches the address of the services can ask; visitors cannot, and `serv host` and compose files do not have it.
+- A Postgres the app brought itself is a program of the app with files of its own. Its changes are not told here, and a client from outside cannot follow its replication, since a connection to it lasts for one message.
+
 ## The machine and the court
 
 Serv has its own computer: a RISC-V machine written from scratch in
