@@ -40,7 +40,7 @@ func TestVisitorsDoNotReachTheServices(t *testing.T) {
 	for _, request := range []string{
 		"GET /_serv/kv/secret", "PUT /_serv/kv/secret", "DELETE /_serv/kv/secret", "GET /_serv/cache/secret",
 		"GET /_serv/queue/secret", "POST /_serv/queue/secret/pop", "POST /_serv/blob", "POST /_serv/deploy",
-		"POST /_serv/sql", "POST /_serv/sql/query", "GET /_serv/s3", "GET /_serv/s3/", "PUT /_serv/s3/bucket", "POST /_serv/status",
+		"POST /_serv/sql", "POST /_serv/sql/query", "GET /_serv/sql/changes", "GET /_serv/s3", "GET /_serv/s3/", "PUT /_serv/s3/bucket", "POST /_serv/status",
 	} {
 		method, path, _ := strings.Cut(request, " ")
 		w := httptest.NewRecorder()

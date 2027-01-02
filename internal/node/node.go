@@ -82,6 +82,8 @@ type Node struct {
 	deploys     map[[32]byte]*deployRun // by the hash of the code; see deployAsked
 	unsure      [32]byte                // the code whose commit was sent last without a known outcome
 
+	changes changes // what the newest entries changed in the SQL database; it has a lock of its own
+
 	// See Ask: the questions in work, and whether one of them is the first.
 	slots, first chan struct{}
 	// In a Host: what its apps have together. nil: the node is alone.
@@ -733,6 +735,7 @@ func (n *Node) apply(copied uint64, entries []chain.Entry) error {
 			opened := e
 			opened.Data = data
 			res, err = n.machine.Apply(opened) // a bad entry is a no-op on every node
+			n.changes.keep(opened, n.machine.Changes())
 		case errors.Is(err, seal.ErrBad): // so is one that nobody who may write sealed
 			if errors.Is(err, seal.ErrUnsealed) {
 				n.noteUnsealed(e)
