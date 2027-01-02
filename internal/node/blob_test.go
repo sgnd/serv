@@ -140,6 +140,30 @@ func TestTwoBlobsAtOnce(t *testing.T) {
 	}
 }
 
+// A node writes one large blob after the other, so two at once do not drop each
+// other's parts.
+func TestANodeWritesOneBlobAfterTheOther(t *testing.T) {
+	mem := &chain.Mem{}
+	n := New(slowChain{mem, 10 * time.Millisecond}, app, chain.Address{0xa}, nil)
+	ended := make(chan error, 2)
+	for _, b := range []byte("ab") {
+		go func() {
+			_, err := n.PutBlob(t.Context(), codeOf(b))
+			ended <- err
+		}()
+	}
+	for range 2 {
+		if err := <-ended; err != nil {
+			t.Error(err)
+		}
+	}
+	if got := written(t, mem); got != 6 {
+		t.Errorf("%d entries, want 6: three for each blob", got)
+	}
+	hasBlob(t, mem, n, codeOf('a'))
+	hasBlob(t, mem, n, codeOf('b'))
+}
+
 // Another account that is faster with the same blob saves this one the rest.
 func TestABlobThatCameFromAnotherAccount(t *testing.T) {
 	mem := &chain.Mem{}

@@ -401,7 +401,7 @@ calculation takes the dearest data, without a byte of zero, of a public app:
 |---|---|---|
 | 22 transactions | 462,000 | 21,000 each |
 | The data as calldata | 41,943,040 | 1,048,576 bytes, 40 each: the least a transaction with much data pays since EIP-7623 (Ethereum has it since the upgrade Prague). A byte of zero is 10 |
-| What is around the data | 90,110 | 3,608 bytes of the calls, most of them zero |
+| What is around the data | 90,110 | 3,608 bytes of the calls, half of them zero |
 | **Together** | **42,495,150** | about 40.5 gas a byte |
 
 Under that rule the log and the work of the contract add nothing: a transaction

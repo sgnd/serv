@@ -666,6 +666,12 @@ func (m *Machine) HasBlob(sum [32]byte) bool {
 	return ok
 }
 
+// BlobSize is the length of the blob with this SHA-256, 0 when there is none.
+func (m *Machine) BlobSize(sum [32]byte) int {
+	v, _ := m.data.get(pBlob + string(sum[:]))
+	return len(v)
+}
+
 // Query asks the app a question. Whatever the app writes is thrown away.
 func (m *Machine) Query(payload, headers []byte, now uint64) ([]byte, error) {
 	if !ValidRequestHeaders(headers) {

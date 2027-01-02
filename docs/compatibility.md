@@ -39,7 +39,7 @@ or a list: later versions store it at positions that the number of the entry
 gives. A blob above 48 KiB is in the log in parts, which v0.22.0 leaves
 out as bad entries, and a Linux program finds blobs at `SERV_URL`, where v0.22.0
 says that there is nothing. So nodes of v0.22.0 and of a later version do not
-agree on a log with either; every other log means what it did before. The log of a private app is opened by nodes of
+agree on a log with either. Blobs of one entry mean what they did before. The log of a private app is opened by nodes of
 v0.21.0 or later only: older ones do not know sealed entries, and one that may write
 writes in the open, for good. So every writer of a private app runs v0.21.0 or
 later, or is taken off as a writer before it runs an older version. A node
