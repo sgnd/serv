@@ -258,8 +258,8 @@ with any version of wazero.
 | What | How |
 |---|---|
 | A step | 64 plain instructions, about 10 ns; division, floats, calls and the like weigh more (`BenchmarkPrice`). The code is cut into regions that run to their end once entered, and a region is charged in full when it begins |
-| The limit | 500 million steps a request, for an entry and a question alike, as for a Linux program. At the limit the call fails with "the app did not finish in 500000000 steps", on every node in the same region, and writes nothing |
-| A call | Gets an instance of its own. What the instance starts with costs what it costs a Linux program: a page of 64 KiB 2048 steps, data and table entries a step for every 16 bytes. Then `_initialize` and `serv_call` run |
+| The limit | 500 million steps a request, for an entry and a question alike, as for a Linux program. At the limit the call fails with "the app did not finish in 500000000 steps", on every node in the same region, and writes nothing. A migration step has 5,000 million |
+| A call | Gets an instance of its own. What the instance starts with costs what it costs a Linux program: a page of 64 KiB 2048 steps, data and table entries a step for every 16 bytes. Then `_initialize` and `serv_call` run, or `serv_migrate` for a migration step |
 | Host calls and SQL | 50 steps a call and a step for every 16 bytes it moves; a look at a stored value 300 more; a write 1200 more and a step for every 4 bytes; a listing of keys 300 more, and 50 for every key it passes and every write the call made before; a push to a queue two writes, and a pop a look and, when it takes a message, two writes; a blob a write and a step for every 4 bytes more for its hash; a statement of SQL what it costs a Linux program. The numbers are in `internal/state/price.go` |
 | The services | An app reaches its stored values, their keys by prefix (`kv_list`), the cache (`cache_get`, `cache_set`), its queues (`queue_push`, `queue_pop`), its blobs (`blob_get`, `blob_put`) and its SQL database. They are those its node keeps for it: what the app writes is what an entry of the log for the service writes, at the time of the request. A call that is refused, such as one with a key too long, fails the request with the reason; it is paid for like the others, and nothing the request wrote is kept. What an app gives the cache, a queue or the blobs is at most 48 KiB, as in an entry of the log, and a stored value 1 MiB. A message that does not fit into the app's buffer stays in the queue |
 | A list of keys | In the order of their bytes, at most 1000 a call and at most what the app's buffer holds. The last key is where the next call goes on, in the same request or in another |
@@ -313,11 +313,11 @@ in this order:
 | `kind` | once | `webassembly`, or `linux` for a program or a package of them |
 | `memory` | once | The most bytes of memory the app may hold: of a module what its memory may grow to, at most 128 MiB; of a Linux program 128 MiB, for each container up to four |
 | `service` | once for each, in the order of the alphabet | Only `webassembly`: a service the module imports a function of (`blob`, `cache`, `kv`, `queue`, `sql`). What a Linux program uses, it says when it runs: every service is at its port |
-| `container` | once for each container, when there are several | Only `linux`, as all that follow: the name of the container the lines after it are about. Requests from outside go to the first |
+| `container` | once for each container, when there are several | Only `linux`, as all that follow but `migrate`: the name of the container the lines after it are about. Requests from outside go to the first |
 | `after`, `ready` | any number | A container that has to end well, or to listen, before this one starts |
 | `front` | at most once | The port requests from outside go to; without it, the port the program listens on |
 | `arg` | at least once | The program, and then each of its arguments, whole: a password in one is printed |
-| `migrate` | any number, in form 2 only | The program of the migration step, and then each of its arguments, whole |
+| `migrate` | any number, in form 2 only | `linux`: the program of the migration step, and then each of its arguments, whole. `webassembly`, after the services: `serv_migrate`, once, the export that is the step |
 | `env` | any number | The name of a variable that is set. Its value is not printed. The hash covers it all the same: who can make the rest of the package can test a guess of it. So the manifest of a private app is for those who may read the app |
 | `folder` | once for each container | Where the program is started; empty is the top |
 
@@ -462,10 +462,22 @@ a step may have failed. So `serv verify` looks for a step while it reads the
 log, and when it finds one reads the log once more and runs the app, which
 takes as long as the start of a node.
 
-An app of WebAssembly has no step yet: a module that exported one would run
-without it on an older node, in silence. It needs a sign that an older node
-refuses, such as an import that only code with a step has, a limit of its own
-in the counter of the module, and a call in both SDKs.
+**The step of a module.** An app of WebAssembly has a step when it exports
+`serv_migrate`, a function without parameters and results
+(`internal/wasm/migrate.go`). So the code says it, and the log needs no new
+entry. At the commit every node looks for the name among the exports, and when
+it is there calls it in an instance of its own, `_initialize` first, with the
+same counter and prices as a request and 5,000 million steps. Code without
+the name is not even compiled then, and its hash, its prices and its state are
+what they were. The step has every host call. `request` and `headers` give
+nothing, `sender` is all zero, and `now` is the time of the block, from which
+its random bytes follow too. What it gives `respond` is dropped, unless it
+fails: then it is the reason in the error, which is how the SDKs tell the error
+of a step. It fails when it traps, exits or runs out of steps, and when the
+module cannot run at all. Something else under that name is refused by the
+rewrite, so the check before a deploy finds it, and on the log it is a step
+that failed. An older node does not know the name: it runs such a module
+without its step and says nothing, so it has to be replaced first.
 
 ## Private apps
 

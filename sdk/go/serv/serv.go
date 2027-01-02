@@ -13,6 +13,9 @@
 //
 //	GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o app.wasm .
 //
+// An app whose new code wants the data in another shape also exports
+// serv_migrate: see Migrate.
+//
 // Every node must get the same result from a request, and serv gives an app
 // nothing that could differ: the time it reads is that of the request, its
 // clock counts the steps of the call and moves to the end of a sleep, and its
@@ -93,6 +96,28 @@ func Serve(handle func(request []byte) []byte) {
 	req := fetch(func(buf []byte) int64 { return hostRequest(ptr(buf), uint32(len(buf))) })
 	out := handle(req)
 	hostRespond(ptr(out), uint32(len(out)))
+}
+
+// Migrate runs step, the migration step of the app: what changes the stored
+// data for new code. The app exports it beside serv_call:
+//
+//	//go:wasmexport serv_migrate
+//	func migrate() { serv.Migrate(step) }
+//
+// Every node runs it once at each deploy of the code, before the code answers
+// its first request, and also when the same code is deployed again: so step
+// looks first at what is done already. It may use all that a request may, and
+// take 5,000 million steps. There is no request: Sender is all zero, and Now is
+// the time of the block.
+//
+// When step gives an error, panics or takes too long, nothing it wrote is kept
+// and the code before stays the app. Who deploys is told the error.
+func Migrate(step func() error) {
+	if err := step(); err != nil {
+		reason := []byte(err.Error())
+		hostRespond(ptr(reason), uint32(len(reason)))
+		panic("the migration step gave an error")
+	}
 }
 
 // Request is an HTTP request for the app.
