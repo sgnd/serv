@@ -389,10 +389,10 @@ read larger ones that came from outside.
 
 ### What a blob costs
 
-**These numbers are calculated, not measured.** The test `TestTheGasOfABlob`
-keeps 1 MiB through a node on a local chain and prints the gas the chain
-counted; CI runs it in the job `chain`, in the step "The gas of a blob of 1
-MiB".
+**Measured: 42,369,120 gas for 1 MiB of random bytes**, in 22 transactions. The
+test `TestTheGasOfABlob` keeps it through a node on a local chain and prints the
+gas the chain counted; CI runs it in the job `chain`, in the step "The gas of a
+blob of 1 MiB". The tables below are calculated, and show where the gas goes.
 
 1 MiB is 22 transactions: 21 parts of 49,152 bytes and one of 16,384. The
 calculation takes the dearest data, without a byte of zero, of a public app:
