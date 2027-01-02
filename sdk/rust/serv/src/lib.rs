@@ -19,6 +19,9 @@
 //! cargo build --release --target wasm32-wasip1
 //! ```
 //!
+//! An app whose new code wants the data in another shape names a migration step
+//! too: see [`migrate!`](crate::migrate!).
+//!
 //! Every node must get the same result from a request, and serv gives an app
 //! nothing that could differ: the time it reads is that of the request, its
 //! clock counts the steps of the call and moves to the end of a sleep, and its
@@ -57,6 +60,45 @@ macro_rules! app {
             $crate::serve_http($handle)
         }
     };
+}
+
+/// Makes `$step`, a function from nothing to a `Result<(), E>` whose error can
+/// be shown, the migration step of the app: what changes the stored data for new
+/// code. It exports `serv_migrate`, which runs the step with
+/// [`migrate()`](fn@crate::migrate). Use it at most once, beside [`app!`].
+///
+/// ```ignore
+/// serv::migrate!(step);
+///
+/// fn step() -> Result<(), serv::SqlError> {
+///     serv::exec("CREATE TABLE IF NOT EXISTS notes (body TEXT)", &[]).map(|_| ())
+/// }
+/// ```
+#[macro_export]
+macro_rules! migrate {
+    ($step:expr) => {
+        // SAFETY: the name is serv's own, and nothing else in an app has it.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn serv_migrate() {
+            $crate::migrate($step)
+        }
+    };
+}
+
+/// Runs `step`, the migration step of the app. Every node does it once at each
+/// deploy of the code, before the code answers its first request, and also when
+/// the same code is deployed again: so the step looks first at what is done
+/// already. It may use all that a request may, and take 5,000 million steps.
+/// There is no request: [`sender`] is all zero, and [`now`] is the time of the
+/// block.
+///
+/// When the step gives an error, panics or takes too long, nothing it wrote is
+/// kept and the code before stays the app. Who deploys is told the error.
+pub fn migrate<E: std::fmt::Display>(step: impl FnOnce() -> Result<(), E>) {
+    if let Err(reason) = step() {
+        host::respond(reason.to_string().as_bytes());
+        panic!("the migration step gave an error");
+    }
 }
 
 /// Reads the request, runs `handle` and sends its answer.

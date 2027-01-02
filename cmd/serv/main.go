@@ -94,9 +94,9 @@ Usage:
         the app: when it does not start, or does not answer the path under
         "check", what ran before goes on, and the code is not paid for.
         A program under "migrate" changes the data for the new code, once at
-        each deploy: both change together, or nothing does. Every node of
-        the app has to know "migrate" first, for the same reason as for serv
-        rollback.
+        each deploy: both change together, or nothing does. An app of
+        WebAssembly has that step in its code. Every node of the app has to
+        know such steps first, for the same reason as for serv rollback.
         Run it again after a change: only what changed is written. An app of
         another account is written into only when the file names it under
         "owner".
@@ -1013,7 +1013,7 @@ func packCode(ctx context.Context, root *os.Root, name string, app appConfig, co
 	}
 	program := bytes.HasPrefix(code, []byte("\x7fELF"))
 	if len(app.Migrate) > 0 && !fromImage && !program {
-		return nil, fmt.Errorf("%s: migrate: goes with a container image, or with code that is one Linux program; %q is something else (a package says it in its own file %s, and an app of WebAssembly has no such step)", name, app.Code, cgi.StartName)
+		return nil, fmt.Errorf("%s: migrate: goes with a container image, or with code that is one Linux program; %q is something else (a package says it in its own file %s, and an app of WebAssembly exports its own, with the SDK: serv.Migrate)", name, app.Code, cgi.StartName)
 	}
 	if app.Files != "" && !program {
 		return nil, fmt.Errorf("%s: files: goes with code that is one Linux program; %q is something else (a package brings its own files)", name, app.Code)

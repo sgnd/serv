@@ -161,7 +161,7 @@ func noSizes(_ *call, m api.Module, args []uint64) uint32 {
 // clock gives the time of a clock: 0 is the wall clock, and the others count
 // from the start of the call.
 func (c *call) clock(id uint32) (uint64, bool) {
-	now := uint64(limit-int64(c.units.Get()))/unitsPerStep + c.skipped
+	now := uint64(int64(c.limit)*unitsPerStep-int64(c.units.Get()))/unitsPerStep + c.skipped
 	switch id {
 	case 0:
 		return c.req.Time*1e9 + now, true
@@ -229,7 +229,7 @@ func fdWrite(c *call, m api.Module, args []uint64) uint32 {
 	if fd != 1 && fd != 2 {
 		return errnoBadf
 	}
-	// count*8 fits: so many pieces cost more steps than a request has.
+	// count*8 fits: so many pieces cost more steps than any call has.
 	list, ok := m.Memory().Read(iovs, 8*count)
 	if !ok {
 		return errnoFault
@@ -271,7 +271,9 @@ func pollOneoff(c *call, m api.Module, args []uint64) uint32 {
 	if n == 0 {
 		return errnoInval
 	}
-	// Both fit: so many subscriptions cost more steps than a request has.
+	if n > memoryPages<<16/subscriptionSize { // more than the memory holds; below, both products fit
+		return errnoFault
+	}
 	subs, ok := m.Memory().Read(in, subscriptionSize*n)
 	events, ok2 := m.Memory().Read(out, eventSize*n)
 	if !ok || !ok2 {

@@ -13,6 +13,9 @@
 //
 //	GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o app.wasm .
 //
+// An app whose new code wants the data in another shape also exports
+// serv_migrate: see Migrate.
+//
 // Every node must get the same result from a request, and serv gives an app
 // nothing that could differ: the time it reads is that of the request, its
 // clock counts the steps of the call and moves to the end of a sleep, and its
@@ -95,6 +98,28 @@ func Serve(handle func(request []byte) []byte) {
 	hostRespond(ptr(out), uint32(len(out)))
 }
 
+// Migrate runs step, the migration step of the app: what changes the stored
+// data for new code. The app exports it beside serv_call:
+//
+//	//go:wasmexport serv_migrate
+//	func migrate() { serv.Migrate(step) }
+//
+// Every node runs it once at each deploy of the code, before the code answers
+// its first request, and also when the same code is deployed again: so step
+// looks first at what is done already. It may use all that a request may, and
+// take 5,000 million steps. There is no request: Sender is all zero, and Now is
+// the time of the block.
+//
+// When step gives an error, panics or takes too long, nothing it wrote is kept
+// and the code before stays the app. Who deploys is told the error.
+func Migrate(step func() error) {
+	if err := step(); err != nil {
+		reason := []byte(err.Error())
+		hostRespond(ptr(reason), uint32(len(reason)))
+		panic("the migration step gave an error")
+	}
+}
+
 // Request is an HTTP request for the app.
 type Request struct {
 	Method string
@@ -110,10 +135,11 @@ type Request struct {
 // Response is the app's answer to an HTTP request.
 type Response struct {
 	Status int
-	Type   string // content type
+	Type   string // content type, on one line
 	Body   []byte
 	// Header are more headers of the answer, such as {"location", "/"} or
-	// {"set-cookie", "a=b"}: a name in lower case and a value on one line.
+	// {"set-cookie", "a=b"}: a name of letters, digits and hyphens that starts
+	// with a letter, and a value on one line.
 	Header [][2]string
 }
 
@@ -141,19 +167,34 @@ func ServeHTTP(handle func(Request) Response) {
 		if r.Status < 200 || r.Status > 599 {
 			r.Status = 500
 		}
-		if len(r.Header) == 0 {
-			return append([]byte(strconv.Itoa(r.Status)+" "+r.Type+"\n"), r.Body...)
-		}
-		out := []byte(strconv.Itoa(r.Status) + "\ncontent-type: " + r.Type + "\n")
-		for _, h := range r.Header {
-			if h[0] == "" || strings.ContainsFunc(h[0]+h[1], func(c rune) bool { return c < ' ' || c == 0x7f }) {
+		out := []byte(strconv.Itoa(r.Status) + "\n")
+		for _, h := range append([][2]string{{"content-type", r.Type}}, r.Header...) {
+			if !headerName(h[0]) {
+				return []byte("500 text/plain; charset=utf-8\nthe app set a header whose name is not letters, digits and hyphens\n")
+			}
+			if strings.ContainsFunc(h[1], func(c rune) bool { return c < ' ' || c == 0x7f }) {
 				// A line end in a header would be a second header, or the end of them.
 				return []byte("500 text/plain; charset=utf-8\nthe app set a header with a control character\n")
 			}
 			out = append(out, strings.ToLower(h[0])+": "+strings.TrimSpace(h[1])+"\n"...)
 		}
+		if ctype := strings.TrimSpace(r.Type); len(r.Header) == 0 && ctype != "" { // the short form
+			return append([]byte(strconv.Itoa(r.Status)+" "+ctype+"\n"), r.Body...)
+		}
 		return append(append(out, '\n'), r.Body...)
 	})
+}
+
+// headerName reports whether a node takes name, in lower case, as that of a
+// header.
+func headerName(name string) bool {
+	for i, c := range name {
+		letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		if !letter && (i == 0 || (c < '0' || c > '9') && c != '-') {
+			return false
+		}
+	}
+	return name != ""
 }
 
 // Now is the block time of the request in seconds. For a query it is the

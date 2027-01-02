@@ -77,6 +77,10 @@ func TestTheManifest(t *testing.T) {
 	} else if sum, err := manifestHash([]byte(got)); err != nil || sum != sha256.Sum256(step) {
 		t.Errorf("it is read as that of %x, %v", sum, err)
 	}
+	steps := append(bytes.Clone(module), section(7, append([]byte{1, 12}, "serv_migrate\x00\x00"...)...)...)
+	if got, want := manifestOf(t, steps), strings.Replace(head(steps), "serv-manifest 1", "serv-manifest 2", 1)+"kind webassembly\nmemory 1048576\nservice blob\nservice sql\nmigrate serv_migrate\n"; got != want {
+		t.Errorf("a module with a step: %q, want %q", got, want)
+	}
 	if text, err := manifest([]byte("an app, honestly")); err == nil {
 		t.Errorf("what is no code has the manifest %q", text)
 	}
@@ -122,14 +126,25 @@ func TestAManifestIsReadStrictly(t *testing.T) {
 // when the step failed the code before is the app still, and who checks has to
 // find that out.
 func TestVerifyKnowsAStepThatFailed(t *testing.T) {
-	ctx, c, id := t.Context(), &chain.Mem{}, appID("shop")
-	failing, err := cgi.Pack(linuxCode, map[string][]byte{
+	linux, err := cgi.Pack(linuxCode, map[string][]byte{
 		cgi.StartName: cgi.StartFile(cgi.Start{Args: []string{"/app"}, Migrate: []string{"/other"}}),
 		"other":       rvtest.Program(62, ""), // for another processor
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// One function that traps, exported as serv_call and as serv_migrate.
+	module := append([]byte("\x00asm\x01\x00\x00\x00"), section(1, 1, 0x60, 0, 0)...)
+	module = append(module, section(3, 1, 0)...)
+	module = append(module, section(7, append([]byte{2, 9}, "serv_call\x00\x00\x0cserv_migrate\x00\x00"...)...)...)
+	module = append(module, section(10, 1, 3, 0, 0x00, 0x0b)...)
+	t.Run("a package", func(t *testing.T) { verifyKnows(t, linux) })
+	t.Run("a module", func(t *testing.T) { verifyKnows(t, module) })
+}
+
+// verifyKnows deploys failing, whose step fails, over code without a step.
+func verifyKnows(t *testing.T, failing []byte) {
+	ctx, c, id := t.Context(), &chain.Mem{}, appID("shop")
 	write := func(code []byte) {
 		t.Helper()
 		for _, e := range state.EncodeApp(code) {
@@ -192,7 +207,7 @@ func TestServManifest(t *testing.T) {
 		says string
 	}{
 		{[]string{"-app", "step"}, stepped, ""},
-		{[]string{"-app", "step", "good.wasm"}, nil, "an app of WebAssembly has no such step"},
+		{[]string{"-app", "step", "good.wasm"}, nil, "an app of WebAssembly exports its own"},
 		{[]string{"program"}, linuxCode, ""},
 		{[]string{"-app", "shop"}, packed, ""},
 		{[]string{"-f", filepath.Join(dir, "serv.yaml"), "-app", "shop", "program"}, packed, ""},

@@ -50,7 +50,7 @@ apps:
 | `build`, `build_env` | Command that builds the code, and extra environment for it |
 | `code` | The WebAssembly file of the app |
 | `site` | Folder of the static site |
-| `migrate` | A program and its arguments that change the data for new code, once at each deploy (see "An update"). For a container image, or code that is a Linux program |
+| `migrate` | A program and its arguments that change the data for new code, once at each deploy (see "An update"). For a container image, or code that is a Linux program; an app of WebAssembly has the step in its code |
 | `check` | A path of the app, such as `/health`, that new code has to answer before it becomes the app (see "An update"). Absent: it only has to start |
 | `chain` | `rpc` and `contract` of an EVM chain; `confirmations` and `from_block` when it is not a local one (see "On an EVM chain"). Absent: a chain held in memory, lost on exit |
 | `chains` | More chains, each under a name of yours, with the same keys as `chain`; for `serv deploy -chain <name>` (see "Deploy without a node") |
@@ -90,7 +90,25 @@ apps:
 - It is tried on the copy of the data first, so a step that fails there costs nothing. One that passes the trial and still fails on the chain, because the data changed in between, costs the whole code: its parts are dropped, and the next deploy writes and pays for all of them again.
 - It runs once at each deploy, also when the same code is deployed again, so it has to find out what is done already, as migration tools do. Every node runs it, also one that reads the log later.
 - What it writes may be 64 MiB, the SQL database aside.
-- An app of WebAssembly has no such step. A compose file has none either: there, let the services wait for one that ends (`depends_on` with `service_completed_successfully`), which runs at every deploy within the steps of a start.
+- A compose file has no such step: there, let the services wait for one that ends (`depends_on` with `service_completed_successfully`), which runs at every deploy within the steps of a start.
+
+An app of WebAssembly has its step in its code, so `serv.yaml` says nothing of it. In Go (`examples/notes`):
+
+```go
+//go:wasmexport serv_migrate
+func migrate() { serv.Migrate(step) }
+
+func step() error {
+	_, err := serv.Exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL)")
+	return err
+}
+```
+
+In Rust it is `serv::migrate!(step);` beside `serv::app!`, with a `step` that gives a `Result`. All of the above holds for it too, and:
+
+- It has what a request has: stored values, the SQL database, the cache, queues and blobs. There is no request and no visitor: the request is empty, the sender is all zero, and the time is that of the block.
+- An error it gives is told to who deploys. A panic fails the step as well, but its text is not kept.
+- `serv up`, `serv deploy` and `serv manifest` refuse a module that exports `serv_migrate` as anything but a function without parameters and results.
 
 To go back to the code that ran before, without writing it again:
 
@@ -106,10 +124,11 @@ It costs two small entries in the log, whatever the size of the code: the log is
 - `serv up` with the newer code in its file deploys that again: put the older code there too.
 - What a migration step changed stays changed, and the step of the older code does not run again.
 
-**Replace every older node first.** All nodes of an app have to run a Serv that knows `serv rollback` and `migrate` before either is used for the first time. An older one takes the rollback, or code with a step, for code it cannot run:
+**Replace every older node first.** All nodes of an app have to run a Serv that knows `serv rollback` and `migrate` before either is used for the first time. An older one takes the rollback, or a package with a step, for code it cannot run:
 
 - Until the next deploy, every request to the app fails there, with the reason in its log.
 - From the next ordinary deploy on it answers again, and says nothing: but from data that is not that of the other nodes. The requests that failed there are missing, and what the step changed.
+- A module of WebAssembly with a step is worse there: an older node runs the code at once, without the step, and says nothing.
 - Started anew with a newer Serv, it reads the log from its first entry and agrees with the others.
 
 Two deploys of one app at the same time do not mix their code: the deploy that began last becomes the app, and the other stops at its next write and says that another deploy began after it. A deploy that broke off half way changes nothing for the next one.
@@ -339,7 +358,7 @@ go run ../../cmd/serv up
 
 An app of your own is a library of the crate type `cdylib` that has the folder `sdk/rust/serv` as a path dependency, as [its `Cargo.toml`](examples/guestbook-rust/Cargo.toml) shows. CI builds the SDK and this example with the Rust that [`rust-toolchain.toml`](rust-toolchain.toml) names, compares the answers of the two guestbooks and tries every call of the SDK (`scripts/rust.sh path/to/serv`, on Linux, with `anvil` running). There is no SDK for TypeScript.
 
-A request may take 500 million steps, the same count as for a Linux program, though a step is not the same work in both. A step of WebAssembly is 64 plain instructions, about 10 ns, so a request has about five seconds; a host call, SQL and random bytes cost steps too. An app that runs longer, or calls deeper than it may, fails on every node at the same point and changes nothing. The time an app reads is that of its request, its random bytes come from the request, and a NaN it stores is always the same one, so every node gets the same result. How it is counted: "WebAssembly apps" in [`docs/design.md`](docs/design.md).
+A request may take 500 million steps, the same count as for a Linux program, though a step is not the same work in both. A step of WebAssembly is 64 plain instructions, about 10 ns, so a request has about five seconds; a host call, SQL and random bytes cost steps too. The migration step of an app may take 5,000 million (see "An update"). An app that runs longer, or calls deeper than it may, fails on every node at the same point and changes nothing. The time an app reads is that of its request, its random bytes come from the request, and a NaN it stores is always the same one, so every node gets the same result. How it is counted: "WebAssembly apps" in [`docs/design.md`](docs/design.md).
 
 ## SQL
 

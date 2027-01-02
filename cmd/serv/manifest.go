@@ -40,7 +40,7 @@ const (
 func manifest(code []byte) ([]byte, error) {
 	var out bytes.Buffer
 	first := manifestFirst
-	if cgi.HasStep(code) {
+	if hasStep(code) {
 		first = manifestSecond
 	}
 	fmt.Fprintf(&out, "%s\nhash %x\nsize %d\n", first, sha256.Sum256(code), len(code))
@@ -52,6 +52,9 @@ func manifest(code []byte) ([]byte, error) {
 		fmt.Fprintf(&out, "kind webassembly\nmemory %d\n", memory)
 		for _, s := range services {
 			fmt.Fprintf(&out, "service %s\n", s)
+		}
+		if wasm.HasStep(code) {
+			fmt.Fprintln(&out, "migrate serv_migrate")
 		}
 		return out.Bytes(), nil
 	}
@@ -72,6 +75,9 @@ func manifest(code []byte) ([]byte, error) {
 	out.Write(cgi.StartFile(starts...))
 	return out.Bytes(), nil
 }
+
+// hasStep reports whether code, of either kind, has a migration step.
+func hasStep(code []byte) bool { return cgi.HasStep(code) || wasm.HasStep(code) }
 
 // manifestHash reads the hash of the code a manifest is of. Whether the rest
 // is right is known when there is code to compare it with: see sameManifest.
@@ -183,7 +189,7 @@ func (*lookout) Run([32]byte, []byte, state.Request, state.Store) ([]byte, error
 
 // Migrate implements state.Migrator.
 func (l *lookout) Migrate(_ [32]byte, code []byte, _ uint64, _ state.Store) error {
-	l.step = l.step || cgi.HasStep(code)
+	l.step = l.step || hasStep(code)
 	return nil
 }
 
