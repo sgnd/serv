@@ -322,6 +322,8 @@ expect_exit 1 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app 
 has "serv verify of other code" "$(cat "$work/err")" "runs other code"
 expect_exit 1 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app guestbook "$work/guestbook.wasm"
 has "serv verify of a private app by a stranger" "$(cat "$work/err")" "the app is private"
+expect_exit 1 as stranger "$serv" verify -rpc http://127.0.0.1:1/some-path -contract "$contract" -app open "$work/guestbook.wasm"
+has "serv verify with a chain that does not answer" "$(cat "$work/err")" '"http://127.0.0.1:1": '
 ok "serv deploy without a node, serv manifest, serv verify"
 
 # --- serv rollback: what it would do first, then the code before is back, and
@@ -368,6 +370,31 @@ start node-step env SERV_KEY=$key0 XDG_CONFIG_HOME="$work/owner" HOME="$work/own
 node=$started
 wait_http http://127.0.0.1:7381/ 300
 same "an app after its step" "$(req GET http://127.0.0.1:7381/)" 200; has "the shape of its data" "$(body)" 'has "2"'
+stop "$node"
+# An app of WebAssembly has the step in its code: notes makes its table there.
+(cd "$root/examples/notes" && GOOS=wasip1 GOARCH=wasm go build -trimpath -buildmode=c-shared -o "$chain/notes.wasm" .)
+cat >"$chain/notes.yaml" <<EOF
+chain:
+  rpc: $rpc
+  contract: "$contract"
+apps:
+  notes:
+    public: true
+    code: notes.wasm
+    check: /notes
+EOF
+expect_exit 0 "$serv" manifest "$chain/notes.wasm"
+cp "$work/out" "$work/notes.manifest"
+has "the manifest of a module with a step" "$(cat "$work/notes.manifest")" "migrate serv_migrate"
+expect_exit 0 as owner env SERV_KEY=$key0 "$serv" deploy -f "$chain/notes.yaml" -chain default
+expect_exit 0 as stranger "$serv" verify -rpc "$rpc" -contract "$contract" -app notes "$work/notes.manifest"
+free 127.0.0.1:7381
+start node-notes env SERV_KEY=$key0 XDG_CONFIG_HOME="$work/owner" HOME="$work/owner" \
+  "$serv" node -rpc "$rpc" -contract "$contract" -app notes -public -addr 127.0.0.1:7381
+node=$started
+wait_http http://127.0.0.1:7381/ 300
+same "the table before any note" "$(req GET http://127.0.0.1:7381/notes)" 200; has "the table before any note" "$(body)" '"rows":[]'
+same "a note" "$(req POST http://127.0.0.1:7381/notes 'after the step')" 201
 stop "$node"
 ok "a migration step"
 

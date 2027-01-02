@@ -59,9 +59,13 @@ func (r *Runner) Migrate(_ [32]byte, code []byte, now uint64, store state.Store)
 	return nil
 }
 
-// Migrate implements state.Migrator for a Linux program: other code has no step.
+// Migrate implements state.Migrator with the runner the code is for.
 func (e Either) Migrate(hash [32]byte, code []byte, now uint64, store state.Store) error {
-	if s, ok := e.Program.(state.Migrator); ok && IsProgram(code) {
+	r := e.Other
+	if IsProgram(code) {
+		r = e.Program
+	}
+	if s, ok := r.(state.Migrator); ok {
 		return s.Migrate(hash, code, now, store)
 	}
 	return nil

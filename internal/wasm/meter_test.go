@@ -928,6 +928,9 @@ func TestTheExamplesAreRewritten(t *testing.T) {
 			if limit := compileLimit(len(code)); 2*m.work > limit {
 				t.Errorf("%d units of compile work: more than half of the limit of %d", m.work, limit)
 			}
+			if err := r.Migrate(sha256.Sum256(code), code, 0, tc.store); err != nil { // notes has a step
+				t.Fatal(err)
+			}
 			out, used, err := r.run(sha256.Sum256(code), code, state.Request{Payload: []byte(tc.request)}, tc.store)
 			if err != nil || string(out) != tc.want {
 				t.Errorf("answered %q, %v; want %q", out, err, tc.want)
