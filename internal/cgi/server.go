@@ -60,11 +60,12 @@ func (r *Runner) start(hash [32]byte, code []byte, now uint64, store state.Store
 	if k.broken = files.fill(); k.broken != nil {
 		return k
 	}
+	m.Printed = state.PrintsTo(store)
 	m.SetTime(now)
 	m.RunUntil(k.pack.startLimit())
 	m.KeepFiles()
 	if k.unready = unready(m, k.pack.startLimit()); k.unready == nil && m.Halt == rv.Waiting {
-		m.Files, m.Service = nil, nil
+		m.Files, m.Service, m.Printed = nil, nil, nil
 		sum := m.Hash()
 		k.server = &server{m: m, sum: sum[:]}
 	}
@@ -171,6 +172,7 @@ func (r *Runner) ask(k kept, store state.Store, deliver func(*rv.Machine) error)
 	if s := services(store); s != nil {
 		m.Service = s
 	}
+	m.Printed = state.PrintsTo(store)
 	lost := m.FilesLost
 	if err := deliver(m); err != nil {
 		return nil, err
@@ -198,7 +200,7 @@ func (r *Runner) ask(k kept, store state.Store, deliver func(*rv.Machine) error)
 // goesOn puts the copy that answered in the place of the server.
 func (r *Runner) goesOn(k kept, m *rv.Machine) {
 	sum := m.Hash()
-	m.Files, m.Service = nil, nil
+	m.Files, m.Service, m.Printed = nil, nil, nil
 	k.server = &server{m: m, sum: sum[:]}
 	r.keep(k)
 }

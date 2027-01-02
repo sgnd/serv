@@ -68,9 +68,9 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 		fmt.Fprintln(stdout, "serv:", note)
 	}
 	onChain := p.Chain != nil && p.Chain.RPC != ""
-	check := ""
+	check, services := "", ""
 	if p.Chain != nil {
-		check = p.Chain.Check
+		check, services = p.Chain.Check, p.Chain.Services
 	}
 	if err := node.CheckPath(check); err != nil {
 		return fmt.Errorf("%s: x-serv: check: %w", file, err)
@@ -126,7 +126,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 	for _, d := range p.Databases {
 		databases = append(databases, d.Service+"@127.0.0.1:"+strconv.Itoa(d.Port))
 	}
-	l, err := listen(addresses{web: "127.0.0.1:" + strconv.Itoa(p.Services[0].Ports[0].Host), redis: redis, databases: databases})
+	l, err := listen(addresses{web: "127.0.0.1:" + strconv.Itoa(p.Services[0].Ports[0].Host), services: services, redis: redis, databases: databases})
 	if err != nil {
 		return err
 	}
@@ -142,7 +142,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 			return err
 		}
 	}
-	n, banner, err := nodeFor(ctx, client, p.Name, rent, runner(rt), want, owner, stdout)
+	n, banner, err := nodeFor(ctx, client, p.Name, rent, runner(rt), want, owner, outputFor(services, 1), stdout)
 	if err != nil {
 		return err
 	}

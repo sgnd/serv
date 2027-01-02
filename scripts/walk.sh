@@ -14,10 +14,10 @@
 # at the end; its files stay in a folder of its own (mktemp), removed at the end.
 #
 # Walked: the commands at the door, the reading key, serv run, serv dev with
-# the services by hand and serv deploy, serv up in memory, serv up on a chain
-# and a second run of it, serv deploy without a node, serv manifest, serv
-# verify, serv rollback, a migration step, a second node that the owner named,
-# serv host, and rent. Not walked, with the reason:
+# the services by hand, serv deploy and serv logs, serv up in memory, serv up
+# on a chain and a second run of it, serv deploy without a node, serv manifest,
+# serv verify, serv rollback, a migration step, a second node that the owner
+# named, serv host, and rent. Not walked, with the reason:
 #   - a compose file: Docker builds its images for linux/riscv64, about a
 #     minute and a half under emulation; internal/compose and cmd/serv test it.
 #   - serv court: it judges bare RV64IM machine code, and the repository has no
@@ -205,6 +205,13 @@ same "sign" "$(req POST "$a/sign" hello)" 200; same "sign number" "$(body)" 1
 same "an empty message" "$(req POST "$a/sign" '')" 400
 same "a call that fails" "$(req POST "$a/crash" x)" 422
 same "count after a failed call" "$(req GET "$a/count")" 200; same "count" "$(body)" 1
+# What the app printed when it failed, for its owner and not for visitors.
+expect_exit 0 "$serv" logs -node http://127.0.0.1:7377 dev
+has "serv logs" "$(cat "$work/out")" "stderr: panic: crash requested"
+expect_exit 1 "$serv" logs -node http://127.0.0.1:7377 other
+has "serv logs of another app" "$(cat "$work/err")" "this node runs another app"
+expect_exit 1 "$serv" logs -node "$a" dev
+same "the logs for a visitor" "$(req GET "$a/_serv/logs")" 404
 stop "$dev"
 free 127.0.0.1:7377 127.0.0.1:7378
 start dev2 "$serv" dev -addr 127.0.0.1:7378 -services 127.0.0.1:7377
@@ -212,7 +219,7 @@ dev=$started
 wait_http http://127.0.0.1:7377/_serv/status
 same "kv after a restart (in memory, lost on exit)" "$(req GET "$s/kv/greeting")" 404
 stop "$dev"
-ok "serv dev, the services, serv deploy"
+ok "serv dev, the services, serv deploy, serv logs"
 
 # --- serv up in memory, as the README: cd examples/guestbook; serv up
 # It builds guestbook.wasm in the example folder; one that was there before stays.

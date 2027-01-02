@@ -93,8 +93,10 @@ func (m *Machine) migrate(sum [32]byte, code []byte, now uint64) error {
 	if !ok {
 		return nil
 	}
-	tx := &overlay{m: m, writes: make(map[string][]byte), now: now}
-	if err := step(s, sum, code, now, tx); err != nil {
+	tx := &overlay{m: m, writes: make(map[string][]byte), now: now, printing: m.listen()}
+	err := step(s, sum, code, now, tx)
+	m.heard(tx.printing, RunMigrate, now)
+	if err != nil {
 		return fmt.Errorf("%w: %w", ErrMigration, err)
 	}
 	tx.commit()
@@ -122,8 +124,10 @@ func (m *Machine) become(sum [32]byte, code []byte, now uint64) {
 	m.set(pApp+"hash", sum[:])
 	m.data.del(pApp + "process") // of the code that was the app before
 	if s, ok := m.Runner.(Starter); ok {
-		tx := &overlay{m: m, writes: make(map[string][]byte), now: now}
-		if start(s, sum, code, now, tx) {
+		tx := &overlay{m: m, writes: make(map[string][]byte), now: now, printing: m.listen()}
+		keep := start(s, sum, code, now, tx)
+		m.heard(tx.printing, RunStart, now)
+		if keep {
 			tx.commit()
 		}
 	}
@@ -146,6 +150,7 @@ func (m *Machine) Try(code, payload []byte, now uint64) (answer []byte, err erro
 		return nil, nil
 	}
 	p := m.Picture()
+	p.trial = true
 	if err := p.take(sha256.Sum256(code), code, now); err != nil {
 		return nil, err
 	}

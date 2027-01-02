@@ -37,6 +37,7 @@ func (r *Runner) Migrate(_ [32]byte, code []byte, now uint64, store state.Store)
 	if err := files.fill(); err != nil { // the step may be the first to see a volume
 		return err
 	}
+	m.Printed = state.PrintsTo(store)
 	m.SetTime(now)
 	limit := r.StepLimit
 	if limit == 0 {

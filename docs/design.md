@@ -121,7 +121,7 @@ and leaves nothing a node could answer differently:
 
 | A program asks for | The machine gives |
 |---|---|
-| Input and output | Standard input is the input of the run; standard output is its output; standard error is kept apart |
+| Input and output | Standard input is the input of the run; standard output is its output; standard error is kept apart. Who runs the node can read both: see "What an app prints" |
 | Files | Whoever runs the machine decides what is behind them. A node puts the app's stored data there, so a file lives on the chain. What a program writes is kept there when it closes the file, ends, or has answered a request; who opens the file before that sees it too |
 | Memory | Addresses handed out upward from a fixed base |
 | Threads | Each thread has its own registers; they take turns after a fixed number of steps, or when one sleeps |
@@ -265,7 +265,7 @@ with any version of wazero.
 | A list of keys | In the order of their bytes, at most 1000 a call and at most what the app's buffer holds. The last key is where the next call goes on, in the same request or in another |
 | Depth | Each function has a frame weight, an upper bound of the stack a call of it takes in wazero's compiler: 8 bytes for each value it may spill, and 16 more for each of its first 64 values. A value takes a slot only when it is loaded again after it lost its register, so the values counted are the result of each instruction, what a call loads again, and where paths meet each variable written inside a block, once a block, with the parameters and results of its type. The calls that run may weigh 32 MiB, below the 50,000,000 bytes to which wazero grows a stack; one more fails with "the app calls deeper than it may". A Go app decodes JSON nested more than 300 levels deep and recurses more than 20,000 deep |
 | NaN | Where the bits of a float can be seen (a store, a reinterpret, the sign of copysign), a NaN is 0x7ff8000000000000, or 0x7fc00000 as f32 |
-| WASI | Serv's own: no arguments, environment or files. The wall clock is the time of the request; the clock of the call counts a nanosecond a step and moves to the alarm of a sleep; random bytes come from the request. Output is dropped. Anything else answers "not open" or "not there". Each function costs a call, random bytes a step for every 16 more |
+| WASI | Serv's own: no arguments, environment or files. The wall clock is the time of the request; the clock of the call counts a nanosecond a step and moves to the alarm of a sleep; random bytes come from the request. What is written to standard output and standard error is for who runs the node (see "What an app prints"), and the app is told that all of it was written. Anything else answers "not open" or "not there". Each function costs a call, random bytes a step for every 16 more |
 | The compile | Some parts of wazero's compile grow faster than the code: it joins values where paths meet, walks up its tree of dominators from each block, way in and lookup of a variable, looks through the ways into a block, and follows values live through loops. Every pass of the compile of a function was read (wazero v1.12.0). The rewrite counts these parts from the code, as upper bounds, each weighted by its CPU time, and refuses code of more than 2^30 units and 256 for each of its bytes, before it compiles, on every node alike. Go apps make about 160 units a byte. What the limit lets in compiles in at most 3 seconds and 1 more for each MB of code, of CPU time on an M2: a test compiles the largest module of each kind the limit lets in, and random ones |
 | Compiled code | A node keeps the compiled code of at most 64 apps and 256 MiB of WebAssembly, of the code that ran last. The code of each app is in a wazero runtime of its own, which goes when the code is forgotten: wazero keeps the function types of a runtime until it closes, and a module declares at most 1,024 types of at most 128 values |
 | Refused, with the reason | SIMD, threads, tail calls, exceptions, a start function, more than one memory, imports other than functions, code above 32 MiB, code that would take too long to compile |
@@ -478,6 +478,34 @@ module cannot run at all. Something else under that name is refused by the
 rewrite, so the check before a deploy finds it, and on the log it is a step
 that failed. An older node does not know the name: it runs such a module
 without its step and says nothing, so it has to be replaced first.
+
+## What an app prints
+
+What an app writes to standard output and standard error is for the person who
+runs the node (`serv logs`). It is no part of the state: it is in no entry, no
+answer and no root, and costs an app what it cost before, whether somebody
+reads it or not. A runner hands a copy to whoever listens (`state.PrintsTo`),
+and the app cannot tell whether somebody does. So nodes agree whether they keep
+it or not.
+
+| Question | Decision |
+|---|---|
+| Where it is kept | In the memory of the node, the newest 1 MiB of its app; the nodes of one process share 16 MiB. A line counts 200 bytes besides its text |
+| How much of one run | The first MiB is looked at, since a WebAssembly app pays nothing for the length of what it prints. Of that the newest 64 KiB are kept, a line counted as 64 bytes more, and of a line its first 4 KiB. What is left out is said |
+| Who can read it | Who reaches the local address of the services, as with everything else there. An app may print what its visitors sent, so the address for visitors never gives it out. A node without an address for its services keeps nothing, and so does `serv host` |
+| A request that failed | Its lines are kept: they are the ones that are looked for |
+| A replay at the start of a node | Its lines are kept like those of any entry. They come out the same, with the time of the block and the number of the entry, so after a start the lines of the entries are there again. Those of questions are not: they are in no log |
+| A trial before a deploy | Its lines are kept, and marked as of a trial: they tell why code was refused |
+| A program that is started for every request | Standard output is the answer to a visitor, so only standard error is kept. When it became the app it was started once without a request; of that start both are kept |
+| An app nobody pays for | When the node lets go of its copy, the lines go too |
+
+Every line has a number, one more than the line before, and dropped lines have
+numbers too. `serv logs -follow` asks for the lines after the last one it saw,
+and sees from the numbers how many it missed. It prints control characters, and
+those that turn the direction of a text or do not show, as their numbers: a
+visitor can choose what an app prints, and a terminal obeys such characters.
+
+Not there: the name of the container a line is of, when an app has several.
 
 ## Private apps
 

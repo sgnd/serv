@@ -107,7 +107,7 @@ func step() error {
 In Rust it is `serv::migrate!(step);` beside `serv::app!`, with a `step` that gives a `Result`. All of the above holds for it too, and:
 
 - It has what a request has: stored values, the SQL database, the cache, queues and blobs. There is no request and no visitor: the request is empty, the sender is all zero, and the time is that of the block.
-- An error it gives is told to who deploys. A panic fails the step as well, but its text is not kept.
+- An error it gives is told to who deploys. A panic fails the step as well; its text is not in that error, but `serv logs` shows it on a node with an address for its services.
 - `serv up`, `serv deploy` and `serv manifest` refuse a module that exports `serv_migrate` as anything but a function without parameters and results.
 
 To go back to the code that ran before, without writing it again:
@@ -154,6 +154,7 @@ x-serv:
   readers: [node.pub]       # who else can read the app; see "Who can read an app"
   owner: "0x..."            # the account the app belongs to, when it is not yours
   check: /health            # a path the app has to answer before an update; see "An update"
+  services: 127.0.0.1:7377  # local address of the services, and of serv logs; absent: none
   # public: true            # instead of readers: everybody can read it, the images and all variables too
 ```
 
@@ -319,6 +320,29 @@ curl -X PUT -d 'meow' http://127.0.0.1:7377/_serv/s3/photos/cat.txt   # object c
 A cached value is gone after its `ttl`, in seconds, and the writes that follow take it out of the state, so a cache does not grow with its age.
 
 The S3 API is at `/_serv/s3` of the same address, in path style: `/_serv/s3/<bucket>/<key>`. Signatures are not checked. What of it works, and what the `aws` command was tried with, is in [`docs/compatibility.md`](docs/compatibility.md).
+
+### What an app printed
+
+`serv logs` asks a running node what its app wrote to standard output and standard error:
+
+```sh
+serv logs shop                                       # the newest 100 lines
+serv logs -lines 20 -follow shop                     # the newest 20, and what comes after them
+serv logs -node http://127.0.0.1:7400 shop           # a node whose services are at another address
+```
+
+```
+2027-01-02T10:00:00Z entry 12 stderr: panic: no such table
+2027-01-02T10:00:07Z question stdout: GET /list
+```
+
+A line has the time of the block and the number of the entry in the log it was printed for. `start` or `migrate` after the number says that the app was starting, or its migration step ran. A request that only reads is a `question`, with the time of the node, and `trial` marks code that was tried before a deploy. A request that failed has its lines too.
+
+- **Only at the local address of the services.** An app may print what it knows of its visitors, so the address for visitors does not give the lines out, and `serv host`, which has no address for an owner, keeps none. A node without `-services` (`services:` in the file) keeps none either.
+- **In memory, and never on the chain.** A node keeps the newest 1 MiB of its app, each line counted as 200 bytes more than its text; the apps of one `serv up` share 16 MiB. Of one request the first MiB is looked at and the newest 64 KiB of that are kept, and of a line its first 4 KiB. In the JSON of `/_serv/logs`, bytes that are not UTF-8 are replaced. Lines that were dropped are said where they are missing.
+- **After a start** the node reads the log again, so what was printed for entries is back, with the same times and numbers. What was printed for questions and trials is gone. Every node has its own lines for questions.
+- A program that is started for every request (see "An ordinary web program as an app") answers on standard output, so of its requests only standard error is here.
+- Control characters are printed as numbers, such as `\x1b`. The same lines are at `/_serv/logs` of the services as JSON, where control characters are not rewritten.
 
 ### Writing an app
 

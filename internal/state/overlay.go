@@ -20,6 +20,8 @@ type overlay struct {
 	now  uint64 // the time of the call, for the SQL service
 	size uint64 // bytes written so far, without the database
 	work uint64 // see SQLWork
+
+	printing *printing // takes what the app prints; nil: nobody wants it
 }
 
 var _ Services = (*overlay)(nil) // a runner asks the Store of a call for them

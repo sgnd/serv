@@ -161,6 +161,13 @@ func (r *Runner) Run(hash [32]byte, code []byte, req state.Request, store state.
 	if s := services(store); s != nil {
 		m.Service = s
 	}
+	if say := state.PrintsTo(store); say != nil {
+		m.Printed = func(toErrors bool, text []byte) {
+			if toErrors { // standard output is the answer
+				say(true, text)
+			}
+		}
+	}
 	limit := r.Limit
 	if limit == 0 {
 		limit = state.MaxRequestSteps
