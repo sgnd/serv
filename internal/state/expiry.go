@@ -12,7 +12,8 @@ import (
 type flat struct {
 	table
 	// ends has a key for each value that runs out: the second (8 bytes) ‖ its
-	// key in the map. A queue runs out with its meta.
+	// key in the map. A queue runs out with its meta, and the parts of a blob
+	// with what is known of them.
 	ends table
 }
 
@@ -34,6 +35,8 @@ func endOf(key string, value []byte) uint64 {
 		at = 1
 	case strings.HasPrefix(key, pMeta):
 		at = 16
+	case strings.HasPrefix(key, pOpen):
+		at = 48
 	default:
 		return never
 	}
@@ -86,7 +89,8 @@ func (f *flat) drop(name string) {
 }
 
 // expire takes out what ran out by the second now, what ran out first before
-// the rest, and at most this many values. A queue counts as one.
+// the rest, and at most this many values. A queue counts as one, and so do the
+// parts of a blob.
 func (f *flat) expire(now uint64, most int) {
 	for k := range f.ends.since("") { // of the order as it is here: a table can change meanwhile
 		if most == 0 || binary.BigEndian.Uint64([]byte(k)) > now {
@@ -96,6 +100,9 @@ func (f *flat) expire(now uint64, most int) {
 		key := k[8:]
 		if name, ok := strings.CutPrefix(key, pMeta); ok {
 			f.drop(name)
+		}
+		if account, ok := strings.CutPrefix(key, pOpen); ok {
+			f.dropParts(ofBlob(account))
 		}
 		f.del(key)
 	}

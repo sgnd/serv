@@ -1,6 +1,7 @@
 package cgi
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"strconv"
@@ -59,6 +60,13 @@ func BenchmarkPrice(b *testing.B) {
 		}
 	}
 	redis := func(sent string) func() uint64 { return say(redisPort, sent) }
+	inside := func(sent string) func() uint64 { return say(InsidePort, sent) }
+	post := func(path, body string) string {
+		return fmt.Sprintf("POST %s HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s", path, len(body), body)
+	}
+	large := strings.Repeat("b", maxInsideBlob)
+	address := fmt.Sprintf("%x", sha256.Sum256([]byte(large)))
+	inside(post("/_serv/blob", large))()
 	sql := func(text string) func() uint64 {
 		return say(postgresPort, string(binary.BigEndian.AppendUint32([]byte("Q"), uint32(len(text)+5)))+text+"\x00")
 	}
@@ -103,6 +111,11 @@ func BenchmarkPrice(b *testing.B) {
 			}
 			return made.Work()
 		},
+		"keep a blob": func() uint64 { // for a request of its own: one may write 64 MiB
+			sent := post("/_serv/blob", large)
+			_, _, cost, _ := services(state.Scratch(sqldb.Engine{}, 1)).Answer(InsidePort, nil, []byte(sent))
+			return cost + 1000 + 16<<10 + uint64(len(sent))/16
+		},
 		"a link to itself":      func() uint64 { f.Follow("l/" + strings.Repeat("a/", 90)); return f.Work() },
 		"a link that grows":     func() uint64 { f.Follow("up"); return f.Work() },
 		"list a large folder":   func() uint64 { _, _, n := f.List("many"); return n },
@@ -136,6 +149,7 @@ func BenchmarkPrice(b *testing.B) {
 		"words without SQL":     sql(strings.Repeat("SET a;", 8000)),
 		"savepoints":            sql("BEGIN;" + strings.Repeat("SAVEPOINT b;", 200) + strings.Repeat("SAVEPOINT a;RELEASE a;", 2000) + "ROLLBACK"),
 		"a transaction":         sql("BEGIN; INSERT INTO many VALUES (1); ROLLBACK"),
+		"read a blob":           inside("GET /_serv/blob/" + address + " HTTP/1.1\r\n\r\n"),
 		"a request for nothing": answer("GET /none HTTP/1.1\r\n\r\n"),
 		"read a package": func() uint64 {
 			if _, err := unpack(code); err != nil {

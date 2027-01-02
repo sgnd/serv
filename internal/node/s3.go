@@ -374,8 +374,7 @@ func (n *Node) listObjects(w http.ResponseWriter, r *http.Request, bucket string
 			f, _ := m.Site(path)
 			size := 0
 			for _, p := range f.Parts {
-				blob, _ := m.Blob(p)
-				size += len(blob)
+				size += m.BlobSize(p)
 			}
 			out.Contents = append(out.Contents, s3Object{Key: key, LastModified: epoch.Format("2006-01-02T15:04:05.000Z"), ETag: etag(f.Parts), Size: size, StorageClass: "STANDARD"})
 		}

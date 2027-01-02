@@ -189,6 +189,16 @@ same "blob put" "$(req POST "$s/blob" 'file content')" 200
 sum=$(printf 'file content' | sha256sum | cut -d' ' -f1)
 same "blob address" "$(body)" "$sum"
 same "blob get" "$(req GET "$s/blob/$sum")" 200; same "blob content" "$(body)" 'file content'
+# A blob larger than an entry: 200,000 bytes are five, and none when it is given again.
+head -c 200000 /dev/urandom >"$work/large"
+large=$(sha256sum "$work/large" | cut -d' ' -f1)
+applied=$(curl -sS "$s/status" | jq .applied)
+for again in first second; do
+  same "large blob put, the $again time" "$(req POST "$s/blob" "@$work/large")" 200; same "large blob address" "$(body)" "$large"
+  same "entries of a large blob, the $again time" "$(curl -sS "$s/status" | jq .applied)" "$((applied + 5))"
+done
+same "large blob get" "$(req GET "$s/blob/$large")" 200
+cmp -s "$work/body" "$work/large" || fail "the large blob came back changed"
 same "s3 put" "$(req PUT "$s/s3/photos/cat.txt" meow)" 200
 same "s3 get" "$(req GET "$s/s3/photos/cat.txt")" 200; same "s3 object" "$(body)" meow
 expect_exit 0 "$serv" deploy -node http://127.0.0.1:7377 "$work/guestbook.wasm"

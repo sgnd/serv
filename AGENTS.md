@@ -24,7 +24,7 @@ Tests with a chain, a Redis, a container image or the official RISC-V tests are 
 
 The help text, the errors at the door and the agent skill are held to the command by `cmd/serv/contract_test.go` and the golden files in `cmd/serv/testdata`. A change to that output is written anew with `go test ./cmd/serv -run TestOutput -update`; say it in the description. The manifest is a contract too (`TestTheManifest`): another line in it is a new form, with the next number in its first line.
 
-`TestTheSameOnEveryComputer`, `TestOneStateOnEveryComputer`, `TestOneStateOfWhatRanOut` and `TestOneOutcomeOfWebAssemblyOnEveryComputer` compare with fixed values, and `TestTheRewriteIsAPureFunction` with fixed hashes of rewritten code. When one changes, nodes of the old and the new version do not agree on a log: say so in the description, and take a new version.
+`TestTheSameOnEveryComputer`, `TestOneStateOnEveryComputer`, `TestOneStateOfWhatRanOut`, `TestOneStateOfBlobsInParts` and `TestOneOutcomeOfWebAssemblyOnEveryComputer` compare with fixed values, and `TestTheRewriteIsAPureFunction` with fixed hashes of rewritten code. When one changes, nodes of the old and the new version do not agree on a log: say so in the description, and take a new version.
 
 ## Where things are
 

@@ -198,7 +198,7 @@ func TestAServiceRefuses(t *testing.T) {
 		"queue: a name too long":  func(o *overlay) error { return o.QueuePush(long, nil) },
 		"queue: a long message":   func(o *overlay) error { return o.QueuePush("q", large) },
 		"queue: a pop of no name": func(o *overlay) error { _, _, err := o.QueuePop("", 100); return err },
-		"blobs: a blob too long":  func(o *overlay) error { _, err := o.BlobPut(large); return err },
+		"blobs: a blob too long":  func(o *overlay) error { _, err := o.BlobPut(make([]byte, MaxBlob+1)); return err },
 	} {
 		o := callOn(&Machine{}, 1)
 		if err := write(o); err == nil || len(o.writes) != 0 {

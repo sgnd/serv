@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,6 +46,8 @@ const (
 	// An answer and its head fit what a connection holds, with room for a
 	// second answer the program has not read yet.
 	maxInsideAnswer = rv.MaxIO/2 - 512
+	// A program can read back in one answer each blob it kept.
+	maxInsideBlob = maxInsideAnswer
 )
 
 // inside is the rv.Service of a program: the services of its app.
@@ -276,24 +280,33 @@ func (s *inside) http(sent []byte) (answer []byte, used int, cost uint64, last b
 		}
 	}
 	last = closes || old && !stays // HTTP/1.0 ends a connection unless it is asked to stay
-	if length > maxInsideBody {
-		return refuse(413, "the body is larger than "+strconv.Itoa(maxInsideBody)+" bytes")
+	call, most := lines[0][:len(lines[0])-len(" HTTP/1.1")], maxInsideBody
+	if call == putBlob {
+		most = maxInsideBlob
+	}
+	if length > most {
+		return refuse(413, "the body is larger than "+strconv.Itoa(most)+" bytes")
 	}
 	used = end + 4 + length
 	if used > len(sent) {
 		return nil, 0, 0, false
+	}
+	if blobs, ok := s.store.(state.Services); ok {
+		if answer, cost, ok := blob(blobs, call, sent[end+4:used], last); ok {
+			return answer, used, cost, last
+		}
 	}
 	var req struct {
 		SQL  string          `json:"sql"`
 		Args json.RawMessage `json:"args"`
 	}
 	write := false
-	switch lines[0][:len(lines[0])-len(" HTTP/1.1")] {
+	switch call {
 	case "POST /_serv/sql":
 		write = true
 	case "POST /_serv/sql/query":
 	default:
-		return reply(404, "inside an app there is POST /_serv/sql and POST /_serv/sql/query", last), used, 0, last
+		return reply(404, "inside an app there is POST /_serv/sql, POST /_serv/sql/query, POST /_serv/blob and GET /_serv/blob/ with a hash", last), used, 0, last
 	}
 	if json.Unmarshal(sent[end+4:used], &req) != nil || req.SQL == "" {
 		return reply(400, `send JSON like {"sql":"SELECT ...","args":[]}`, last), used, 0, last
@@ -313,6 +326,43 @@ func (s *inside) http(sent []byte) (answer []byte, used int, cost uint64, last b
 		return reply(413, "the answer is larger than "+strconv.Itoa(maxInsideAnswer)+" bytes: ask for fewer rows", last), used, cost, last
 	}
 	return respond(200, "application/json", out, last), used, cost, last
+}
+
+const (
+	putBlob = "POST /_serv/blob"
+	getBlob = "GET /_serv/blob/"
+)
+
+// blob answers a call for a blob; ok is false for any other call. What a
+// program keeps is a part of its request, so it is in no entry of its own. A
+// blob costs what it costs an app of WebAssembly, and a byte of an answer what
+// it costs in one of Redis: it is read, held and written again.
+func blob(blobs state.Services, call string, body []byte, last bool) (answer []byte, cost uint64, ok bool) {
+	if call == putBlob {
+		size := uint64(len(body))
+		cost = state.WriteSteps(sha256.Size+size) + state.HashSteps(size)
+		sum, err := blobs.BlobPut(body)
+		if err != nil {
+			return reply(413, err.Error(), last), cost, true
+		}
+		return respond(200, "text/plain; charset=utf-8", []byte(hex.EncodeToString(sum[:])), last), cost, true
+	}
+	address, ok := strings.CutPrefix(call, getBlob)
+	if !ok {
+		return nil, 0, false
+	}
+	sum, err := hex.DecodeString(address)
+	if err != nil || len(sum) != sha256.Size {
+		return reply(400, "blob address must be 64 hex characters", last), 0, true
+	}
+	data, there := blobs.BlobGet([32]byte(sum))
+	switch {
+	case !there:
+		return reply(404, "not found", last), state.ValueSteps, true
+	case len(data) > maxInsideBlob:
+		return reply(413, "the blob is larger than "+strconv.Itoa(maxInsideBlob)+" bytes", last), state.ValueSteps, true
+	}
+	return respond(200, "application/octet-stream", data, last), state.ValueSteps + uint64(len(data))/4, true
 }
 
 func reply(status int, text string, closes bool) []byte {

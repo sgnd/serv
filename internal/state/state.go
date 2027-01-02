@@ -34,6 +34,7 @@ const (
 	OpSQL       byte = 12 // SQL statements, arguments as a JSON array (may be empty)
 	OpRedis     byte = 13 // how many commands of Redis; for each how many words, and the words
 	OpDatabase  byte = 14 // the container of a Postgres the app brought (may be empty), all that one connection to it says
+	OpBlobPart  byte = 15 // SHA-256 of the whole blob, its size (uvarint), where in it the part begins (uvarint), the part; the last one keeps the blob
 )
 
 const (
@@ -155,7 +156,7 @@ type Services interface {
 	QueuePop(name string, room int) (message []byte, ok bool, err error)
 	// BlobGet gives the data whose SHA-256 is sum.
 	BlobGet(sum [32]byte) ([]byte, bool)
-	// BlobPut keeps data and gives its SHA-256.
+	// BlobPut keeps data, at most MaxBlob bytes, and gives its SHA-256.
 	BlobPut(data []byte) (sum [32]byte, err error)
 }
 
@@ -181,6 +182,8 @@ const (
 	pQueue = "q\x00" // key: name ‖ NUL ‖ index (8 bytes)
 	pMeta  = "m\x00" // value: head index (8 bytes) ‖ tail index (8 bytes) ‖ expiry (8 bytes, when it has one)
 	pBlob  = "b\x00" // key: sha256 of the data
+	pOpen  = "o\x00" // key: account; value: the blob it is writing: its hash ‖ how many parts ‖ their size ‖ expiry (8 bytes each)
+	pPart  = "p\x00" // key: account ‖ number of the part (8 bytes)
 	pApp   = "a\x00" // keys: parts (the code being written: its hash ‖ how many parts ‖ their size), part and a number, code, hash
 	pSite  = "s\x00" // key: path; value: length of the content type (1 byte) ‖ content type ‖ blob hashes
 	pRedis = "r\x00" // hashes, sets and sorted sets: kind (1 byte) ‖ expiry (8 bytes) ‖ items as two fields each
@@ -244,29 +247,6 @@ func EncodeQueuePush(name string, msg []byte) []byte {
 func EncodeQueuePop(name string) []byte { return field([]byte{OpQueuePop}, []byte(name)) }
 
 func EncodeBlobPut(data []byte) []byte { return field([]byte{OpBlobPut}, data) }
-
-// EncodeApp gives the entries that make code the app, in the order they are
-// written: its parts, then the commit.
-func EncodeApp(code []byte) [][]byte {
-	sum := sha256.Sum256(code)
-	var entries [][]byte
-	for i, part := range slices.Collect(slices.Chunk(code, MaxValue)) {
-		entries = append(entries, EncodeAppChunk(sum, uint64(i)*MaxValue, part))
-	}
-	return append(entries, EncodeAppCommit(sum, uint64(len(code))))
-}
-
-// EncodeAppChunk is the part of the code of hash sum that begins at offset.
-// A part at offset 0 begins a deploy.
-func EncodeAppChunk(sum [32]byte, offset uint64, part []byte) []byte {
-	return field(binary.AppendUvarint(field([]byte{OpAppChunk}, sum[:]), offset), part)
-}
-
-// EncodeAppCommit makes the code of hash sum and size bytes the app, once
-// all its parts came.
-func EncodeAppCommit(sum [32]byte, size uint64) []byte {
-	return binary.AppendUvarint(field([]byte{OpAppCommit}, sum[:]), size)
-}
 
 func EncodeCall(payload, headers []byte) []byte {
 	return field(field([]byte{OpCall}, payload), headers)
@@ -427,42 +407,31 @@ func (m *Machine) carryOut(e chain.Entry) (Result, error) {
 		if len(part) == 0 {
 			return Result{}, fmt.Errorf("%w: a part of the app code is empty", ErrBadEntry)
 		}
-		d, _ := m.deploying()
-		if offset == 0 { // a deploy begins: what an earlier one left is dropped
-			m.dropParts()
-			d = deploying{sum: sum}
-		} else if d.sum != sum || d.size != offset {
-			return Result{}, ErrOtherDeploy
-		}
-		if d.size+uint64(len(part)) > MaxApp {
+		if offset > MaxApp-uint64(len(part)) {
 			return Result{}, fmt.Errorf("%w: app code above %d bytes", ErrBadEntry, MaxApp)
 		}
-		m.set(partKey(d.many), part)
-		d.many, d.size = d.many+1, d.size+uint64(len(part))
-		m.set(pApp+"parts", binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(d.sum[:], d.many), d.size))
+		if !m.data.addPart(ofApp, sum, offset, part, e.Time, never) {
+			return Result{}, ErrOtherDeploy
+		}
 	case OpAppCommit:
 		want, size := r.hash(), r.uvarint()
 		if !r.done() {
 			return Result{}, r.fail()
 		}
-		d, ok := m.deploying()
-		if !ok || d.sum != want || d.size != size {
+		if u, ok := m.data.upload(ofApp); !ok || u.sum != want || u.size != size {
 			return Result{}, ErrOtherDeploy
 		}
-		code := make([]byte, 0, d.size)
-		for i := range d.many {
-			code = append(code, m.data.at(partKey(i))...)
-		}
-		m.dropParts()
-		sum := sha256.Sum256(code)
-		if sum != want {
+		code, right := m.data.join(ofApp)
+		if !right {
 			return Result{}, ErrBadApp
 		}
-		if err := m.take(sum, code, e.Time); err != nil {
+		if err := m.take(want, code, e.Time); err != nil {
 			return Result{}, err
 		}
-		sum, _ = m.AppHash()
+		sum, _ := m.AppHash()
 		return Result{Value: sum[:], Found: true}, nil
+	case OpBlobPart:
+		return m.putPart(e.Sender, e.Time, &r)
 	case OpCall:
 		payload, headers := r.value(), r.value()
 		if !r.done() {
@@ -537,6 +506,9 @@ func Check(data []byte) error {
 	case OpAppCommit:
 		r.hash()
 		r.uvarint()
+	case OpBlobPart:
+		_, err := r.blobPart()
+		return err
 	case OpCall:
 		r.value()
 		if headers := r.value(); r.done() && !ValidRequestHeaders(headers) {
@@ -679,57 +651,6 @@ func (m *Machine) SiteData(path string) (parts [][]byte, contentType string, ok 
 	return parts, f.ContentType, true
 }
 
-// deploying is the code of a deploy that began and was not committed: its
-// hash, and how many of its parts came and their size.
-type deploying struct {
-	sum        [32]byte
-	many, size uint64
-}
-
-// deploying tells which code is being written, if any.
-func (m *Machine) deploying() (deploying, bool) {
-	v, ok := m.data.get(pApp + "parts")
-	if !ok {
-		return deploying{}, false
-	}
-	return deploying{sum: [32]byte(v), many: binary.BigEndian.Uint64(v[32:]), size: binary.BigEndian.Uint64(v[40:])}, true
-}
-
-// PartsOf tells how many of the first entries of EncodeApp(code) need not be
-// written: the deploy that began last is of this code, and broke off after
-// them. It is 0 when there is no such deploy, or a part is not that of code.
-func (m *Machine) PartsOf(code []byte) int {
-	d, ok := m.deploying()
-	size := uint64(len(code))
-	if !ok || d.sum != sha256.Sum256(code) || d.many > (size+MaxValue-1)/MaxValue || d.size != min(d.many*MaxValue, size) {
-		return 0
-	}
-	i := uint64(0)
-	for part := range slices.Chunk(code, MaxValue) {
-		if i == d.many {
-			break
-		}
-		if !bytes.Equal(m.data.at(partKey(i)), part) {
-			return 0
-		}
-		i++
-	}
-	return int(d.many)
-}
-
-// dropParts drops the parts of the code being written.
-func (m *Machine) dropParts() {
-	d, _ := m.deploying()
-	for i := range d.many {
-		m.data.del(partKey(i))
-	}
-	m.data.del(pApp + "parts")
-}
-
-func partKey(i uint64) string {
-	return pApp + "part" + string(binary.BigEndian.AppendUint64(nil, i))
-}
-
 // SitePaths lists the files of the site, sorted.
 func (m *Machine) SitePaths() []string {
 	var paths []string
@@ -743,6 +664,12 @@ func (m *Machine) SitePaths() []string {
 func (m *Machine) HasBlob(sum [32]byte) bool {
 	_, ok := m.data.get(pBlob + string(sum[:]))
 	return ok
+}
+
+// BlobSize is the length of the blob with this SHA-256, 0 when there is none.
+func (m *Machine) BlobSize(sum [32]byte) int {
+	v, _ := m.data.get(pBlob + string(sum[:]))
+	return len(v)
 }
 
 // Query asks the app a question. Whatever the app writes is thrown away.

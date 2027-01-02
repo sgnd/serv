@@ -82,6 +82,8 @@ type Node struct {
 	deploys     map[[32]byte]*deployRun // by the hash of the code; see deployAsked
 	unsure      [32]byte                // the code whose commit was sent last without a known outcome
 
+	uploading chan struct{} // holds one while a large blob is written: see PutBlob
+
 	// See Ask: the questions in work, and whether one of them is the first.
 	slots, first chan struct{}
 	// In a Host: what its apps have together. nil: the node is alone.
@@ -192,6 +194,8 @@ func New(c chain.Chain, app chain.AppID, sender chain.Address, runner state.Runn
 		writers: map[*writer]bool{},
 		slots:   make(chan struct{}, perApp),
 		first:   make(chan struct{}, 1),
+
+		uploading: make(chan struct{}, 1),
 	}
 	n.empty = n.machine.Picture()
 	n.seals.Public()
@@ -398,6 +402,52 @@ func (n *Node) settle(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// PutBlob keeps data as a blob of the app and returns its SHA-256, by which it
+// is found. Data that is larger than one entry goes over several, and is there
+// from the last one on. An upload that stopped goes on from there when the same
+// data is given again: its parts are paid for. A large blob that is there
+// already is not written again.
+//
+// An account has one blob in parts at a time, so this node writes one after the
+// other. Once its turn came an upload goes on when who asked for it goes away,
+// as a deploy does: the next one would drop its parts.
+func (n *Node) PutBlob(ctx context.Context, data []byte) (sum [32]byte, err error) {
+	if len(data) > state.MaxBlob {
+		return sum, fmt.Errorf("a blob is at most %d bytes", state.MaxBlob)
+	}
+	sum = sha256.Sum256(data)
+	if len(data) <= state.MaxValue {
+		_, err := n.Write(ctx, state.EncodeBlobPut(data))
+		return sum, err
+	}
+	select {
+	case n.uploading <- struct{}{}:
+		defer func() { <-n.uploading }()
+	case <-ctx.Done():
+		return sum, fmt.Errorf("waiting for the blobs before this one: %w", ctx.Err())
+	}
+	ctx = context.WithoutCancel(ctx)
+	if err := n.settle(ctx); err != nil {
+		return sum, err
+	}
+	if err := n.syncLog(ctx, nil); err != nil {
+		return sum, err
+	}
+	entries := state.EncodeBlob(data)
+	n.View(func(m *state.Machine) { entries = entries[m.BlobPartsOf(n.sender, data, n.Now()):] })
+	for _, e := range entries {
+		var have bool // from before, or another account was faster
+		n.View(func(m *state.Machine) { have = m.HasBlob(sum) })
+		if have {
+			break
+		}
+		if _, err := n.Write(ctx, e); err != nil {
+			return sum, fmt.Errorf("writing a blob in parts: %w", err)
+		}
+	}
+	return sum, nil
 }
 
 // File is one file of a site to deploy.

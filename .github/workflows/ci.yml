@@ -137,6 +137,15 @@ jobs:
         run: go test -p 1 -timeout 35m ./cmd/... ./internal/evm ./internal/court ./internal/rv
         env:
           SERV_TEST_RPC: http://127.0.0.1:8545
+      # Once more on its own, to print the number that docs/design.md names.
+      - name: The gas of a blob of 1 MiB
+        run: |
+          set -o pipefail
+          go test -v -count=1 -run '^TestTheGasOfABlob$' ./internal/evm | tee "$RUNNER_TEMP/gas.log"
+          # A test that was skipped or has another name ends well too.
+          grep -q '^--- PASS: TestTheGasOfABlob ' "$RUNNER_TEMP/gas.log"
+        env:
+          SERV_TEST_RPC: http://127.0.0.1:8545
 
   fuzz:
     runs-on: ubuntu-24.04
