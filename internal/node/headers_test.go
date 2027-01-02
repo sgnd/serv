@@ -39,7 +39,8 @@ func TestAnswersOfAnApp(t *testing.T) {
 		"the full form without headers": {"204\n\n", "", 204, map[string]string{"Content-Type": "application/octet-stream"}},
 		"what an app cannot set": {"200\ncontent-length: 99\ntransfer-encoding: chunked\nconnection: close\nx-content-type-options: off\nx-mine: 1\n\nhi", "hi", 200,
 			map[string]string{"X-Mine": "1", "X-Content-Type-Options": "nosniff", "Transfer-Encoding": "", "Connection": ""}},
-		"no form": {"just bytes", "just bytes", 200, map[string]string{"Content-Type": "application/octet-stream"}},
+		"an empty content type": {"200\ncontent-type: \n\nhi", "hi", 200, map[string]string{"Content-Type": "application/octet-stream"}},
+		"no form":               {"just bytes", "just bytes", 200, map[string]string{"Content-Type": "application/octet-stream"}},
 		// What only looks like the full form is sent as it is, with no header of the app's.
 		"a header in capitals":  {"200\nLocation: /x\n\nhi", "200\nLocation: /x\n\nhi", 200, map[string]string{"Location": "", "Content-Type": "application/octet-stream"}},
 		"no end of the headers": {"200\nlocation: /x\nhi", "200\nlocation: /x\nhi", 200, map[string]string{"Location": ""}},

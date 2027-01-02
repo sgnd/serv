@@ -523,7 +523,8 @@ checks it against the head as a new node does; until then it serves nothing
 of the app.
 
 Who owns an app, the head of its log and its rent come from the node of the chain
-that serv asks. Given several (`rpc: a,b,c`, or `-rpc a,b,c`), all are asked
+that serv asks. Messages and logs name such a node by scheme, host and port.
+Given several (`rpc: a,b,c`, or `-rpc a,b,c`), all are asked
 about one block: the newest that all of them hold, by its hash. They must
 give the same answer; the block may be at most 8 blocks
 (`evm.MaxBlocksApart`) below the newest one of them holds, and is never
