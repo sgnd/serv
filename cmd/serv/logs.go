@@ -111,7 +111,7 @@ func askLogs(ctx context.Context, at string) (node.Output, error) {
 		if said == "404 page not found" {
 			return out, errors.New("the node has no logs at this address: it has to be the one of its services (-services, or services: in the file), not the one for visitors, and of a serv that knows serv logs")
 		}
-		return out, fmt.Errorf("node answered %s: %s", resp.Status, said)
+		return out, fmt.Errorf("node answered %s: %s", visible(resp.Status), said)
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return out, fmt.Errorf("reading what the node answers: %w", err)
@@ -163,11 +163,12 @@ func logLine(l node.OutputLine) string {
 
 // visible is text that only shows: what would move the cursor of a terminal,
 // colour it, turn the direction of the text or hide in it is written as its
-// number, such as \x1b. A visitor may choose what an app prints.
+// number, such as \x1b; the blank Braille pattern, U+2800, is a symbol that shows
+// nothing. A visitor may choose what an app prints.
 func visible(text string) string {
 	var b strings.Builder
 	for _, r := range text {
-		if r == '\t' || unicode.IsGraphic(r) {
+		if r == '\t' || unicode.IsGraphic(r) && !unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) && r != '\u2800' {
 			b.WriteRune(r)
 			continue
 		}

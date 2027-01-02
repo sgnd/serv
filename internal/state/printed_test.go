@@ -126,6 +126,8 @@ func TestWhatIsKeptOfOneRun(t *testing.T) {
 				print(false, make([]byte, 1<<20))
 			}
 		}, 2, 0, PrintedLine{Stream: "serv", Text: note}},
+		{"all that is looked at, and no more", func(print func(bool, []byte)) { print(false, bytes.Repeat([]byte("x"), 1<<20)) },
+			1, 0, PrintedLine{Stream: "stdout", Text: strings.Repeat("x", 4096), Cut: 1<<20 - 4096}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got []Printed

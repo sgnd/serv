@@ -46,8 +46,8 @@ type OutputLine struct {
 	Run    string  `json:"run"`             // request, question, start or migrate
 	Trial  bool    `json:"trial,omitempty"` // of code that was tried before a deploy
 	Stream string  `json:"stream"`          // stdout, stderr, or serv for what serv says itself
-	Text   string  `json:"text"`
-	Cut    uint64  `json:"cut,omitempty"` // bytes at the end of the line that are not in Text
+	Text   string  `json:"text"`            // in JSON, bytes that are not UTF-8 are replaced
+	Cut    uint64  `json:"cut,omitempty"`   // bytes at the end of the line that are not in Text
 }
 
 // KeepOutput makes the node keep the newest of what its app prints, most bytes

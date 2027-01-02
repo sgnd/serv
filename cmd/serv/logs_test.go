@@ -52,13 +52,14 @@ func prints(t *testing.T, n *node.Node, text string) {
 // terminal but what shows: no control characters, and no line that the app
 // did not end.
 func TestLogsShowWhatAnAppPrinted(t *testing.T) {
-	n := shopNode(t, "first", "\x1b[2Jhi\tyou\r\n\u009b1m\u202eabc\u2028caf\u00e9\x00\x7f\n")
+	n := shopNode(t, "first", "\x1b[2Jhi\tyou\r\n\u009b1m\u202eabc\u2028caf\u00e9\x00\x7f\na\ufe0f\U000e0100\u3164\u034f\u2800b\n")
 	services, visitors := httptest.NewServer(n.Services()), httptest.NewServer(n.Handler())
 	t.Cleanup(services.Close)
 	t.Cleanup(visitors.Close)
 	const all = "2023-11-14T22:13:20Z entry 2 stdout: first\n" +
 		"2023-11-14T22:13:20Z entry 3 stdout: \\x1b[2Jhi\tyou\n" +
-		"2023-11-14T22:13:20Z entry 3 stdout: \\u009b1m\\u202eabc\\u2028caf\u00e9\\x00\\x7f\n"
+		"2023-11-14T22:13:20Z entry 3 stdout: \\u009b1m\\u202eabc\\u2028caf\u00e9\\x00\\x7f\n" +
+		"2023-11-14T22:13:20Z entry 3 stdout: a\\ufe0f\\U000e0100\\u3164\\u034f\\u2800b\n"
 	for lines, want := range map[string]string{"100": all, "1": all[strings.LastIndex(all, "2023"):], "0": ""} {
 		var out bytes.Buffer
 		if err := run(t.Context(), []string{"logs", "-node", services.URL + "/", "-lines", lines, "shop"}, &out, io.Discard); err != nil || out.String() != want {

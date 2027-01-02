@@ -62,6 +62,7 @@ type printing struct {
 	size    int // of lines, as maxPrintedKept counts
 	dropped uint64
 	left    int         // bytes it still looks at
+	more    bool        // more came than it looks at
 	open    [2]openLine // the lines of standard output and standard error that have not ended
 }
 
@@ -83,6 +84,7 @@ func PrintsTo(store Store) func(toErrors bool, text []byte) {
 }
 
 func (p *printing) print(toErrors bool, text []byte) {
+	p.more = p.more || len(text) > p.left
 	text = text[:min(len(text), p.left)]
 	p.left -= len(text)
 	stream, open := StreamOut, &p.open[0]
@@ -137,7 +139,7 @@ func (m *Machine) heard(p *printing, run string, time uint64) {
 			p.end(stream, &p.open[i])
 		}
 	}
-	if p.left == 0 {
+	if p.more {
 		p.add(PrintedLine{Stream: StreamServ, Text: "of what one run prints, the first " + strconv.Itoa(maxPrinted) + " bytes are looked at; what came after them is not here"})
 	}
 	if len(p.lines) == 0 {
