@@ -89,22 +89,8 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 		return nil, nil, 0, err
 	}
 	said := map[string]any{}
-	statements := 0
-	for rest := sql; strings.TrimSpace(rest) != ""; {
-		stmt, tail, err := db.Prepare(rest)
-		if err != nil {
-			return nil, nil, 0, err
-		}
-		rest = tail
-		if stmt == nil { // only a comment or white space
-			continue
-		}
-		if statements++; statements > 1 && len(values) > 0 {
-			return nil, nil, 0, errors.Join(errors.New("with arguments, give one statement"), stmt.Close())
-		}
-		if err := step(stmt, values, said); err != nil {
-			return nil, nil, 0, err
-		}
+	if err := runAll(db, sql, values, said, nil); err != nil {
+		return nil, nil, 0, err
 	}
 	said["changes"], said["last_insert_rowid"] = db.Changes(), db.LastInsertRowID()
 	answer, err = json.Marshal(said)
@@ -132,7 +118,36 @@ func (Engine) Exec(image []byte, now uint64, sql string, args []byte) (newImage,
 	return newImage, answer, work, nil
 }
 
-// step runs a statement of Exec and closes it, also when it panics: a
+// runAll runs the statements in sql one after another. What the last one with a
+// RETURNING gives is put in said. before is called ahead of each statement; nil:
+// nothing is.
+func runAll(db *sqlite3.Conn, sql string, values []any, said map[string]any, before func() error) error {
+	statements := 0
+	for rest := sql; strings.TrimSpace(rest) != ""; {
+		if before != nil {
+			if err := before(); err != nil {
+				return err
+			}
+		}
+		stmt, tail, err := db.Prepare(rest)
+		if err != nil {
+			return err
+		}
+		rest = tail
+		if stmt == nil { // only a comment or white space
+			continue
+		}
+		if statements++; statements > 1 && len(values) > 0 {
+			return errors.Join(errors.New("with arguments, give one statement"), stmt.Close())
+		}
+		if err := step(stmt, values, said); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// step runs a statement of runAll and closes it, also when it panics: a
 // connection with a statement that is open does not give its memory back.
 func step(stmt *sqlite3.Stmt, values []any, said map[string]any) (err error) {
 	defer func() { err = errors.Join(err, stmt.Close()) }()
@@ -318,7 +333,8 @@ func used(db *sqlite3.Conn) uint64 {
 }
 
 // open returns a connection to a copy of image with the rules of this
-// package in force. unlock(true) lets the package's own BEGIN and COMMIT pass.
+// package in force. unlock(true) lets the package's own BEGIN, COMMIT and PRAGMA
+// pass.
 func open(image []byte, now uint64) (db *sqlite3.Conn, unlock func(bool), err error) {
 	if db, err = sqlite3.Open(":memory:"); err != nil {
 		return nil, nil, err
@@ -371,9 +387,9 @@ func open(image []byte, now uint64) (db *sqlite3.Conn, unlock func(bool), err er
 	own := false
 	err = db.SetAuthorizer(func(action sqlite3.AuthorizerActionCode, _, name, _, _ string) sqlite3.AuthorizerReturnCode {
 		switch action {
-		case sqlite3.AUTH_ATTACH, sqlite3.AUTH_DETACH, sqlite3.AUTH_PRAGMA:
+		case sqlite3.AUTH_ATTACH, sqlite3.AUTH_DETACH:
 			return sqlite3.AUTH_DENY
-		case sqlite3.AUTH_TRANSACTION, sqlite3.AUTH_SAVEPOINT:
+		case sqlite3.AUTH_PRAGMA, sqlite3.AUTH_TRANSACTION, sqlite3.AUTH_SAVEPOINT:
 			if !own {
 				return sqlite3.AUTH_DENY
 			}

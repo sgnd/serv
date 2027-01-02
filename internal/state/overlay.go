@@ -20,6 +20,8 @@ type overlay struct {
 	now  uint64 // the time of the call, for the SQL service
 	size uint64 // bytes written so far, without the database
 	work uint64 // see SQLWork
+
+	steps *sqlSteps // what the call wrote to the database; nil: nobody wants to know
 }
 
 var _ Services = (*overlay)(nil) // a runner asks the Store of a call for them
@@ -39,6 +41,9 @@ func (o *overlay) grows(n int) error {
 
 // commit makes the writes those of the machine.
 func (o *overlay) commit() {
+	if image, ok := o.writes[pSQL+"main"]; ok && o.steps != nil {
+		o.m.changes.add(o.steps.upTo(image))
+	}
 	for name := range o.gone {
 		o.m.data.drop(name)
 	}
@@ -123,6 +128,9 @@ func (o *overlay) SQLExecOn(image []byte, sql string, args []byte) (newImage, an
 	}
 	newImage, answer, work, err := o.m.SQL.Exec(image, o.now, sql, args)
 	o.work += work
+	if err == nil && o.steps != nil {
+		o.steps.wrote(o.m, image, newImage, o.now, sql, args)
+	}
 	return newImage, answer, told(err)
 }
 

@@ -175,7 +175,7 @@ ok "serv run"
 
 # --- serv dev, the services by hand, and serv deploy
 free 127.0.0.1:7377 127.0.0.1:7378
-start dev "$serv" dev -addr 127.0.0.1:7378 -services 127.0.0.1:7377
+start dev "$serv" dev -addr 127.0.0.1:7378 -services 127.0.0.1:7377 -sql-changes
 dev=$started
 wait_http http://127.0.0.1:7377/_serv/status
 s=http://127.0.0.1:7377/_serv
@@ -191,6 +191,14 @@ same "blob address" "$(body)" "$sum"
 same "blob get" "$(req GET "$s/blob/$sum")" 200; same "blob content" "$(body)" 'file content'
 same "s3 put" "$(req PUT "$s/s3/photos/cat.txt" meow)" 200
 same "s3 get" "$(req GET "$s/s3/photos/cat.txt")" 200; same "s3 object" "$(body)" meow
+# What changed in the SQL database, for another system and not for visitors.
+same "sql table" "$(req POST "$s/sql" '{"sql":"CREATE TABLE note (id INTEGER PRIMARY KEY, text TEXT)"}')" 200
+same "sql changes" "$(req GET "$s/sql/changes")" 200
+last=$(body | jq .last)
+same "sql insert" "$(req POST "$s/sql" '{"sql":"INSERT INTO note (text) VALUES (?)","args":["hello"]}')" 200
+same "sql changes after that" "$(req GET "$s/sql/changes?after=$last")" 200
+same "the row that changed" "$(body | jq -c '.entries[].rows')" '[{"table":"note","change":"insert","row":1}]'
+same "sql changes for a visitor" "$(req GET "http://127.0.0.1:7378/_serv/sql/changes")" 404
 expect_exit 0 "$serv" deploy -node http://127.0.0.1:7377 "$work/guestbook.wasm"
 has "serv deploy" "$(cat "$work/out")" "deployed, code hash"
 expect_exit 1 "$serv" deploy -node http://127.0.0.1:7377 "$work/input.txt"

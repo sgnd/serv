@@ -194,6 +194,10 @@ type Machine struct {
 	Runner Runner
 	// SQL is the SQL service. A machine without one refuses OpSQL.
 	SQL SQLEngine
+	// TellSQL is set when somebody wants to know what an entry changes in the
+	// SQL database: see Changes. Each write to it is then carried out twice. It
+	// changes nothing else of what comes of an entry.
+	TellSQL bool
 
 	data flat
 	// seq is the number of the entry that is carried out, or was last.
@@ -202,6 +206,8 @@ type Machine struct {
 	// from the log as data does, and is not in the root: a log from before
 	// there was a rollback keeps its root.
 	before version
+	// changes is for who runs the machine, and no part of the state.
+	changes SQLChanges
 }
 
 // Pictured is a Runner that keeps something between calls. Picture is a
@@ -367,6 +373,7 @@ func field(b, f []byte) []byte {
 // that was refused or failed takes out nothing.
 func (m *Machine) Apply(e chain.Entry) (Result, error) {
 	had := m.data.ends.len
+	m.changes = SQLChanges{}
 	res, err := m.carryOut(e)
 	if err == nil {
 		m.data.expire(e.Time, expireEach+max(0, m.data.ends.len-had))
@@ -413,9 +420,13 @@ func (m *Machine) carryOut(e chain.Entry) (Result, error) {
 		if m.SQL == nil {
 			return Result{}, fmt.Errorf("%w: this machine has no SQL service", ErrSQL)
 		}
-		image, answer, _, err := m.SQL.Exec(m.data.at(pSQL+"main"), e.Time, string(sql), args)
+		was := m.data.at(pSQL + "main")
+		image, answer, _, err := m.SQL.Exec(was, e.Time, string(sql), args)
 		if err != nil {
 			return Result{}, fmt.Errorf("%w: %v", ErrSQL, err)
+		}
+		if m.TellSQL && !bytes.Equal(was, image) {
+			m.changes = m.rows(was, e.Time, string(sql), args, maxTold)
 		}
 		m.set(pSQL+"main", image)
 		return Result{Value: answer, Found: true}, nil
@@ -842,6 +853,9 @@ func (m *Machine) call(req Request, commit, database bool) ([]byte, error) {
 	}
 	req.Query = !commit
 	tx := &overlay{m: m, writes: make(map[string][]byte), now: req.Time}
+	if commit {
+		tx.steps = m.steps()
+	}
 	out, err := run(ask, hash, m.data.at(pApp+"code"), req, tx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrAppFailed, err)

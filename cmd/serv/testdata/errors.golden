@@ -7,8 +7,14 @@ serv: unknown command "nope"; run 'serv help'
 $ serv dev -nope
 serv: flag provided but not defined: -nope
 
+$ serv dev -services  -sql-changes
+serv: -sql-changes needs -services, the address where the changes are read
+
 $ serv node
 serv: -rpc is required
+
+$ serv node -rpc x -sql-changes
+serv: -sql-changes needs -services, the address where the changes are read
 
 $ serv host
 serv: -rpc, -contract and -apps are required

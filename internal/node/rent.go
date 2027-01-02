@@ -237,6 +237,7 @@ func (n *Node) keep(read bool) bool {
 	n.machine = *n.empty.Picture()
 	// The time stays: what the chain said of it does not go back.
 	n.now.Store(&moment{machine: n.empty.Picture(), clock: n.now.Load().clock, cover: n.seals.Cover()})
+	n.changes.forget()
 	if r, ok := n.empty.Runner.(dropper); ok && deployed {
 		r.Drop(hash)
 	}

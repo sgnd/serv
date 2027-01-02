@@ -95,7 +95,7 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	open := func(app string, want *privacy) (*node.Node, error) {
-		n, _, err := nodeFor(ctx, mine, app, "", nil, *want, chain.Address{}, &out) // as serv up does
+		n, _, err := nodeFor(ctx, mine, app, "", nil, *want, chain.Address{}, false, &out) // as serv up does
 		return n, err
 	}
 	a, err := open("shop", &privacy{})
@@ -125,7 +125,7 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	second := func() (*node.Node, error) {
 		t.Setenv("SERV_READ_KEY", secret)
 		defer t.Setenv("SERV_READ_KEY", "")
-		n, _, err := openApp(ctx, theirs, "shop", nil, &privacy{}, mine.Address(), &out) // as serv node -owner does
+		n, _, err := openApp(ctx, theirs, "shop", nil, &privacy{}, mine.Address(), false, &out) // as serv node -owner does
 		return n, err
 	}
 	if _, err := second(); !errors.Is(err, seal.ErrNoKey) || !strings.Contains(err.Error(), "serv key") {
@@ -185,7 +185,7 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	theirOpen := func(app string, owner chain.Address, want *privacy) error { // as serv node -owner does
 		t.Setenv("SERV_READ_KEY", secret)
 		defer t.Setenv("SERV_READ_KEY", "")
-		_, _, err := openApp(ctx, theirs, app, nil, want, owner, &out)
+		_, _, err := openApp(ctx, theirs, app, nil, want, owner, false, &out)
 		return err
 	}
 	if err := mine.CreateApp(ctx, appID("taken")); err != nil {
@@ -219,14 +219,14 @@ func TestPrivateAppsOnAChain(t *testing.T) {
 	}
 	// When the file names that account, it is meant.
 	out.Reset()
-	shared, _, err := nodeFor(ctx, mine, "api", "", nil, privacy{}, theirs.Address(), &out)
+	shared, _, err := nodeFor(ctx, mine, "api", "", nil, privacy{}, theirs.Address(), false, &out)
 	if err != nil || !shared.Private() || !strings.Contains(out.String(), "not to your account") {
 		t.Fatalf("an app the file says is of somebody else: %v, %s", err, out.String())
 	}
-	if _, _, err := nodeFor(ctx, mine, "shop", "", nil, privacy{}, theirs.Address(), &out); err == nil {
+	if _, _, err := nodeFor(ctx, mine, "shop", "", nil, privacy{}, theirs.Address(), false, &out); err == nil {
 		t.Error("the file names another owner than the one the app has")
 	}
-	if _, _, err := nodeFor(ctx, mine, "nowhere", "", nil, privacy{}, theirs.Address(), &out); err == nil {
+	if _, _, err := nodeFor(ctx, mine, "nowhere", "", nil, privacy{}, theirs.Address(), false, &out); err == nil {
 		t.Error("an app the file says is of somebody else is created")
 	}
 	if who, err := mine.Owner(ctx, appID("nowhere")); err != nil || who != (chain.Address{}) {
@@ -288,7 +288,7 @@ func TestANodeNamesTheOwner(t *testing.T) {
 	}
 	t.Setenv("SERV_READ_KEY", secret)
 	for _, app := range []string{"api", "shown"} {
-		n, _, err := openApp(ctx, theirs, app, nil, &privacy{readers: []seal.Public{me.Public()}}, theirs.Address(), &out)
+		n, _, err := openApp(ctx, theirs, app, nil, &privacy{readers: []seal.Public{me.Public()}}, theirs.Address(), false, &out)
 		if err != nil {
 			t.Fatal(err)
 		}
