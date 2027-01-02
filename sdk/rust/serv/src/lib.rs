@@ -33,7 +33,8 @@
 //! host calls, SQL and random bytes cost steps too. Memory is 128 MiB, of
 //! which the target gives the stack 1 MiB: a deeper recursion fails the
 //! request. A request that runs longer or panics fails, the same way on every
-//! node, and changes nothing. The text of a panic is not kept.
+//! node, and changes nothing. The text of a panic is in no answer and not on the
+//! chain; `serv logs` shows it on a node with an address for its services.
 
 #![deny(unsafe_code)]
 
