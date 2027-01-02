@@ -47,18 +47,21 @@ const usage = `serv runs apps and their services on a blockchain.
 Usage:
   serv dev    [-addr host:port] [-app name] [-services host:port]
               [-redis host:port] [-postgres host:port] [-database [container@]host:port]
+              [-sql-changes]
         Run one node on a chain held in memory. Everything is lost on exit.
         Visitors use -addr. At -services, a local address only, are the
         services over HTTP: key-value, cache, queue, files, SQL and S3, and
         new code for the app. At -redis and -postgres are the cache and the
         SQL of serv for their clients, and at -database the Postgres the app
         brought itself, on port 5432 of its container: name the container
-        when the app has several databases.
+        when the app has several databases. With -sql-changes the node keeps
+        in memory which rows of the SQL database change, for other systems to
+        read at /_serv/sql/changes of -services.
 
   serv node   -rpc url [-contract 0x...] [-rent 0x...] [-app name] [-addr host:port]
               [-services host:port] [-redis host:port] [-postgres host:port]
               [-database [container@]host:port] [-public] [-owner 0x...]
-              [-confirmations n] [-from-block n]
+              [-confirmations n] [-from-block n] [-sql-changes]
         Run one node on an EVM chain. The account's private key is read from
         the environment variable SERV_KEY. Without -contract a new log
         contract is put on the chain and its address is printed. An app that
@@ -247,6 +250,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 }
 
+// keptChanges is how many bytes of what changes in the SQL database of an app a
+// node keeps, when it is asked to.
+const keptChanges = 4 << 20
+
+const sqlChangesHelp = "keep in memory which rows of the SQL database change, for /_serv/sql/changes at the address of -services; each write to the database is then carried out twice"
+
+var errNoServices = errors.New("-sql-changes needs -services, the address where the changes are read")
+
+func changesFor(keep bool) int {
+	if keep {
+		return keptChanges
+	}
+	return 0
+}
+
 // followEvery is how often a node asks the chain for what is new.
 const followEvery = 2 * time.Second
 
@@ -261,8 +279,12 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	database := fs.String("database", "", "local address for Postgres clients of the database the app brought itself, such as 127.0.0.1:5433, or db@127.0.0.1:5433 for the one in the container db; empty: none")
 	services := fs.String("services", "127.0.0.1:7377", "local address of the services of the app over HTTP; empty: none")
 	app := fs.String("app", "dev", "app name")
+	changes := fs.Bool("sql-changes", false, sqlChangesHelp)
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *changes && *services == "" {
+		return errNoServices
 	}
 	rt, err := wasm.New(ctx)
 	if err != nil {
@@ -270,6 +292,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	defer rt.Close(context.Background()) //nolint:errcheck // the process ends here
 	n := newNode(&chain.Mem{}, appID(*app), chain.Address{}, runner(rt))
+	n.KeepChanges(changesFor(*changes))
 	return listenAndServe(ctx, n, addresses{*addr, *services, *redis, *postgres, []string{*database}}, 0, stdout, fmt.Sprintf("app %q, chain in memory (lost on exit)", *app))
 }
 
@@ -287,12 +310,16 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	rent := fs.String("rent", "", "address of the rent contract; empty: the node asks no rent")
 	public := fs.Bool("public", false, "everybody can read the app on the chain; else a new app is private")
 	ownerHex := fs.String("owner", "", "the account the app belongs to, when it is not this one; empty: this one")
+	changes := fs.Bool("sql-changes", false, sqlChangesHelp)
 	reading := readingFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *rpc == "" {
 		return errors.New("-rpc is required")
+	}
+	if *changes && *services == "" {
+		return errNoServices
 	}
 	owner, err := ownerFrom(*ownerHex)
 	if err != nil {
@@ -315,7 +342,7 @@ func runNode(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
-	n, banner, err := nodeFor(ctx, client, *app, *rent, runner(rt), want, owner, stdout)
+	n, banner, err := nodeFor(ctx, client, *app, *rent, runner(rt), want, owner, *changes, stdout)
 	if err != nil {
 		return err
 	}
@@ -485,7 +512,7 @@ func openHosted(ctx context.Context, client *evm.Client, app node.App, rent stri
 		return nil, nil, err
 	}
 	free := func() { _ = rt.Close(context.Background()) } // nothing to do about it
-	n, _, err := openApp(ctx, client, app.Name, runner(rt), nil, must, io.Discard)
+	n, _, err := openApp(ctx, client, app.Name, runner(rt), nil, must, false, io.Discard)
 	if err == nil && rent != "" {
 		err = askRent(ctx, n, client, rent, app.Name, io.Discard)
 	}
@@ -631,8 +658,9 @@ func runner(rt *wasm.Runtime) state.Runner {
 // openApp returns a node for app on the client's chain, in sync with it. An
 // app nobody created yet is created with the client's account as its owner.
 // want says who may read an app of this account; nil takes it as it is.
-// must is the account the app has to belong to.
-func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runner, want *privacy, must chain.Address, stdout io.Writer) (*node.Node, string, error) {
+// must is the account the app has to belong to. changes is whether the node
+// keeps what changes in the SQL database: see node.KeepChanges.
+func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runner, want *privacy, must chain.Address, changes bool, stdout io.Writer) (*node.Node, string, error) {
 	id := appID(app)
 	owner, err := client.Owner(ctx, id)
 	if err != nil {
@@ -653,6 +681,7 @@ func openApp(ctx context.Context, client *evm.Client, app string, rt state.Runne
 		owner = client.Address()
 	}
 	n := newNode(client, id, client.Address(), rt)
+	n.KeepChanges(changesFor(changes))
 	n.Read(owner, key)
 	if err := replay(ctx, n, client, app, owner); err != nil {
 		return nil, "", err
@@ -703,20 +732,21 @@ func (c *chainConfig) reading() evm.Reading {
 
 type appConfig struct {
 	Listen   string   `yaml:"listen"`
-	Services string   `yaml:"services"`  // local address of the services over HTTP; absent: none
-	Redis    string   `yaml:"redis"`     // local address for Redis clients; absent: none
-	Postgres string   `yaml:"postgres"`  // local address for Postgres clients; absent: none
-	Database string   `yaml:"database"`  // the same for the app's own Postgres, after "container@" when it has several; absent: none
-	Build    []string `yaml:"build"`     // command that builds the code, run in the file's folder
-	BuildEnv []string `yaml:"build_env"` // extra environment for it
-	Code     string   `yaml:"code"`      // the app: a WebAssembly file, a Linux program, or a package of one
-	Files    string   `yaml:"files"`     // folder of files a Linux program finds when it runs; packed with the code
-	Site     string   `yaml:"site"`      // folder of the static site
-	Public   bool     `yaml:"public"`    // everybody can read it on the chain; absent: it is private
-	Readers  []string `yaml:"readers"`   // who else can read it: public reading keys (serv key), or files with one
-	Owner    string   `yaml:"owner"`     // the account the app belongs to, when it is not this one
-	Migrate  []string `yaml:"migrate"`   // program and arguments that change the data for new code, once at each deploy
-	Check    string   `yaml:"check"`     // a path new code has to answer, on a copy of the data, before it becomes the app
+	Services string   `yaml:"services"`    // local address of the services over HTTP; absent: none
+	Changes  bool     `yaml:"sql_changes"` // keep what changes in the SQL database, for that address
+	Redis    string   `yaml:"redis"`       // local address for Redis clients; absent: none
+	Postgres string   `yaml:"postgres"`    // local address for Postgres clients; absent: none
+	Database string   `yaml:"database"`    // the same for the app's own Postgres, after "container@" when it has several; absent: none
+	Build    []string `yaml:"build"`       // command that builds the code, run in the file's folder
+	BuildEnv []string `yaml:"build_env"`   // extra environment for it
+	Code     string   `yaml:"code"`        // the app: a WebAssembly file, a Linux program, or a package of one
+	Files    string   `yaml:"files"`       // folder of files a Linux program finds when it runs; packed with the code
+	Site     string   `yaml:"site"`        // folder of the static site
+	Public   bool     `yaml:"public"`      // everybody can read it on the chain; absent: it is private
+	Readers  []string `yaml:"readers"`     // who else can read it: public reading keys (serv key), or files with one
+	Owner    string   `yaml:"owner"`       // the account the app belongs to, when it is not this one
+	Migrate  []string `yaml:"migrate"`     // program and arguments that change the data for new code, once at each deploy
+	Check    string   `yaml:"check"`       // a path new code has to answer, on a copy of the data, before it becomes the app
 }
 
 func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -747,6 +777,9 @@ func up(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	for name, app := range cfg.Apps {
 		if _, err := ownerFrom(app.Owner); err != nil { // before anything is built
 			return fmt.Errorf("%s: app %q: owner: %w", *file, name, err)
+		}
+		if app.Changes && app.Services == "" {
+			return fmt.Errorf("%s: app %q: \"sql_changes\" needs \"services\", the address where the changes are read", *file, name)
 		}
 		if app.Listen == "" {
 			return fmt.Errorf("%s: app %q has no \"listen\"", *file, name)
@@ -900,12 +933,14 @@ type parcel struct {
 	code  []byte               // nil: the app has none
 	site  map[string]node.File // nil: the app has none
 	check string               // the path the code has to answer first; empty: none
+	// changes is whether its node keeps what changes in the SQL database.
+	changes bool
 }
 
 // prepare reads and checks what is written of an app beside its code: all of
 // it before anything is sent, since what is on the chain stays there.
 func prepare(root *os.Root, name string, app appConfig, code []byte) (parcel, error) {
-	p := parcel{name: name, code: code, check: app.Check}
+	p := parcel{name: name, code: code, check: app.Check, changes: app.Changes}
 	var err error
 	if err := node.CheckPath(app.Check); err != nil {
 		return p, fmt.Errorf("app %q: check: %w", name, err)
@@ -933,7 +968,7 @@ func prepare(root *os.Root, name string, app appConfig, code []byte) (parcel, er
 // putApp returns a node for the app as nodeFor does, after it wrote what the
 // chain does not have yet of its code and its site.
 func putApp(ctx context.Context, client *evm.Client, rt state.Runner, p parcel, rent string, stdout io.Writer) (*node.Node, string, error) {
-	n, banner, err := nodeFor(ctx, client, p.name, rent, rt, p.want, p.owner, stdout)
+	n, banner, err := nodeFor(ctx, client, p.name, rent, rt, p.want, p.owner, p.changes, stdout)
 	if err != nil {
 		return nil, "", err
 	}
@@ -955,10 +990,12 @@ func putApp(ctx context.Context, client *evm.Client, rt state.Runner, p parcel, 
 // nodeFor returns a node for the app: on the client's chain, where it goes by
 // the rent when rent names the contract for that; without a client on a chain
 // in memory. It writes into an app of another account only when owner
-// names that account.
-func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state.Runner, want privacy, owner chain.Address, stdout io.Writer) (*node.Node, string, error) {
+// names that account. changes is as for openApp.
+func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state.Runner, want privacy, owner chain.Address, changes bool, stdout io.Writer) (*node.Node, string, error) {
 	if client == nil {
-		return newNode(&chain.Mem{}, appID(app), chain.Address{}, rt), fmt.Sprintf("app %q, chain in memory (lost on exit)", app), nil
+		n := newNode(&chain.Mem{}, appID(app), chain.Address{}, rt)
+		n.KeepChanges(changesFor(changes))
+		return n, fmt.Sprintf("app %q, chain in memory (lost on exit)", app), nil
 	}
 	if owner == (chain.Address{}) {
 		owner = client.Address()
@@ -968,7 +1005,7 @@ func nodeFor(ctx context.Context, client *evm.Client, app, rent string, rt state
 			return nil, "", err
 		}
 	}
-	n, banner, err := openApp(ctx, client, app, rt, &want, owner, stdout)
+	n, banner, err := openApp(ctx, client, app, rt, &want, owner, changes, stdout)
 	if err == nil && rent != "" {
 		err = askRent(ctx, n, client, rent, app, stdout)
 	}

@@ -142,7 +142,7 @@ func upCompose(ctx context.Context, file string, raw []byte, stdout, stderr io.W
 			return err
 		}
 	}
-	n, banner, err := nodeFor(ctx, client, p.Name, rent, runner(rt), want, owner, stdout)
+	n, banner, err := nodeFor(ctx, client, p.Name, rent, runner(rt), want, owner, false, stdout)
 	if err != nil {
 		return err
 	}

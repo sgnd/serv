@@ -91,7 +91,7 @@ func TestDeployOnAChain(t *testing.T) {
 	}
 
 	// A deploy that broke off after two of its four entries.
-	n, _, err := nodeFor(ctx, mine, "shop", "", nil, privacy{}, chain.Address{}, io.Discard)
+	n, _, err := nodeFor(ctx, mine, "shop", "", nil, privacy{}, chain.Address{}, false, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

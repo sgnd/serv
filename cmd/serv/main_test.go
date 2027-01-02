@@ -162,6 +162,17 @@ func TestConfirmationsReachTheChain(t *testing.T) {
 	}
 }
 
+// Changes that nobody could read are not kept in silence.
+func TestChangesWithoutAnAddress(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "serv.yaml")
+	if err := os.WriteFile(file, []byte("apps:\n  a:\n    listen: 127.0.0.1:0\n    sql_changes: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), []string{"up", "-f", file}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), `"sql_changes" needs "services"`) {
+		t.Errorf("serv up: %v", err)
+	}
+}
+
 // A first block that the chain has not reached is refused at the start, by
 // the name of the setting; one it has reached is where the log is read from.
 func TestAFirstBlockThatIsNotThere(t *testing.T) {
